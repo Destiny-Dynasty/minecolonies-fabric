@@ -1,0 +1,382 @@
+{
+  "version": "1.0.21-port",
+  "source_commit": "b8cd9ce74f",
+  "distribution": {
+    "zip": "minecolonies-fabric-1.20.1-1.0.21-port-server-mods.zip",
+    "bytes": 72134341,
+    "sha256": "60fadc69796a8187190c6f404f57c13243b4c06df229c1ea4124d4ad59670a8b",
+    "contents": {
+      "minecolonies": {
+        "version": "1.0.21-port",
+        "jar": "minecolonies-fabric-1.20.1-1.0.21-port.jar",
+        "bytes": 72482682,
+        "sha256": "e366d783ea910b3bb3bffe8cb090e7c70e1c9f578a13aeaef96651ce174e6d2b",
+        "nested_jars": 0,
+        "parsed_resource_json": 1430
+      },
+      "blockui": {
+        "version": "0.0.2-port",
+        "jar": "blockui-fabric-1.20.1-0.0.2-port.jar",
+        "bytes": 405280,
+        "sha256": "706edd1fab9592956ab04ecf3dc79a20cb1a35e020d4a2330c483e717b71c104",
+        "nested_jars": 0,
+        "matches_profile": true
+      },
+      "domum_ornamentum": {
+        "version": "1.0.2-port",
+        "jar": "domum-ornamentum-fabric-1.20.1-1.0.2-port.jar",
+        "bytes": 926019,
+        "sha256": "a4eec2b5f9c69c9245298cefed310769b9aef78cfd73d46cf2a211a31e3275db",
+        "nested_jars": 0,
+        "matches_profile": true
+      },
+      "structurize": {
+        "version": "1.0.4-port",
+        "jar": "structurize-fabric-1.20.1-1.0.4-port.jar",
+        "bytes": 1405575,
+        "sha256": "9be1dddafb26d8959ad5fa0073a041cc0b8fafa37ff3564fa2907805a1a14321",
+        "nested_jars": 2,
+        "matches_profile": true
+      },
+      "multipiston": {
+        "version": "0.0.5-port",
+        "jar": "multipiston-fabric-1.20.1-0.0.5-port.jar",
+        "bytes": 51330,
+        "sha256": "6aff9c8035537f59f25525e158eab2fdf40e74702859bfa8e6eb990ddc0cdb85",
+        "nested_jars": 0,
+        "matches_profile": true
+      },
+      "fabric-api": {
+        "version": "0.92.2+1.20.1",
+        "jar": "fabric-api-0.92.2+1.20.1.jar",
+        "bytes": 2107289,
+        "sha256": "4500f844c45573d039d68d3963c9885aa9de7712670216e0ad3e5df16c6770fc",
+        "nested_jars": 52
+      }
+    }
+  },
+  "unit_suites": [
+    {
+      "class": "com.minecolonies.coremod.entity.pathfinding.PathfindingLifecycleTest",
+      "passed": 1
+    },
+    {
+      "class": "com.minecolonies.fabric.config.CapabilityHandleTest",
+      "passed": 2
+    },
+    {
+      "class": "com.minecolonies.fabric.config.FabricConfigPersistenceTest",
+      "passed": 10
+    }
+  ],
+  "gametests": {
+    "first_candidate_passed": 158,
+    "second_candidate_passed": 157,
+    "corrected_test": "raiderManagerStartsEligibleBarbarianEvent",
+    "release_passed": 158,
+    "final_xml_sha256": "e0c758bdff9a3615b403bec38fd53b79f91376ada79b8b4caa44ac2b1e17770d"
+  },
+  "fresh_world": {
+    "datapack_reload": "[06:23:51] [Server thread/INFO]: Loaded 1479 advancements",
+    "status": {
+      "name": "1.20.1",
+      "protocol": 763
+    },
+    "exit_code": 0
+  },
+  "upgraded_world": {
+    "native_saved_data_matches": true,
+    "colonies": 4,
+    "citizens": 16,
+    "buildings": 16,
+    "fields": 2,
+    "upgrade_marker": "baseline",
+    "restart_marker": "upgrade"
+  },
+  "two_minute_tick_profiles": {
+    "1.0.20": {
+      "start": "[05:58:49] [Server thread/INFO]: Started tick profiling",
+      "stop": "[06:00:49] [Server thread/INFO]: Stopped tick profiling after 120.05 seconds and 2420 ticks (20.16 ticks per second)",
+      "duration_seconds": 120.05,
+      "ticks": 2420,
+      "ticks_per_second": 20.16,
+      "before": {
+        "citizen_entities": 9,
+        "overworld_forced_chunks": 544,
+        "by_colony": {
+          "1": 0,
+          "2": 2,
+          "3": 4,
+          "4": 3
+        }
+      },
+      "after": {
+        "citizen_entities": 10,
+        "overworld_forced_chunks": 544,
+        "by_colony": {
+          "1": 0,
+          "2": 2,
+          "3": 4,
+          "4": 4
+        }
+      }
+    },
+    "1.0.21": {
+      "start": "[06:28:57] [Server thread/INFO]: Started tick profiling",
+      "stop": "[06:30:57] [Server thread/INFO]: Stopped tick profiling after 120.01 seconds and 2401 ticks (20.01 ticks per second)",
+      "duration_seconds": 120.01,
+      "ticks": 2401,
+      "ticks_per_second": 20.01,
+      "before": {
+        "citizen_entities": 9,
+        "overworld_forced_chunks": 544,
+        "by_colony": {
+          "1": 0,
+          "2": 2,
+          "3": 4,
+          "4": 4
+        }
+      },
+      "after": {
+        "citizen_entities": 10,
+        "overworld_forced_chunks": 544,
+        "by_colony": {
+          "1": 0,
+          "2": 2,
+          "3": 4,
+          "4": 4
+        }
+      }
+    }
+  },
+  "packaged_claims_and_interaction": [
+    {
+      "stage": "prepare",
+      "assertions": [
+        "[06:24:04] [Server thread/INFO]: Persistence phase claims_prepare passed all assertions"
+      ],
+      "exit_code": 0
+    },
+    {
+      "stage": "verify",
+      "assertions": [
+        "[06:24:50] [Server thread/INFO]: Persistence phase claims_verify passed all assertions",
+        "[06:24:50] [Server thread/INFO]: Persistence phase claims_mixed_roundtrip passed all assertions"
+      ],
+      "exit_code": 0
+    },
+    {
+      "stage": "remove",
+      "assertions": [
+        "[06:25:30] [Server thread/INFO]: Persistence phase claims_remove passed all assertions"
+      ],
+      "exit_code": 0
+    },
+    {
+      "stage": "verify-removed",
+      "assertions": [
+        "[06:25:59] [Server thread/INFO]: Persistence phase claims_verify_removed passed all assertions",
+        "[06:25:59] [Server thread/INFO]: Citizen right-click dispatch passed all assertions in intermediary"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "florist": {
+    "baseline": {
+      "species": {
+        "poppy": {
+          "activation": "Activated test soil at x=22 via compost(100, flower) during server tick",
+          "grew_before_neighbor_update": {
+            "FLOWER": true,
+            "CONTROL": true
+          },
+          "present_after_neighbor_update": {
+            "FLOWER": false,
+            "CONTROL": true
+          }
+        },
+        "sunflower": {
+          "activation": "Activated test soil at x=22 via compost(100, flower) during server tick",
+          "grew_before_neighbor_update": {
+            "FLOWER": false,
+            "CONTROL": true,
+            "UPPER": false
+          },
+          "present_after_neighbor_update": {
+            "FLOWER": false,
+            "CONTROL": true,
+            "UPPER": false
+          }
+        }
+      },
+      "regrew_after_restart": false
+    },
+    "candidate": {
+      "species": {
+        "poppy": {
+          "activation": "Activated test soil at x=22 via compost(100, flower) during server tick",
+          "grew_before_neighbor_update": {
+            "FLOWER": true,
+            "CONTROL": true
+          },
+          "present_after_neighbor_update": {
+            "FLOWER": true,
+            "CONTROL": true
+          }
+        },
+        "sunflower": {
+          "activation": "Activated test soil at x=22 via compost(100, flower) during server tick",
+          "grew_before_neighbor_update": {
+            "FLOWER": true,
+            "CONTROL": true,
+            "UPPER": true
+          },
+          "present_after_neighbor_update": {
+            "FLOWER": true,
+            "CONTROL": true,
+            "UPPER": true
+          }
+        }
+      },
+      "regrew_after_restart": true
+    }
+  },
+  "curseforge_server": {
+    "loader": "0.19.5",
+    "fabric_api": "0.92.12+1.20.1",
+    "top_level_jars": 22,
+    "status": {
+      "version": {
+        "name": "1.20.1",
+        "protocol": 763
+      },
+      "players_online": 0,
+      "listener": "127.0.0.1:49574"
+    },
+    "exit_code": 0,
+    "additional_errors": [],
+    "spawn_decisions": "[06:28:08] [Server thread/INFO]: [STDOUT]: PACK_SPAWN_PROBE_OK natural=allow,veto generation=veto,architectury-deny,architectury-allow,vanilla-pass minecolonies-events=2/4 architectury-events=3"
+  },
+  "local_multiplayer": [
+    {
+      "result": "pass",
+      "server_join": true,
+      "client_exit": 0,
+      "server_mods": 22,
+      "sha256": "e366d783ea910b3bb3bffe8cb090e7c70e1c9f578a13aeaef96651ce174e6d2b",
+      "client_observer": true,
+      "isolated_desktop": true,
+      "remote": [
+        351,
+        2.0
+      ],
+      "restored": [
+        250,
+        1.5
+      ],
+      "unchanged_toml": [
+        "minecolonies-client.toml",
+        "minecolonies-common.toml",
+        "minecolonies-server.toml",
+        "structurize-server.toml"
+      ]
+    },
+    {
+      "result": "pass",
+      "server_join": true,
+      "client_exit": 0,
+      "server_mods": 6,
+      "sha256": "e366d783ea910b3bb3bffe8cb090e7c70e1c9f578a13aeaef96651ce174e6d2b",
+      "client_observer": true,
+      "isolated_desktop": true,
+      "remote": [
+        351,
+        2.0
+      ],
+      "restored": [
+        250,
+        1.5
+      ],
+      "unchanged_toml": [
+        "minecolonies-client.toml",
+        "minecolonies-common.toml",
+        "minecolonies-server.toml",
+        "structurize-server.toml"
+      ]
+    }
+  ],
+  "installed": {
+    "versions": {
+      "blockui": "0.0.2-port",
+      "domum_ornamentum": "1.0.2-port",
+      "fabric-api": "0.92.12+1.20.1",
+      "minecolonies": "1.0.21-port",
+      "multipiston": "0.0.5-port",
+      "structurize": "1.0.4-port"
+    },
+    "sha256": "e366d783ea910b3bb3bffe8cb090e7c70e1c9f578a13aeaef96651ce174e6d2b",
+    "backup_jar_sha256": "d3a4ff16fc6b73a0bbfcf83e13e5f742b0339ef706f6121d7e45dd4c4c869128"
+  },
+  "blueprint_anchor_checks": {
+    "blueprints/minecolonies/colonial/craftsmanship/masonry/stonemason1.blueprint": {
+      "primary_offset": {
+        "x": 7,
+        "y": 3,
+        "z": 8
+      },
+      "block": "minecolonies:blockhutstonemason"
+    },
+    "blueprints/minecolonies/colonial/fundamentals/house1.blueprint": {
+      "primary_offset": {
+        "x": 4,
+        "y": 2,
+        "z": 8
+      },
+      "block": "minecolonies:blockhutcitizen"
+    },
+    "blueprints/minecolonies/colonial/fundamentals/townhall1.blueprint": {
+      "primary_offset": {
+        "x": 25,
+        "y": 3,
+        "z": 5
+      },
+      "block": "minecolonies:blockhuttownhall"
+    },
+    "blueprints/minecolonies/original/craftsmanship/masonry/stonemason1.blueprint": {
+      "primary_offset": {
+        "x": 2,
+        "y": 1,
+        "z": 2
+      },
+      "block": "minecolonies:blockhutstonemason"
+    },
+    "blueprints/minecolonies/original/fundamentals/townhall1.blueprint": {
+      "primary_offset": {
+        "x": 15,
+        "y": 4,
+        "z": 10
+      },
+      "block": "minecolonies:blockhuttownhall"
+    }
+  },
+  "nether_assets": {
+    "bundle_sha256": "60fadc69796a8187190c6f404f57c13243b4c06df229c1ea4124d4ad59670a8b",
+    "jar_sha256": "e366d783ea910b3bb3bffe8cb090e7c70e1c9f578a13aeaef96651ce174e6d2b",
+    "previous_jar_sha256": "da3ab577122dcbbf28b2aa17950f8d3b513ff26c37c0def795dee3a7a558c6e3",
+    "omitted_originals": [
+      "assets/minecolonies/textures/entity/citizen/nether/BaseBlazeF.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BaseBlazeM.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BaseMagmaF.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BaseMagmaM.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BasePigmanF.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BasePigmanM.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BaseSkelF.png",
+      "assets/minecolonies/textures/entity/citizen/nether/BaseSkelM.png"
+    ],
+    "surviving_nether_skins": 431,
+    "surviving_nether_icons": 439,
+    "all_other_resource_files_unchanged": 7614,
+    "invalid_identifiers_after": 0,
+    "casefold_collisions": 0
+  }
+}
