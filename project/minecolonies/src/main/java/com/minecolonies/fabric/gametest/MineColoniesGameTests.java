@@ -5900,9 +5900,11 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(raider.getEventID() == raidEvent.getID(),
               "Spawned raider was not linked to the active raid event");
         }
-        colony.getEventManager().onColonyTick(colony);
-        colony.getEventManager().onColonyTick(colony);
-        colony.getEventManager().onColonyTick(colony);
+        // A camp close to the colony prepares for six colony updates; a distant camp takes three.
+        for (int tick = 0; tick < 6 && raidEvent.getStatus() == EventStatus.PREPARING; tick++)
+        {
+            colony.getEventManager().onColonyTick(colony);
+        }
         helper.assertTrue(raidEvent.getStatus() == EventStatus.PROGRESSING,
           "Raider event did not enter PROGRESSING after preparation ticks: " + raidEvent.getStatus());
 

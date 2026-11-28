@@ -276,6 +276,11 @@ java {
 }
 
 jar {
+    // Datagen reads these upstream skin templates to make icons. Fabric rejects their paths at runtime.
+    ['BaseBlazeF', 'BaseBlazeM', 'BaseMagmaF', 'BaseMagmaM',
+     'BasePigmanF', 'BasePigmanM', 'BaseSkelF', 'BaseSkelM'].each { template ->
+        exclude "assets/minecolonies/textures/entity/citizen/nether/${template}.png"
+    }
     from('LICENSE') {
         rename { "${it}_${project.base.archivesName.get()}" }
     }

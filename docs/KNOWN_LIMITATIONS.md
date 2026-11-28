@@ -343,6 +343,11 @@ Official baseline: Structurize commit
 
 ## Non-blocking warnings observed
 
+- Earlier builds logged eight invalid Nether skin paths for the upstream
+  `BaseBlaze`, `BaseMagma`, `BasePigman` and `BaseSkel`
+  art templates. The release JAR now omits their uppercase F/M source PNGs.
+  Datagen can still read the originals and the distribution includes the
+  lowercase profession skins and generated icons.
 - Vanilla goat-horn sound events still warn as missing in the development
   asset set.
 - A small number of non-power-of-two textures reduce their mip level, and one

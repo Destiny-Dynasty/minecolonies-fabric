@@ -71,7 +71,6 @@ public class RequestSystemInitializer
             final LoggerConfig nlc = new LoggerConfig(loggerName, lc.getLevel(), lc.isAdditive());
             nlc.setParent(lc);
             configuration.addLogger(loggerName, nlc);
-            configuration.getLoggerContext().updateLoggers();
 
             return nlc;
         }
