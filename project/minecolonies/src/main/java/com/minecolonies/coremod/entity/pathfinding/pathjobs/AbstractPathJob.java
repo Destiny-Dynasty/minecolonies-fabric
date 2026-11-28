@@ -19,6 +19,7 @@ import com.minecolonies.coremod.entity.pathfinding.PathPointExtended;
 import com.minecolonies.coremod.network.messages.client.SyncPathMessage;
 import com.minecolonies.coremod.network.messages.client.SyncPathReachedMessage;
 import com.minecolonies.coremod.util.WorkerUtil;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
@@ -93,7 +94,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     /**
      * Queue of all the visited nodes.
      */
-    private final Map<Integer, MNode> nodesVisited = new HashMap<>();
+    private final Long2ObjectOpenHashMap<MNode> nodesVisited = new Long2ObjectOpenHashMap<>();
 
     //  Debug Rendering
     protected     boolean    debugDrawEnabled     = false;
@@ -526,20 +527,6 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     }
 
     /**
-     * Generate a pseudo-unique key for identifying a given node by it's coordinates Encodes the lowest 12 bits of x,z and all useful bits of y. This creates unique keys for all
-     * blocks within a 4096x256x4096 cube, which is FAR bigger volume than one should attempt to pathfind within This version takes a BlockPos
-     *
-     * @param pos BlockPos to generate key from
-     * @return key for node in map
-     */
-    private static int computeNodeKey(@NotNull final BlockPos pos)
-    {
-        return ((pos.getX() & 0xFFF) << SHIFT_X_BY)
-                 | ((pos.getY() & 0xFF) << SHIFT_Y_BY)
-                 | (pos.getZ() & 0xFFF);
-    }
-
-    /**
      * Compute the cost (immediate 'g' value) of moving from the parent space to the new space.
      *
      * @param dPos       The delta from the parent to the new space; assumes dx,dy,dz in range of [-1..1].
@@ -693,6 +680,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     protected Path search()
     {
         MNode bestNode = getAndSetupStartNode();
+        boolean reachedDestination = false;
 
         double bestNodeResultScore = Double.MAX_VALUE;
 
@@ -722,7 +710,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             if (isViablePosition && isAtDestination(currentNode))
             {
                 bestNode = currentNode;
-                result.setPathReachesDestination(true);
+                reachedDestination = true;
                 break;
             }
 
@@ -742,9 +730,8 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             }
         }
 
-        @NotNull final Path path = finalizePath(bestNode);
-
-        return path;
+        result.setPathReachesDestination(reachedDestination);
+        return finalizePath(bestNode, reachedDestination);
     }
 
     private void handleDebugOptions(final MNode currentNode)
@@ -856,7 +843,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         startNode.setOnRails(pathingOptions.canUseRails() && world.getBlockState(start).getBlock() instanceof BaseRailBlock);
 
         nodesOpen.offer(startNode);
-        nodesVisited.put(computeNodeKey(start), startNode);
+        nodesVisited.put(start.asLong(), startNode);
 
         ++totalNodesAdded;
 
@@ -878,10 +865,11 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
      * Generate the path to the target node.
      *
      * @param targetNode the node to path to.
+     * @param reachedDestination whether the search accepted this node.
      * @return the path.
      */
     @NotNull
-    private Path finalizePath(final MNode targetNode)
+    private Path finalizePath(final MNode targetNode, final boolean reachedDestination)
     {
         //  Compute length of path, since we need to allocate an array.  This is cheaper/faster than building a List
         //  and converting it.  Yes, we have targetNode.steps, but I do not want to rely on that being accurate (I might
@@ -972,9 +960,11 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             node = node.parent;
         }
 
-        doDebugPrinting(points, isAtDestination(targetNode));
+        // Destination predicates for wandering and patrols sample randomness.
+        // Tree and pond searches can also change their result while checking.
+        doDebugPrinting(points, reachedDestination);
 
-        return new Path(Arrays.asList(points), getPathTargetPos(targetNode), isAtDestination(targetNode));
+        return new Path(Arrays.asList(points), getPathTargetPos(targetNode), reachedDestination);
     }
 
     /**
@@ -1093,7 +1083,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             }
         }
 
-        int nodeKey = computeNodeKey(pos);
+        final long nodeKey = pos.asLong();
         MNode node = nodesVisited.get(nodeKey);
         if (nodeClosed(node))
         {
@@ -1201,7 +1191,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
     @NotNull
     private MNode createNode(
-      final MNode parent, @NotNull final BlockPos pos, final int nodeKey,
+      final MNode parent, @NotNull final BlockPos pos, final long nodeKey,
       final boolean isSwimming, final double heuristic, final double cost, final double score)
     {
         final MNode node;

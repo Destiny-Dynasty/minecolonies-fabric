@@ -1,23 +1,36 @@
 package com.minecolonies.fabric.gametest;
 
 import com.ldtteam.domumornamentum.block.decorative.TimberFrameBlock;
+import com.minecolonies.api.entity.pathfinding.PathResult;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.coremod.entity.pathfinding.ChunkCache;
+import com.minecolonies.coremod.entity.pathfinding.MNode;
+import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
+import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobMoveToLocation;
+import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobRandomPos;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.npc.Villager;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.pathfinder.Path;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /** Regression probes for path origins above lower, independently walkable floors. */
@@ -46,6 +59,150 @@ public final class MineColoniesPathStartGameTests implements FabricGameTest
     {
         return new TestFunction("minecolonies_path_start", "path_start_" + name,
           FabricGameTest.EMPTY_STRUCTURE, 40, 0, true, probe);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void acceptedDestinationIsRecordedOnce(final GameTestHelper helper)
+    {
+        helper.setBlock(new BlockPos(1, 0, 1), Blocks.STONE);
+        final BlockPos start = helper.absolutePos(new BlockPos(1, 1, 1));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(helper.getLevel(), start), "Waiting for path terrain"))
+          .thenExecute(() ->
+          {
+              final int[] checks = {0};
+              // A deterministic version of a patrol's random destination predicate.
+              final PathJobRandomPos patrol = new PathJobRandomPos(helper.getLevel(), start, 2, 8, null)
+              {
+                  @Override
+                  protected boolean isAtDestination(final MNode node)
+                  {
+                      return ++checks[0] == 1;
+                  }
+              };
+              final Path path = patrol.call();
+              helper.assertTrue(path != null && path.canReach() && checks[0] == 1,
+                "The returned path must use the search decision, even when a subsequent roll would fail");
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void distantPathSnapshotPreservesOnlyLoadedTerrain(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BlockPos near = helper.absolutePos(new BlockPos(1, 1, 1));
+        final BlockPos far = near.offset(4096, 0, 4096);
+        helper.setBlock(new BlockPos(1, 1, 1), Blocks.DIAMOND_BLOCK);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, near), "Waiting for path terrain"))
+          .thenExecute(() ->
+          {
+              final int loaded = level.getChunkSource().getLoadedChunksCount();
+              for (final BlockPos end : List.of(near, far))
+              {
+                  final ChunkCache snapshot = new ChunkCache(level, near, end, 0, level.dimensionType());
+                  helper.assertTrue(snapshot.hasChunk(near.getX() >> 4, near.getZ() >> 4) && snapshot.getBlockState(near).is(Blocks.DIAMOND_BLOCK),
+                    "Both nearby and distant routes must retain the loaded starting terrain");
+                  helper.assertTrue(!snapshot.hasChunk(far.getX() >> 4, far.getZ() >> 4) && snapshot.getBlockState(far).isAir(),
+                    "Missing route chunks must stay absent");
+              }
+              helper.assertTrue(level.getChunkSource().getLoadedChunksCount() == loaded, "Building a route snapshot must not load additional chunks");
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 240)
+    public void blockedRouteRetriesAfterTerrainOpens(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        for (int x = 0; x <= 3; x++)
+        {
+            for (int z = 0; z < 3; z++)
+            {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+                for (int y = 1; y <= 3; y++)
+                {
+                    final boolean wall = x < 3 && (x != 1 || z != 1);
+                    helper.setBlock(new BlockPos(x, y, z), wall ? Blocks.STONE : Blocks.AIR);
+                }
+            }
+        }
+        final Villager mob = mobAt(helper, 1.5D, 1.0D, 1.5D);
+        final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(mob, level);
+        nav.setStuckHandler(ignored -> {});
+        final BlockPos target = helper.absolutePos(new BlockPos(3, 1, 1));
+        final AtomicReference<PathResult<AbstractPathJob>> result = new AtomicReference<>();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, target), "Waiting for path terrain"))
+          .thenExecute(() ->
+          {
+              nav.moveToXYZ(target.getX(), -8.5D, target.getZ(), 1.0D);
+              helper.assertTrue(nav.getDestination().getY() == -9, "Underground targets must use their containing block");
+              nav.stop();
+              result.set(nav.moveToXYZ(target.getX(), target.getY(), target.getZ(), 1.0D));
+          })
+          .thenWaitUntil(() ->
+          {
+              nav.tick();
+              helper.assertTrue(result.get().isCancelled(), "An enclosed citizen must report a failed route");
+          })
+          .thenExecute(() ->
+          {
+              nav.stop();
+              for (int y = 1; y <= 3; y++)
+              {
+                  helper.setBlock(new BlockPos(2, y, 1), Blocks.AIR);
+              }
+              helper.assertTrue(nav.moveToXYZ(target.getX(), target.getY(), target.getZ(), 1.0D) == result.get(),
+                "A stationary retry inside the cooldown must reuse the completed failure, even after stop");
+          })
+          .thenExecuteAfter(10, () ->
+          {
+              nav.tick();
+              final PathResult<AbstractPathJob> retry = nav.moveToXYZ(target.getX(), target.getY(), target.getZ(), 1.0D);
+              helper.assertTrue(retry != result.get(), "The first retry must start a new job after ten ticks");
+              result.set(retry);
+          })
+          .thenWaitUntil(() -> helper.assertTrue(result.get().isPathReachingDestination(), "The retry must find the newly opened passage"))
+          .thenExecute(nav::stop).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void tallLadderKeepsDistinctPathNodes(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final int height = 257;
+        final BlockPos origin = helper.absolutePos(new BlockPos(1, 12, 1));
+        final BlockPos start = new BlockPos(origin.getX(), Math.min(origin.getY(), level.getMaxBuildHeight() - height - 2), origin.getZ());
+        final BlockPos landing = start.east().above(height);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, start), "Waiting for ladder terrain"))
+          .thenExecute(() ->
+          {
+              for (int i = -1; i <= height; i++)
+              {
+                  helper.assertTrue(level.isEmptyBlock(start.above(i)) && level.isEmptyBlock(start.east().above(i)),
+                    "The tall ladder probe needs two clear columns");
+              }
+              final BlockState ladder = Blocks.LADDER.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.WEST);
+              final int flags = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
+              try
+              {
+                  level.setBlock(start.below(), Blocks.STONE.defaultBlockState(), flags);
+                  for (int i = 0; i < height; i++)
+                  {
+                      level.setBlock(start.east().above(i), Blocks.STONE.defaultBlockState(), flags);
+                      level.setBlock(start.above(i), ladder, flags);
+                  }
+                  final Path path = new PathJobMoveToLocation(level, start, landing, 40, null).call();
+                  helper.assertTrue(path != null && path.canReach() && path.getEndNode().asBlockPos().equals(landing),
+                    "The search must distinguish rungs whose Y coordinates differ by 256");
+              }
+              finally
+              {
+                  for (int i = height - 1; i >= 0; i--)
+                  {
+                      level.setBlock(start.above(i), Blocks.AIR.defaultBlockState(), flags);
+                      level.setBlock(start.east().above(i), Blocks.AIR.defaultBlockState(), flags);
+                  }
+                  level.setBlock(start.below(), Blocks.AIR.defaultBlockState(), flags);
+              }
+          }).thenSucceed();
     }
 
     private static void clearColumn(final GameTestHelper helper)

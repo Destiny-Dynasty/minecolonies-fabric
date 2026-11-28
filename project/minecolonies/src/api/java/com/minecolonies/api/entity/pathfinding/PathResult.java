@@ -5,6 +5,7 @@ import net.minecraft.world.level.pathfinder.Path;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -176,7 +177,7 @@ public class PathResult<T extends Callable<Path>>
      */
     public void processCalculationResults()
     {
-        if (pathingDoneAndProcessed)
+        if (pathingDoneAndProcessed || pathCalculation == null)
         {
             return;
         }
@@ -184,13 +185,25 @@ public class PathResult<T extends Callable<Path>>
         try
         {
             path = pathCalculation.get();
-            pathCalculation = null;
             setStatus(PathFindingStatus.CALCULATION_COMPLETE);
         }
-        catch (InterruptedException | ExecutionException e)
+        catch (final InterruptedException e)
+        {
+            // A caller waiting directly for the calculation can poll it again.
+            Thread.currentThread().interrupt();
+            return;
+        }
+        catch (final CancellationException e)
+        {
+            setStatus(PathFindingStatus.CANCELLED);
+        }
+        catch (final ExecutionException e)
         {
             Log.getLogger().catching(e);
+            setStatus(PathFindingStatus.CANCELLED);
         }
+        pathCalculation = null;
+        pathingDoneAndProcessed = true;
     }
 
     /**
@@ -215,7 +228,6 @@ public class PathResult<T extends Callable<Path>>
             if (pathCalculation != null && pathCalculation.isDone())
             {
                 processCalculationResults();
-                pathingDoneAndProcessed = true;
             }
         }
 
@@ -234,5 +246,6 @@ public class PathResult<T extends Callable<Path>>
         }
 
         pathingDoneAndProcessed = true;
+        setStatus(PathFindingStatus.CANCELLED);
     }
 }

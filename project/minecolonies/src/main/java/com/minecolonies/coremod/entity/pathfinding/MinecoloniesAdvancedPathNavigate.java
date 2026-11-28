@@ -172,14 +172,13 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         }
 
         desiredPos = BlockPos.ZERO;
-        final PathResult<AbstractPathJob> result = setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
+        return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
           AbstractPathJob.prepareStart(ourEntity),
           3,
           (int) ourEntity.getAttribute(Attributes.FOLLOW_RANGE).getValue(),
           range,
-          ourEntity, pos), pos, speedFactor, true);
-        result.getJob().getPathingOptions().withToggleCost(1).withJumpCost(1).withDropCost(1);
-        return result;
+          ourEntity, pos), pos, speedFactor, true,
+          options -> options.withToggleCost(1).withJumpCost(1).withDropCost(1));
     }
 
     @Override
@@ -194,17 +193,15 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         final int theRange = (mob.getRandom().nextInt(range) + range / 2);
         @NotNull final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
 
-        final PathResult<AbstractPathJob> result = setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
+        return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
           start,
           theRange,
           (int) ourEntity.getAttribute(Attributes.FOLLOW_RANGE).getValue(),
           ourEntity,
           corners.getA(),
           corners.getB(),
-          restrictionType), null, speedFactor, true);
-
-        result.getJob().getPathingOptions().withToggleCost(prioDoors ? 5 : 1).withJumpCost(1).withDropCost(1);
-        return result;
+          restrictionType), null, speedFactor, true,
+          options -> options.withToggleCost(prioDoors ? 5 : 1).withJumpCost(1).withDropCost(1));
     }
 
     @Nullable
@@ -330,6 +327,12 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     @Override
     public void tick()
     {
+        if (failedPathResult != null && level.getGameTime() >= retryAfterTick)
+        {
+            // The completed job owns its chunk snapshot. Only the lightweight
+            // failure history is needed after the cooldown expires.
+            failedPathResult = null;
+        }
         if (desiredPosTimeout > 0)
         {
             if (--desiredPosTimeout <= 0)
@@ -347,6 +350,10 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             else if (pathResult.getStatus() == PathFindingStatus.CALCULATION_COMPLETE)
             {
                 processCompletedCalculationResult();
+            }
+            else if (pathResult.isCancelled())
+            {
+                stop();
             }
         }
 
@@ -418,8 +425,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
 
         if (pathResult != null && isDone())
         {
-            pathResult.setStatus(PathFindingStatus.COMPLETE);
-            pathResult = null;
+            stop();
         }
 
         stuckHandler.checkStuck(this);
@@ -448,7 +454,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     public PathResult<AbstractPathJob> moveToXYZ(final double x, final double y, final double z, final double speedFactor)
     {
         final int newX = Mth.floor(x);
-        final int newY = (int) y;
+        final int newY = Mth.floor(y);
         final int newZ = Mth.floor(z);
 
         if (reuseFailedPath(new BlockPos(newX, newY, newZ), speedFactor, true, PathJobMoveToLocation.class)) return failedPathResult;
@@ -1034,7 +1040,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
 
         if (path.isDone())
         {
-            onPathFinish();
+            stop();
             return;
         }
 
@@ -1077,20 +1083,6 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         }
     }
 
-    /**
-     * Called upon reaching the path end, reset values
-     */
-    private void onPathFinish()
-    {
-        final PathResult<AbstractPathJob> finishedResult = pathResult;
-        stop();
-        if (finishedResult != null)
-        {
-            finishedResult.setStatus(finishedResult.isPathReachingDestination()
-              ? PathFindingStatus.COMPLETE : PathFindingStatus.CANCELLED);
-        }
-    }
-
     public void recomputePath() {}
 
     /**
@@ -1106,6 +1098,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     public void stop()
     {
         final boolean reachedDestination = pathResult != null
+          && !pathResult.isCancelled()
           && path != null
           && path.isDone()
           && pathResult.isPathReachingDestination();

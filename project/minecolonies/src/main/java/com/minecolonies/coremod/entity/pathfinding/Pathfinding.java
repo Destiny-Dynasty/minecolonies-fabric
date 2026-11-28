@@ -4,7 +4,7 @@ import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
 import org.jetbrains.annotations.NotNull;
-import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -15,8 +15,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class Pathfinding
 {
-    private static final BlockingQueue<Runnable> jobQueue = new LinkedBlockingDeque<>();
-    private static       ThreadPoolExecutor      executor;
+    private static ThreadPoolExecutor executor;
 
     /**
      * Minecolonies specific thread factory.
@@ -44,11 +43,12 @@ public final class Pathfinding
      *
      * @return the threadpool executor.
      */
-    public static ThreadPoolExecutor getExecutor()
+    public static synchronized ThreadPoolExecutor getExecutor()
     {
         if (executor == null)
         {
-            executor = new ThreadPoolExecutor(1, MineColonies.getConfig().getServer().pathfindingMaxThreadCount.get(), 10, TimeUnit.SECONDS, jobQueue, new MinecoloniesThreadFactory());
+            executor = new ThreadPoolExecutor(1, MineColonies.getConfig().getServer().pathfindingMaxThreadCount.get(),
+              10, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), new MinecoloniesThreadFactory());
         }
         return executor;
     }
@@ -56,9 +56,22 @@ public final class Pathfinding
     /**
      * Stops all running threads in this thread pool
      */
-    public static void shutdown()
+    public static synchronized void shutdown()
     {
-        jobQueue.clear();
+        AbstractPathJob.trackingMap.clear();
+        if (executor != null)
+        {
+            // shutdownNow interrupts running searches. Tasks returned from the
+            // queue never run, so their futures need to be completed explicitly.
+            for (final Runnable pending : executor.shutdownNow())
+            {
+                if (pending instanceof Future<?> future)
+                {
+                    future.cancel(false);
+                }
+            }
+            executor = null;
+        }
     }
 
     private Pathfinding()
