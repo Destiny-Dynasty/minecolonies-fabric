@@ -3,20 +3,16 @@ package com.minecolonies.coremod.tileentities;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.minecolonies.api.tileentities.ITickable;
 import com.minecolonies.api.tileentities.MinecoloniesTileEntities;
-import com.minecolonies.api.util.WorldUtil;
-import net.minecraft.world.level.block.AirBlock;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.block.DoublePlantBlock;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.NotNull;
-
-import java.util.Random;
 
 import static com.minecolonies.api.util.constant.Constants.TICKS_SECOND;
 import static com.minecolonies.api.util.constant.Constants.UPDATE_FLAG;
@@ -26,35 +22,10 @@ import static com.minecolonies.api.util.constant.Constants.UPDATE_FLAG;
  */
 public class TileEntityCompostedDirt extends BlockEntity implements ITickable
 {
-    /**
-     * If currently composted.
-     */
-    private boolean composted = false;
-
-    /**
-     * The current tick timer.
-     */
-    private int ticker = 0;
-
-    /**
-     * Chance to grow something (per second).
-     */
-    private double percentage = 1.0D;
-
-    /**
-     * Max tick limit.
-     */
-    private final static int TICKER_LIMIT = 300;
-
-    /**
-     * Random tick.
-     */
-    private final Random random = new Random();
-
-    /**
-     * The flower to grow.
-     */
-    private ItemStack flower;
+    private static final int COMPOST_DURATION = 300 * TICKS_SECOND;
+    private int ticksRemaining;
+    private double percentage;
+    private ItemStack flower = ItemStack.EMPTY;
 
     /**
      * Constructor to create an instance of this tileEntity.
@@ -67,72 +38,68 @@ public class TileEntityCompostedDirt extends BlockEntity implements ITickable
     @Override
     public void tick()
     {
-        final Level world = this.getLevel();
-        if (!world.isClientSide && this.composted && ticker % TICKS_SECOND == 0)
+        if (!(level instanceof ServerLevel world) || !isComposted())
         {
-            this.updateTick(world);
-        }
-        ticker++;
-    }
-
-    /**
-     * Update tick running on the server world.
-     *
-     * @param worldIn the server world.
-     */
-    private void updateTick(@NotNull final Level worldIn)
-    {
-        if (flower == null || flower.isEmpty())
-        {
-            this.composted = false;
             return;
         }
-
-        if (this.composted)
+        if (ticksRemaining % TICKS_SECOND == 0)
         {
-            ((ServerLevel) worldIn).sendParticles(
-              ParticleTypes.HAPPY_VILLAGER, this.getBlockPos().getX() + 0.5,
-              this.getBlockPos().getY() + 1, this.getBlockPos().getZ() + 0.5,
-              1, 0.2, 0, 0.2, 0);
-        }
-
-        if (random.nextDouble() * 100 <= this.percentage)
-        {
-            final BlockPos position = worldPosition.above();
-            if (worldIn.getBlockState(position).getBlock() instanceof AirBlock)
+            world.sendParticles(ParticleTypes.HAPPY_VILLAGER, worldPosition.getX() + 0.5D,
+              worldPosition.getY() + 1, worldPosition.getZ() + 0.5D, 1, 0.2D, 0, 0.2D, 0);
+            if (world.random.nextDouble() * 100 < percentage)
             {
-                if (flower.getItem() instanceof BlockItem)
-                {
-                    if (((BlockItem) flower.getItem()).getBlock() instanceof DoublePlantBlock)
-                    {
-                        ((DoublePlantBlock) ((BlockItem) flower.getItem()).getBlock()).placeAt(worldIn, ((BlockItem) flower.getItem()).getBlock().defaultBlockState(), position, UPDATE_FLAG);
-                    }
-                    else
-                    {
-                        worldIn.setBlockAndUpdate(position, ((BlockItem) flower.getItem()).getBlock().defaultBlockState());
-                    }
-                }
-                else
-                {
-                    worldIn.setBlockAndUpdate(position, BlockUtils.getBlockStateFromStack(flower));
-                }
+                growFlower(world);
             }
         }
-
-        if (this.ticker >= TICKER_LIMIT * TICKS_SECOND)
+        if (--ticksRemaining == 0)
         {
-            this.ticker = 0;
-            this.composted = false;
+            flower = ItemStack.EMPTY;
+        }
+        // Persist elapsed active time even when a quiet chunk is saved and unloaded.
+        world.blockEntityChanged(worldPosition);
+    }
+
+    private void growFlower(final ServerLevel world)
+    {
+        final BlockPos position = worldPosition.above();
+        if (!world.isEmptyBlock(position) || world.isOutsideBuildHeight(position))
+        {
+            return;
+        }
+        final BlockState plant = BlockUtils.getBlockStateFromStack(flower);
+        if (plant.getBlock() instanceof DoublePlantBlock)
+        {
+            if (!world.isOutsideBuildHeight(position.above()) && world.isEmptyBlock(position.above()))
+            {
+                DoublePlantBlock.placeAt(world, plant, position, UPDATE_FLAG);
+            }
+        }
+        else
+        {
+            world.setBlockAndUpdate(position, plant);
         }
     }
 
     @Override
-    public void setChanged()
+    protected void saveAdditional(final CompoundTag tag)
     {
-        if (level != null)
+        super.saveAdditional(tag);
+        if (isComposted())
         {
-            WorldUtil.markChunkDirty(level, worldPosition);
+            tag.putInt("compostTicksRemaining", ticksRemaining);
+            tag.putDouble("growthChance", percentage);
+            tag.put("flower", flower.save(new CompoundTag()));
         }
+    }
+
+    @Override
+    public void load(final CompoundTag tag)
+    {
+        super.load(tag);
+        flower = tag.contains("flower", Tag.TAG_COMPOUND) ? ItemStack.of(tag.getCompound("flower")) : ItemStack.EMPTY;
+        percentage = tag.getDouble("growthChance");
+        ticksRemaining = !flower.isEmpty() && percentage >= 0 && percentage <= 100
+                           ? Math.min(COMPOST_DURATION, Math.max(0, tag.getInt("compostTicksRemaining"))) : 0;
     }
 
     /**
@@ -143,19 +110,13 @@ public class TileEntityCompostedDirt extends BlockEntity implements ITickable
      */
     public void compost(final double percentage, @NotNull final ItemStack flower)
     {
-        if (percentage >= 0 && percentage <= 100)
+        if (percentage >= 0 && percentage <= 100 && !flower.isEmpty())
         {
             this.percentage = percentage;
-            try
-            {
-                this.flower = flower;
-            }
-            catch (Exception e)
-            {
-                e.printStackTrace();
-            }
+            this.flower = flower.copy();
+            this.ticksRemaining = COMPOST_DURATION;
+            setChanged();
         }
-        this.composted = true;
     }
 
     /**
@@ -165,6 +126,6 @@ public class TileEntityCompostedDirt extends BlockEntity implements ITickable
      */
     public boolean isComposted()
     {
-        return this.composted;
+        return ticksRemaining > 0;
     }
 }

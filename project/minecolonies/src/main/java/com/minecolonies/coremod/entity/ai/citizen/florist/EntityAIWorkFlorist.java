@@ -217,14 +217,14 @@ public class EntityAIWorkFlorist extends AbstractEntityAIInteract<JobFlorist, Bu
         }
 
         final BlockEntity entity = world.getBlockEntity(compostPosition);
-        if (entity instanceof TileEntityCompostedDirt)
+        if (entity instanceof TileEntityCompostedDirt soil && !soil.isComposted())
         {
             @Nullable final ItemStack stack = building.getFlowerToGrow();
             if (stack != null)
             {
-                if (worker.getRandom().nextInt(200 - getPrimarySkillLevel()) < 0 || InventoryUtils.shrinkItemCountInItemHandler(worker.getInventoryCitizen(), IS_COMPOST))
+                if (InventoryUtils.shrinkItemCountInItemHandler(worker.getInventoryCitizen(), IS_COMPOST))
                 {
-                    ((TileEntityCompostedDirt) entity).compost(PERCENT_CHANGE_FOR_GROWTH - (building.getBuildingLevel() * 0.01), building.getFlowerToGrow());
+                    soil.compost(PERCENT_CHANGE_FOR_GROWTH - (building.getBuildingLevel() * 0.01), stack);
                 }
             }
             else
@@ -246,8 +246,9 @@ public class EntityAIWorkFlorist extends AbstractEntityAIInteract<JobFlorist, Bu
      */
     private IAIState harvest()
     {
-        if (harvestPosition == null)
+        if (harvestPosition == null || !BuildingFlorist.hasHarvestableFlower(world, harvestPosition.below()))
         {
+            harvestPosition = null;
             return START_WORKING;
         }
 
@@ -303,7 +304,7 @@ public class EntityAIWorkFlorist extends AbstractEntityAIInteract<JobFlorist, Bu
         long nearestDistance = Long.MAX_VALUE;
         for (final BlockPos pos : building.getPlantGround())
         {
-            if (!world.isEmptyBlock(pos.above()))
+            if (BuildingFlorist.hasHarvestableFlower(world, pos))
             {
                 final long distance = horizontalDistanceSquared(pos);
                 if (distance < nearestDistance)

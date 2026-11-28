@@ -195,13 +195,23 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
     @SuppressWarnings(UNCHECKED)
     public IRequest<IDeliverymanRequestable> getCurrentTask()
     {
-        final IToken<?> request = getTaskQueueFromDataStore().peekFirst();
-        if (request == null)
+        final IRequestSystemDeliveryManJobDataStore store = getDataStore();
+        final IRequestManager manager = getColony().getRequestManager();
+        while (!store.getQueue().isEmpty())
         {
-            return null;
-        }
+            final IToken<?> token = store.getQueue().getFirst();
+            final IRequest<?> request = manager.getRequestForToken(token);
+            if (request != null && request.getState() != RequestState.COMPLETED)
+            {
+                return (IRequest<IDeliverymanRequestable>) request;
+            }
 
-        return (IRequest<IDeliverymanRequestable>) getColony().getRequestManager().getRequestForToken(request);
+            // A stale head in a saved queue would otherwise make every later delivery wait forever.
+            store.getQueue().removeFirst();
+            store.getOngoingDeliveries().remove(token);
+            manager.markDirty();
+        }
+        return null;
     }
 
     /**
@@ -214,18 +224,17 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
         final IRequestManager requestManager = getColony().getRequestManager();
         IRequest<? extends IDeliverymanRequestable> newRequest = (IRequest<? extends IDeliverymanRequestable>) (requestManager.getRequestForToken(token));
 
-        LinkedList<IToken<?>> taskQueue = getTaskQueueFromDataStore();
+        final IRequestSystemDeliveryManJobDataStore store = getDataStore();
+        final LinkedList<IToken<?>> taskQueue = store.getQueue();
 
-        int offset = 0;
-        for (int i = insertionIndex; i < taskQueue.size(); i++)
+        for (final var iterator = taskQueue.listIterator(insertionIndex); iterator.hasNext();)
         {
-            final IToken theToken = taskQueue.get(i);
-            final IRequest<? extends IDeliverymanRequestable> request = (IRequest<? extends IDeliverymanRequestable>) (requestManager.getRequestForToken(theToken));
+            final IToken<?> queuedToken = iterator.next();
+            final IRequest<? extends IDeliverymanRequestable> request = (IRequest<? extends IDeliverymanRequestable>) requestManager.getRequestForToken(queuedToken);
             if (request == null || request.getState() == RequestState.COMPLETED)
             {
-                taskQueue.remove(theToken);
-                i--;
-                offset--;
+                iterator.remove();
+                store.getOngoingDeliveries().remove(queuedToken);
             }
             else
             {
@@ -233,7 +242,7 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
             }
         }
 
-        getTaskQueueFromDataStore().add(Math.max(0, insertionIndex + offset), token);
+        taskQueue.add(insertionIndex, token);
 
         if (newRequest instanceof StandardRequests.PickupRequest && newRequest.getRequest().getPriority() == getPlayerActionPriority(true))
         {
@@ -473,10 +482,9 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
      */
     public void onTaskDeletion(@NotNull final IToken<?> token)
     {
-        if (getTaskQueueFromDataStore().contains(token))
-        {
-            getTaskQueueFromDataStore().remove(token);
-        }
+        final IRequestSystemDeliveryManJobDataStore store = getDataStore();
+        store.getQueue().remove(token);
+        store.getOngoingDeliveries().remove(token);
 
         if (getCitizen().getWorkBuilding() != null)
         {

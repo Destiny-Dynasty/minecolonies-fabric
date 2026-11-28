@@ -12,7 +12,7 @@
     "client": ["com.minecolonies.coremod.MineColoniesClientFabric"],
     "journeymap": ["com.minecolonies.coremod.compatibility.journeymap.JourneymapPlugin"],
     "fabric-datagen": ["com.minecolonies.coremod.generation.MineColoniesDataGenerator"],
-    "fabric-gametest": ["com.minecolonies.fabric.gametest.MineColoniesGameTests", "com.minecolonies.fabric.gametest.MineColoniesPersistenceGameTests", "com.minecolonies.fabric.gametest.MineColoniesCreativePlacementGameTests", "com.minecolonies.fabric.gametest.MineColoniesCitizenInteractionGameTests", "com.minecolonies.fabric.gametest.MineColoniesPathStartGameTests", "com.minecolonies.fabric.gametest.MineColoniesConfigurationGameTests"]
+    "fabric-gametest": ["com.minecolonies.fabric.gametest.MineColoniesGameTests", "com.minecolonies.fabric.gametest.MineColoniesPersistenceGameTests", "com.minecolonies.fabric.gametest.MineColoniesCreativePlacementGameTests", "com.minecolonies.fabric.gametest.MineColoniesCitizenInteractionGameTests", "com.minecolonies.fabric.gametest.MineColoniesPathStartGameTests", "com.minecolonies.fabric.gametest.MineColoniesConfigurationGameTests", "com.minecolonies.fabric.gametest.MineColoniesFloristGameTests"]
   },
   "mixins": ["minecolonies.mixins.json"],
   "accessWidener": "minecolonies.accesswidener",

@@ -1366,7 +1366,8 @@ public final class MineColoniesGameTests implements FabricGameTest
             if (ready)
             {
                 started[0] = true;
-                startCitizenBuilderCompletesWorkOrderThroughNavigation(helper, owner);
+                // Setup registers more tick callbacks. Run it after vanilla finishes iterating the current callbacks.
+                helper.startSequence().thenExecute(() -> startCitizenBuilderCompletesWorkOrderThroughNavigation(helper, owner));
             }
             else if (++preparationTicks[0] >= 600)
             {
@@ -2559,7 +2560,7 @@ public final class MineColoniesGameTests implements FabricGameTest
 
             level.setDayTime(0L);
             // While sleeping the high-level AI intentionally rechecks the time every 15 seconds.
-            helper.runAfterDelay(360, () ->
+            helper.startSequence().thenExecuteAfter(360, () ->
             {
                 helper.assertTrue(!entity.getCitizenSleepHandler().isAsleep(),
                   "Residence citizen did not wake during daytime");
@@ -2653,7 +2654,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, unassignCommunicationId,
               new AssignUnassignMessage(colony.getDimension(), colony.getID(), residencePos,
                 false, citizen.getId(), null));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!livingModule.hasAssignedCitizen(citizen),
                   "AssignUnassign message did not remove the residence citizen");
@@ -2781,6 +2782,113 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Warehouse delivery resolver was not registered");
         helper.assertTrue(resolvers.stream().anyMatch(resolver -> resolver instanceof PickupRequestResolver),
           "Warehouse pickup resolver was not registered");
+        helper.succeed();
+    }
+
+    private static BuildingCook createPickupRestaurant(final GameTestHelper helper)
+    {
+        helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Restaurant structure pack did not load");
+        final BlockPos hutPos = new BlockPos(2, 1, 2);
+        helper.setBlock(hutPos, ModBlocks.blockHutCook);
+        final ServerLevel level = helper.getLevel();
+        final IColony colony = IColonyManager.getInstance().createColony(level, helper.absolutePos(hutPos),
+          helper.makeMockServerPlayerInLevel(), "Courier pickup test", Constants.STORAGE_STYLE);
+        final TileEntityColonyBuilding hut = (TileEntityColonyBuilding) level.getBlockEntity(helper.absolutePos(hutPos));
+        hut.setStructurePack(StructurePacks.getStructurePack(Constants.STORAGE_STYLE));
+        hut.setBlueprintPath("fundamentals/cook1.blueprint");
+        hut.setSchematicName("cook1");
+        final BuildingCook restaurant = (BuildingCook) colony.getBuildingManager().addNewBuilding(hut, level);
+        hut.setColony(colony);
+        hut.setBuilding(restaurant);
+        return restaurant;
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_pickup_batch", timeoutTicks = 460)
+    public void routinePickupKeepsRestaurantStockAndDispatchesOnceAfterReload(final GameTestHelper helper)
+    {
+        final BuildingCook restaurant = createPickupRestaurant(helper);
+        final BlockPos rackPos = new BlockPos(3, 1, 2);
+        helper.setBlock(rackPos, ModBlocks.blockRack);
+        final TileEntityRack rack = (TileEntityRack) helper.getLevel().getBlockEntity(helper.absolutePos(rackPos));
+        restaurant.registerBlockPosition(ModBlocks.blockRack, rack.getBlockPos(), helper.getLevel());
+        final ItemListModule fuel = restaurant.getModuleMatching(ItemListModule.class,
+          module -> module.getId().equals(com.minecolonies.api.util.constant.BuildingConstants.FUEL_LIST));
+        fuel.addItem(new ItemStorage(new ItemStack(Items.COAL)));
+        rack.getInventory().setStackInSlot(0, new ItemStack(Items.COOKED_BEEF, 32));
+        rack.getInventory().setStackInSlot(1, new ItemStack(Items.COAL, 16));
+        restaurant.getModule(BuildingModules.MIN_STOCK).addMinimumStock(new ItemStack(Items.STONE), 1);
+        rack.getInventory().setStackInSlot(2, new ItemStack(Items.STONE, 40));
+        restaurant.getTileEntity().getInventory().setStackInSlot(0, new ItemStack(Items.STONE, 24));
+        helper.runAfterDelay(2, () ->
+        {
+            helper.assertTrue(!restaurant.createPickupRequest(2), "Reserved food, fuel and minimum stock triggered a pickup");
+            rack.getInventory().setStackInSlot(2, new ItemStack(Items.STONE, 41));
+            helper.assertTrue(restaurant.createPickupRequest(2), "Surplus across rack and hut failed to schedule a pickup");
+            final long due = helper.getLevel().getGameTime() + 400;
+            helper.assertTrue(restaurant.serializeNBT().getCompound("pendingPickupBatch").getLong("due") == due,
+              "Routine pickup did not use the 400-tick production window");
+            helper.startSequence().thenExecuteAfter(100, () ->
+            {
+                helper.assertTrue(restaurant.createPickupRequest(7), "Second production deposit could not join the batch");
+                final CompoundTag saved = restaurant.serializeNBT();
+                restaurant.deserializeNBT(saved);
+                final CompoundTag pending = restaurant.serializeNBT().getCompound("pendingPickupBatch");
+                helper.assertTrue(pending.getInt("priority") == 7 && pending.getLong("due") == due,
+                  "A later deposit or save/reload changed the original deadline or lost the highest priority");
+            });
+            helper.startSequence().thenExecuteAfter(399, () ->
+            {
+                restaurant.onColonyTick(restaurant.getColony());
+                helper.assertTrue(restaurant.getOpenRequestsByRequestableType().getOrDefault(TypeConstants.PICKUP, List.of()).isEmpty(),
+                  "Routine pickup was dispatched before its original deadline");
+            });
+            helper.startSequence().thenExecuteAfter(401, () ->
+            {
+                restaurant.onColonyTick(restaurant.getColony());
+                restaurant.onColonyTick(restaurant.getColony());
+                final Collection<IToken<?>> requests = restaurant.getOpenRequestsByRequestableType().getOrDefault(TypeConstants.PICKUP, List.of());
+                helper.assertTrue(requests.size() == 1, "Expected one pickup after reload and repeated ticks, got " + requests.size());
+                final IRequest<?> request = restaurant.getColony().getRequestManager().getRequestForToken(requests.iterator().next());
+                helper.assertTrue(request.getRequest() instanceof com.minecolonies.api.colony.requestsystem.requestable.deliveryman.Pickup pickup
+                    && pickup.getPriority() == 7, "The dispatched pickup lost its priority");
+                helper.assertTrue(rack.getInventory().getStackInSlot(2).getCount() == 41
+                    && restaurant.getTileEntity().getInventory().getStackInSlot(0).getCount() == 24,
+                  "Pickup scheduling changed stock before the courier arrived");
+                helper.succeed();
+            });
+        });
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_pickup_settings")
+    public void routinePickupHonorsDisabledSettingAndDisappearingSurplus(final GameTestHelper helper)
+    {
+        final BuildingCook restaurant = createPickupRestaurant(helper);
+        restaurant.getTileEntity().getInventory().setStackInSlot(0, new ItemStack(Items.GRAVEL));
+        helper.assertTrue(restaurant.createPickupRequest(3), "Surplus failed to schedule a routine pickup");
+        final CompoundTag saved = restaurant.serializeNBT();
+        restaurant.alterPickUpPriority(-restaurant.getPickUpPriority());
+        helper.assertTrue(!restaurant.serializeNBT().contains("pendingPickupBatch"), "Disabling pickups left the pending batch active");
+        final CompoundTag disabledSave = saved.copy();
+        disabledSave.putInt(NbtTagConstants.TAG_PRIO, 0);
+        restaurant.deserializeNBT(disabledSave);
+        helper.assertTrue(!restaurant.serializeNBT().contains("pendingPickupBatch") && !restaurant.createPickupRequest(3),
+          "Loading an older disabled building revived its routine pickup");
+
+        // Resume the saved batch after its deadline, with the original surplus already consumed.
+        saved.getCompound("pendingPickupBatch").putLong("due", helper.getLevel().getGameTime());
+        restaurant.deserializeNBT(saved);
+        restaurant.getTileEntity().getInventory().setStackInSlot(0, ItemStack.EMPTY);
+        restaurant.onColonyTick(restaurant.getColony());
+        helper.assertTrue(!restaurant.serializeNBT().contains("pendingPickupBatch")
+            && restaurant.getOpenRequestsByRequestableType().getOrDefault(TypeConstants.PICKUP, List.of()).isEmpty(),
+          "Consumed surplus left a pending batch or created an empty trip");
+
+        restaurant.getTileEntity().getInventory().setStackInSlot(0, new ItemStack(Items.GRAVEL));
+        helper.assertTrue(restaurant.createPickupRequest(3) && restaurant.createPickupRequest(15),
+          "An explicit pickup could not supersede the normal batch immediately");
+        helper.assertTrue(!restaurant.serializeNBT().contains("pendingPickupBatch")
+            && restaurant.getOpenRequestsByRequestableType().getOrDefault(TypeConstants.PICKUP, List.of()).size() == 1,
+          "The immediate pickup left a second request pending");
         helper.succeed();
     }
 
@@ -2958,12 +3066,26 @@ public final class MineColoniesGameTests implements FabricGameTest
                           && deliveryRequest.getState() == RequestState.IN_PROGRESS,
           "Assigned Delivery child did not enter the in-progress state");
 
+        // Simulate a saved courier queue whose referenced request has already been removed.
+        final IToken<?> storeId = StandardFactoryController.getInstance().deserialize(
+          courierJob.serializeNBT().getCompound(NbtTagConstants.TAG_RS_DMANJOB_DATASTORE));
+        final var courierStore = colony.getRequestManager().getDataStoreManager().get(storeId, TypeConstants.REQUEST_SYSTEM_DELIVERY_MAN_JOB_DATA_STORE);
+        final IToken<?> missing = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
+        courierStore.getQueue().addFirst(missing);
+        courierStore.getOngoingDeliveries().add(missing);
+        helper.assertTrue(courierJob.getCurrentTask() == deliveryRequest && !courierStore.getOngoingDeliveries().contains(missing),
+          "A stale head blocked the surviving delivery or remained in its active batch");
+
         final IToken<?> nearbyDeliveryToken = colony.getRequestManager().createRequest(
           townHallBuilding.getRequester(),
           new Delivery(new StaticLocation(new BlockPos(townHall.getX() + 2, townHall.getY(), townHall.getZ()), level.dimension()),
             new StaticLocation(townHall, level.dimension()), new ItemStack(Items.COBBLESTONE), 13));
         colony.getRequestManager().updateRequestState(nearbyDeliveryToken, RequestState.IN_PROGRESS);
-        courierJob.addRequest(nearbyDeliveryToken, courierJob.getTaskQueue().size());
+        final int insertionIndex = courierJob.getTaskQueue().size();
+        courierStore.getQueue().addLast(missing);
+        courierJob.addRequest(nearbyDeliveryToken, insertionIndex);
+        helper.assertTrue(courierJob.getTaskQueue().equals(List.of(deliveryToken, nearbyDeliveryToken)),
+          "Removing a stale tail changed the position of the active delivery");
         courier.setPos(townHall.getX() + 0.5D, townHall.getY() + 1.0D, townHall.getZ() + 0.5D);
         try
         {
@@ -3018,6 +3140,16 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Courier delivery state left the delivered stack in the courier inventory");
         helper.assertTrue(stackRequest.getState() == RequestState.COMPLETED,
           "Builder Stack request did not complete after courier delivery: " + stackRequest.getState());
+        final IToken<?> builderStoreId = StandardFactoryController.getInstance().deserialize(
+          builder.serializeNBT().getCompound(NbtTagConstants.TAG_RS_BUILDING_DATASTORE));
+        final var builderStore = colony.getRequestManager().getDataStoreManager().get(builderStoreId, TypeConstants.REQUEST_SYSTEM_BUILDING_DATA_STORE);
+        final Collection<IToken<?>> completed = builderStore.getCompletedRequestsByCitizen().get(builderCitizenData.getId());
+        final IToken<?> secondMissing = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
+        completed.add(missing);
+        completed.add(secondMissing);
+        helper.assertTrue(builder.getCompletedRequests(builderCitizenData).contains(stackRequest)
+            && !completed.contains(missing) && !completed.contains(secondMissing),
+          "Stale completed request tokens interfered with the worker collecting its valid delivery");
         helper.assertTrue(courierJob.getTaskQueue().isEmpty(),
           "Courier delivery state left the completed request in the task queue");
         helper.assertTrue(rack.getCount(new ItemStack(Items.STONE), true, false) == 15,
@@ -3102,6 +3234,12 @@ public final class MineColoniesGameTests implements FabricGameTest
             + "; citizenStone=" + countItem(builderCitizen, Items.STONE)
             + "; buildingStone=" + buildingStoneAfterPickup
             + "; builderProgress=" + builder.getProgress());
+        builder.setProgressPos(BlockPos.ZERO, BuildingStructureHandler.Stage.BUILD_SOLID);
+        builder.addNeededResource(new ItemStack(Items.CLAY_BALL), 48);
+        final List<ItemStorage> kept = new ArrayList<>();
+        helper.assertTrue(builder.buildingRequiresCertainAmountOfItem(new ItemStack(Items.CLAY_BALL, 32), kept, true) == 0
+            && builder.buildingRequiresCertainAmountOfItem(new ItemStack(Items.CLAY_BALL, 32), kept, true) == 16,
+          "Builder did not retain its 48 required items and release the 16 surplus items from two stacks");
         helper.succeed();
     }
 
@@ -3885,7 +4023,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             if (ready)
             {
                 started[0] = true;
-                startFarmerAIWalksToAssignedFieldAndHarvestsCrop(helper, owner);
+                helper.startSequence().thenExecute(() -> startFarmerAIWalksToAssignedFieldAndHarvestsCrop(helper, owner));
             }
             else if (++preparationTicks[0] >= 600)
             {
@@ -8389,7 +8527,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, addRankId, addRankCommunicationId,
               new PermissionsMessage.AddRank(colony, rankName));
 
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 final var testRank = permissions.getRanks().values().stream()
                   .filter(rank -> rank.getName().equals(rankName)).findFirst().orElse(null);
@@ -8405,7 +8543,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 dispatchServerMessage(channel, server, owner, addPlayerOrFakePlayerId, addFakePlayerCommunicationId,
                   new PermissionsMessage.AddPlayerOrFakePlayer(colony, "C2S Fake Player", fakePlayerId));
 
-                helper.runAfterDelay(1, () ->
+                helper.startSequence().thenExecuteAfter(1, () ->
                 {
                     helper.assertTrue(permissions.getPlayers().containsKey(invitee.getUUID()),
                       "Authorized AddPlayer envelope did not add the online player");
@@ -8422,7 +8560,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                     dispatchServerMessage(channel, server, owner, changePlayerRankId, changeRankCommunicationId,
                       new PermissionsMessage.ChangePlayerRank(colony, invitee.getUUID(), testRank));
 
-                    helper.runAfterDelay(1, () ->
+                    helper.startSequence().thenExecuteAfter(1, () ->
                     {
                         helper.assertTrue(permissions.getRank(invitee).getId() == testRank.getId(),
                           "ChangePlayerRank envelope did not assign the requested rank");
@@ -8437,7 +8575,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                         dispatchServerMessage(channel, server, owner, editRankTypeId, editRankTypeCommunicationId,
                           new PermissionsMessage.EditRankType(colony, testRank, 1));
 
-                        helper.runAfterDelay(1, () ->
+                        helper.startSequence().thenExecuteAfter(1, () ->
                         {
                             helper.assertTrue(testRank.isSubscriber() == subscriber,
                               "SetSubscriber envelope did not update the rank subscription state");
@@ -8468,7 +8606,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                             dispatchServerMessage(channel, server, owner, removePlayerId, removeFakePlayerCommunicationId,
                               new PermissionsMessage.RemovePlayer(colony, fakePlayerId));
 
-                            helper.runAfterDelay(1, () ->
+                            helper.startSequence().thenExecuteAfter(1, () ->
                             {
                                 helper.assertTrue(!permissions.getPlayers().containsKey(invitee.getUUID()),
                                   "RemovePlayer envelope did not remove the hostile-ranked online player");
@@ -8483,7 +8621,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                                 dispatchServerMessage(channel, server, owner, removeRankId, removeRankCommunicationId,
                                   new PermissionsMessage.RemoveRank(colony, testRank));
 
-                                helper.runAfterDelay(1, () ->
+                                helper.startSequence().thenExecuteAfter(1, () ->
                                 {
                                     helper.assertTrue(!permissions.getRanks().containsKey(testRank.getId()),
                                       "RemoveRank envelope did not remove the non-initial rank");
@@ -8604,7 +8742,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, removePositionCommunicationId,
               new ChangeFreeToInteractBlockMessage(colony.getDimension(), colony.getID(),
                 freePosition, ChangeFreeToInteractBlockMessage.MessageType.REMOVE_BLOCK));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!colonyData.getFreeBlocks().contains(Blocks.CHEST),
                   "ChangeFreeToInteractBlock message did not remove the free block");
@@ -8679,7 +8817,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ChangeDeliveryPriority increase envelope remained in the split-packet cache");
             dispatchServerMessage(channel, server, owner, messageId, decreaseCommunicationId,
               new ChangeDeliveryPriorityMessage(colony.getDimension(), colony.getID(), builderPos, false));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(builder.getPickUpPriority() == initialPriority,
                   "ChangeDeliveryPriority message did not decrease the Builder priority: "
@@ -8836,7 +8974,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, removeMessageId, removeCommunicationId,
               new RemoveMinimumStockFromBuildingModuleMessage(colony.getDimension(), colony.getID(), builderPos,
                 stockStack, BuildingModules.MIN_STOCK.getRuntimeID()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!stockModule.isStocked(stockStack),
                   "RemoveMinimumStock message did not remove the Builder minimum-stock item");
@@ -8897,7 +9035,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int removeCommunicationId = 0x574F524D;
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId,
               new WorkOrderChangeMessage(colony.getDimension(), colony.getID(), order.getID(), true, 0));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(colony.getWorkManager().getWorkOrder(order.getID()) == null,
                   "WorkOrderChange remove message did not remove the work order");
@@ -9096,7 +9234,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, assignId, assignCommunicationId,
               new AssignFieldMessage(colony.getDimension(), colony.getID(), farmerPos, field, true, moduleId));
 
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(fields.getOwnedFields().contains(field),
                   "AssignField message did not assign the FarmField to the Farmer");
@@ -9107,7 +9245,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 dispatchServerMessage(channel, server, owner, assignId, freeCommunicationId,
                   new AssignFieldMessage(colony.getDimension(), colony.getID(), farmerPos, field, false, moduleId));
 
-                helper.runAfterDelay(1, () ->
+                helper.startSequence().thenExecuteAfter(1, () ->
                 {
                     helper.assertTrue(fields.getOwnedFields().isEmpty() && !field.isTaken(),
                       "AssignField message did not free the FarmField");
@@ -9324,7 +9462,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId,
               new AssignFilterableEntityMessage(colony.getDimension(), colony.getID(), guardTowerPos,
                 BuildingModules.GUARD_ENTITY_LIST.getRuntimeID(), entity, false));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!entityList.isEntityInList(entity),
                   "AssignFilterableEntity message did not remove the guard entity filter");
@@ -9406,7 +9544,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, assignMessageId, removeCommunicationId,
               new AssignFilterableItemMessage(colony.getDimension(), colony.getID(), smelteryPos,
                 BuildingModules.ITEMLIST_ORE.getRuntimeID(), ore, false));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!oreList.isItemInList(ore),
                   "AssignFilterableItem message did not remove the smeltery ore filter");
@@ -9416,7 +9554,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 dispatchServerMessage(channel, server, owner, assignMessageId, readdCommunicationId,
                   new AssignFilterableItemMessage(colony.getDimension(), colony.getID(), smelteryPos,
                     BuildingModules.ITEMLIST_ORE.getRuntimeID(), ore, true));
-                helper.runAfterDelay(1, () ->
+                helper.startSequence().thenExecuteAfter(1, () ->
                 {
                     helper.assertTrue(oreList.isItemInList(ore),
                       "AssignFilterableItem message did not restore the smeltery ore filter before reset");
@@ -9426,7 +9564,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                     dispatchServerMessage(channel, server, owner, resetMessageId, resetCommunicationId,
                       new ResetFilterableItemMessage(colony.getDimension(), colony.getID(), smelteryPos,
                         BuildingModules.ITEMLIST_ORE.getRuntimeID()));
-                    helper.runAfterDelay(1, () ->
+                    helper.startSequence().thenExecuteAfter(1, () ->
                     {
                         helper.assertTrue(!oreList.isItemInList(ore),
                           "ResetFilterableItem message did not restore the smeltery ore-list defaults");
@@ -9523,7 +9661,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int secondAddCommunicationId = 0x43524132;
             dispatchServerMessage(channel, server, owner, addRecipeMessageId, secondAddCommunicationId,
               new AddRemoveRecipeMessage(colony.getDimension(), colony.getID(), smelteryPos, false, secondRecipe, moduleId));
-            helper.runAfterDelay(2, () ->
+            helper.startSequence().thenExecuteAfter(2, () ->
             {
                 helper.assertTrue(craftingModule.getRecipes().size() == initialRecipeCount + 2,
                   "AddRemoveRecipe message did not add the second Smeltery recipe");
@@ -9534,7 +9672,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 dispatchServerMessage(channel, server, owner, changePriorityMessageId, priorityCommunicationId,
                   new ChangeRecipePriorityMessage(colony.getDimension(), colony.getID(), smelteryPos,
                     initialRecipeCount + 1, true, moduleId, false));
-                helper.runAfterDelay(2, () ->
+                helper.startSequence().thenExecuteAfter(2, () ->
                 {
                     helper.assertTrue(craftingModule.getRecipes().get(initialRecipeCount).equals(secondStoredToken),
                       "ChangeRecipePriority message did not move the second Smeltery recipe up");
@@ -9543,7 +9681,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                     final int toggleCommunicationId = 0x43525431;
                     dispatchServerMessage(channel, server, owner, toggleRecipeMessageId, toggleCommunicationId,
                       new ToggleRecipeMessage(colony.getDimension(), colony.getID(), smelteryPos, initialRecipeCount, moduleId));
-                    helper.runAfterDelay(2, () ->
+                    helper.startSequence().thenExecuteAfter(2, () ->
                     {
                         final IToken<?> toggledToken = craftingModule.getRecipes().get(initialRecipeCount);
                         helper.assertTrue(craftingModule.isDisabled(toggledToken),
@@ -9553,7 +9691,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                         final int untoggleCommunicationId = 0x43525432;
                         dispatchServerMessage(channel, server, owner, toggleRecipeMessageId, untoggleCommunicationId,
                           new ToggleRecipeMessage(colony.getDimension(), colony.getID(), smelteryPos, initialRecipeCount, moduleId));
-                        helper.runAfterDelay(2, () ->
+                        helper.startSequence().thenExecuteAfter(2, () ->
                         {
                             helper.assertTrue(!craftingModule.isDisabled(toggledToken),
                               "ToggleRecipe message did not re-enable the selected Smeltery recipe");
@@ -9562,7 +9700,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                             final int openCommunicationId = 0x43524731;
                             dispatchServerMessage(channel, server, owner, openCraftingMessageId, openCommunicationId,
                               new OpenCraftingGUIMessage(colony.getDimension(), colony.getID(), smelteryPos, moduleId));
-                            helper.runAfterDelay(2, () ->
+                            helper.startSequence().thenExecuteAfter(2, () ->
                             {
                                 helper.assertTrue(owner.containerMenu instanceof ContainerCraftingFurnace,
                                   "OpenCraftingGUI message did not open the Fabric furnace crafting menu");
@@ -9905,7 +10043,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int upgradeCommunicationId = 0x57555047;
             dispatchServerMessage(channel, server, owner, upgradeMessageId, upgradeCommunicationId,
               new UpgradeWarehouseMessage(colony.getDimension(), colony.getID(), warehousePos));
-            helper.runAfterDelay(2, () ->
+            helper.startSequence().thenExecuteAfter(2, () ->
             {
                 helper.assertTrue(storage.getStorageUpgrade() == 1,
                   "UpgradeWarehouse message did not increment the storage upgrade");
@@ -9984,7 +10122,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int removeCommunicationId = 0x454E4132;
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId,
               new EnchanterWorkerSetMessage(colony.getDimension(), colony.getID(), enchanterPos, townHall, false));
-            helper.runAfterDelay(2, () ->
+            helper.startSequence().thenExecuteAfter(2, () ->
             {
                 helper.assertTrue(!stations.getBuildingsToGatherFrom().contains(townHall),
                   "EnchanterWorkerSet remove message did not clear the target building");
@@ -10267,7 +10405,7 @@ public final class MineColoniesGameTests implements FabricGameTest
 
             final int removeCommunicationId = 0x504C4132;
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId, original);
-            helper.runAfterDelay(2, () ->
+            helper.startSequence().thenExecuteAfter(2, () ->
             {
                 helper.assertTrue(colony.getWorkManager().getWorkOrdersOfType(WorkOrderPlantationField.class)
                     .stream().noneMatch(candidate -> candidate.getLocation().equals(fieldPos)),
@@ -10388,7 +10526,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int deactivateCommunicationId = 0x52414C32;
             dispatchServerMessage(channel, server, owner, toggleMessageId, deactivateCommunicationId,
               new ToggleBannerRallyGuardsMessage(activeBanner.copy()));
-            helper.runAfterDelay(2, () ->
+            helper.startSequence().thenExecuteAfter(2, () ->
             {
                 helper.assertTrue(!ItemBannerRallyGuards.isActive(owner.getInventory().getItem(0)),
                   "ToggleBannerRallyGuards message did not deactivate the banner");
@@ -10401,7 +10539,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 dispatchServerMessage(channel, server, owner, removeMessageId, removeCommunicationId,
                   new RemoveFromRallyingListMessage(owner.getInventory().getItem(0).copy(),
                     guardLocation));
-                helper.runAfterDelay(2, () ->
+                helper.startSequence().thenExecuteAfter(2, () ->
                 {
                     helper.assertTrue(ItemBannerRallyGuards.getGuardTowerLocations(owner.getInventory().getItem(0)).isEmpty(),
                       "RemoveFromRallyingList message did not remove the guard tower");
@@ -10627,7 +10765,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, recallMessageId, recallCommunicationId,
               new RecallCitizenMessage(colony.getDimension(), colony.getID(), builderPos));
 
-            helper.runAfterDelay(2, () ->
+            helper.startSequence().thenExecuteAfter(2, () ->
             {
                 final AbstractEntityCitizen firstRecalledCitizen = citizen.getEntity().orElse(null);
                 helper.assertTrue(firstRecalledCitizen != null && firstRecalledCitizen.blockPosition().equals(expectedSpawn),
@@ -10650,7 +10788,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 final int hutRecallCommunicationId = 0x52434854;
                 dispatchServerMessage(channel, server, owner, hutRecallMessageId, hutRecallCommunicationId,
                   new RecallCitizenHutMessage(colony.getDimension(), colony.getID(), builderPos));
-                helper.runAfterDelay(2, () ->
+                helper.startSequence().thenExecuteAfter(2, () ->
                 {
                     final AbstractEntityCitizen recalledCitizen = citizen.getEntity().orElse(null);
                     helper.assertTrue(recalledCitizen != null && recalledCitizen.blockPosition().equals(hutExpectedSpawn),
@@ -10898,7 +11036,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int clearCommunicationId = 0x474D434C;
             dispatchServerMessage(channel, server, owner, messageId, clearCommunicationId,
               new GuardSetMinePosMessage(colony.getDimension(), colony.getID(), guardTowerPos));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(guardTower.getMinePos() == null,
                   "GuardSetMinePos clear message did not remove the patrol target");
@@ -10986,7 +11124,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int enableCommunicationId = 0x4D4F4E;
             dispatchServerMessage(channel, server, owner, messageId, enableCommunicationId,
               new ToggleMoveInMessage(colony.getDimension(), colony.getID(), true));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(colony.canMoveIn(), "ToggleMoveIn message did not re-enable move-in");
                 helper.assertTrue(channel.getMessageCache().getIfPresent(enableCommunicationId) == null,
@@ -11041,7 +11179,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int resumeCommunicationId = 0x50415552;
             dispatchServerMessage(channel, server, owner, messageId, resumeCommunicationId,
               new PauseCitizenMessage(colony.getDimension(), colony.getID(), citizen.getId()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!citizen.isPaused(), "PauseCitizen message did not resume the citizen");
                 helper.assertTrue(channel.getMessageCache().getIfPresent(resumeCommunicationId) == null,
@@ -11127,7 +11265,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, fireCommunicationId,
               new HireFireMessage(colony.getDimension(), colony.getID(), farmerPos, false, citizen.getId(),
                 BuildingModules.FARMER_CRAFT.getRuntimeID()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!workerModule.hasAssignedCitizen(citizen),
                   "HireFire message did not remove the Farmer citizen");
@@ -11209,7 +11347,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, defaultCommunicationId,
               new BuildingHiringModeMessage(colony.getDimension(), colony.getID(), farmerPos,
                 HiringMode.DEFAULT, BuildingModules.FARMER_CRAFT.getRuntimeID()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(workerModule.getHiringMode() == HiringMode.DEFAULT,
                   "BuildingHiringMode message did not restore DEFAULT mode");
@@ -11292,7 +11430,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, defaultCommunicationId,
               new CourierHiringModeMessage(colony.getDimension(), colony.getID(), warehousePos,
                 HiringMode.DEFAULT, BuildingModules.WAREHOUSE_COURIERS.getRuntimeID()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(courierModule.getHiringMode() == HiringMode.DEFAULT,
                   "CourierHiringMode message did not restore DEFAULT mode");
@@ -11376,7 +11514,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             dispatchServerMessage(channel, server, owner, messageId, defaultCommunicationId,
               new QuarryHiringModeMessage(colony.getDimension(), colony.getID(), minerPos,
                 HiringMode.DEFAULT, BuildingModules.SIMPLE_QUARRY.getRuntimeID()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(quarryModule.getHiringMode() == HiringMode.DEFAULT,
                   "QuarryHiringMode message did not restore DEFAULT mode");
@@ -11714,7 +11852,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int allowedCommunicationId = 0x5450414C;
             dispatchServerMessage(channel, server, traveler, messageId, allowedCommunicationId,
               new TeleportToColonyMessage(colony.getDimension(), colony.getID()));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(traveler.blockPosition().distManhattan(townHall) <= 12,
                   "Friend TeleportToColony route did not move the player near the Town Hall");
@@ -11857,7 +11995,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int responseCommunicationId = 0x49525452;
             dispatchServerMessage(channel, server, owner, responseMessageId, responseCommunicationId,
               new InteractionResponse(colony.getID(), citizen.getId(), colony.getDimension(), key, 0));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(interaction.responseTriggered,
                   "InteractionResponse message did not reach the citizen handler");
@@ -11866,7 +12004,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 final int closeCommunicationId = 0x49525443;
                 dispatchServerMessage(channel, server, owner, closeMessageId, closeCommunicationId,
                   new InteractionClose(colony.getID(), citizen.getId(), colony.getDimension(), key));
-                helper.runAfterDelay(1, () ->
+                helper.startSequence().thenExecuteAfter(1, () ->
                 {
                     helper.assertTrue(interaction.closed,
                       "InteractionClose message did not close the citizen handler");
@@ -12042,7 +12180,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final int completeCommunicationId = 0x54524333;
             dispatchServerMessage(channel, server, owner, messageId, completeCommunicationId,
               new TransferRecipeCraftingTeachingMessage(completeStacks, true));
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 final net.minecraft.world.item.Item[] expected = {
                     Items.OAK_LOG, Items.BIRCH_LOG, Items.SPRUCE_LOG,
@@ -12200,7 +12338,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 selectPacket.release();
             }
 
-            helper.runAfterDelay(1, () ->
+            helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(job.hasWorkOrder() && job.getWorkOrder() == order,
                   "BuilderSelectWorkOrder message did not assign the selected work order to the citizen");

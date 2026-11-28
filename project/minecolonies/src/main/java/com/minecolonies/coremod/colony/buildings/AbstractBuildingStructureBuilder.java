@@ -115,7 +115,7 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
                             else
                             {
                                 storage.setAmount(qtyToKeep);
-                                return qtyToKeep - kept - stack.getCount();
+                                return kept + stack.getCount() - qtyToKeep;
                             }
                         }
                     }

@@ -62,6 +62,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -352,11 +353,11 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         super.deserializeNBT(compound);
         loadRequestSystemFromNBT(compound);
         pendingPickupPriority = -1;
-        if (compound.contains(TAG_PENDING_PICKUP))
+        if (getPickUpPriority() > 0 && compound.contains(TAG_PENDING_PICKUP, Tag.TAG_COMPOUND))
         {
             final CompoundTag pending = compound.getCompound(TAG_PENDING_PICKUP);
             final int priority = pending.getInt("priority");
-            if (priority >= 0 && priority < getMaxBuildingPriority(true))
+            if (priority > 0 && priority < getMaxBuildingPriority(true) && pending.contains("due", Tag.TAG_LONG))
             {
                 pendingPickupPriority = priority;
                 pendingPickupDue = pending.getLong("due");
@@ -1589,9 +1590,19 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     }
 
     @Override
+    public void alterPickUpPriority(final int value)
+    {
+        super.alterPickUpPriority(value);
+        if (getPickUpPriority() == 0)
+        {
+            pendingPickupPriority = -1;
+        }
+    }
+
+    @Override
     public boolean createPickupRequest(final int scaledPriority)
     {
-        if (scaledPriority < 0 || scaledPriority > getPlayerActionPriority(true))
+        if (scaledPriority <= 0 || scaledPriority > getPlayerActionPriority(true))
         {
             return false;
         }
@@ -1616,16 +1627,23 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
         if (scaledPriority < getMaxBuildingPriority(true))
         {
-            if (!hasPickupSurplus() || colony.getWorld() == null)
+            if (getPickUpPriority() == 0 || colony.getWorld() == null)
             {
                 return false;
             }
             if (pendingPickupPriority < 0)
             {
+                if (!hasPickupSurplus())
+                {
+                    return false;
+                }
                 pendingPickupDue = colony.getWorld().getGameTime() + PICKUP_BATCH_TICKS;
             }
-            pendingPickupPriority = Math.max(pendingPickupPriority, scaledPriority);
-            markDirty();
+            if (scaledPriority > pendingPickupPriority)
+            {
+                pendingPickupPriority = scaledPriority;
+                markDirty();
+            }
             return true;
         }
 
@@ -1691,21 +1709,21 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
         final List<IRequest<?>> requests = new ArrayList<>(tokens.size());
 
-        for (final IToken<?> token : tokens)
+        for (final Iterator<IToken<?>> iterator = tokens.iterator(); iterator.hasNext();)
         {
-            final IRequest<?> request = colony.getRequestManager().getRequestForToken(token);
+            final IRequest<?> request = colony.getRequestManager().getRequestForToken(iterator.next());
             if (request != null)
             {
                 requests.add(request);
             }
             else
             {
-                getCompletedRequestsByCitizen().get(data.getId()).remove(token);
-                if (getCompletedRequestsByCitizen().get(data.getId()).isEmpty())
-                {
-                    getCompletedRequestsByCitizen().remove(data.getId());
-                }
+                iterator.remove();
             }
+        }
+        if (tokens.isEmpty())
+        {
+            getCompletedRequestsByCitizen().remove(data.getId());
         }
 
         return Collections.unmodifiableList(requests);

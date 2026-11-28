@@ -8,7 +8,9 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.items.ModItems;
+import com.minecolonies.api.items.ModTags;
 import com.minecolonies.api.util.MathUtils;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.coremod.client.gui.huts.WindowHutWorkerModulePlaceholder;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.ItemListModule;
@@ -79,6 +81,14 @@ public class BuildingFlorist extends AbstractBuilding
     public List<BlockPos> getPlantGround()
     {
         return ImmutableList.copyOf(plantGround);
+    }
+
+    /** Check the actual plot and the florist's plant tag without loading distant chunks. */
+    public static boolean hasHarvestableFlower(final Level world, final BlockPos soil)
+    {
+        return WorldUtil.isBlockLoaded(world, soil)
+                 && world.getBlockState(soil).is(ModBlocks.blockCompostedDirt)
+                 && world.getBlockState(soil.above()).getBlock().asItem().builtInRegistryHolder().is(ModTags.floristFlowers);
     }
 
     @NotNull
