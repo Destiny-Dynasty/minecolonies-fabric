@@ -6,6 +6,19 @@ Fabric JAR, Fabric API, and the required BlockUI, Domum Ornamentum, Structurize
 and MultiPiston JARs under `mods/`. The bundle is for an existing Fabric server;
 it does not include Minecraft or the Fabric server launcher.
 
+## 1.0.21-port — overhaul de IA
+
+El ZIP para Minecraft 1.20.1 incluye MineColonies **1.0.21-port**, BlockUI
+0.0.2-port, Domum Ornamentum 1.0.2-port, Structurize 1.0.4-port, Multi-Piston
+0.0.5-port y Fabric API 0.92.2+1.20.1. Requiere Java 17 y Fabric Loader
+0.15.11 o posterior. Para actualizar un servidor que ya tiene estos cuatro
+mods compañeros, sustituye el JAR anterior de MineColonies en cliente y
+servidor. Conserva una sola copia activa de Fabric API.
+
+Los servidores nuevos generan `citizenaidebuglogging = false`. Las instalaciones
+existentes conservan el valor de su TOML. La opción está en `[pathfinding]`
+del archivo efectivo `minecolonies-server.toml`.
+
 ## 2026-10-20 configuration parity delivery
 
 | Mod | Version |

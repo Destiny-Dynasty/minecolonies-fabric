@@ -112,7 +112,7 @@ public class PermissionsMessage
     {
         private int     colonyID;
         private boolean enable;
-        private Rank    rank;
+        private int     rankId;
         private Action  action;
 
         /**
@@ -141,7 +141,7 @@ public class PermissionsMessage
             super();
             this.colonyID = colony.getID();
             this.enable = enable;
-            this.rank = rank;
+            this.rankId = rank.getId();
             this.action = action;
             this.dimension = colony.getDimension();
         }
@@ -163,7 +163,11 @@ public class PermissionsMessage
                 return;
             }
 
-            colony.getPermissions().alterPermission(colony.getPermissions().getRank(ctxIn.getSender()), rank, action, enable);
+            final Rank rank = colony.getPermissions().getRank(rankId);
+            if (rank != null)
+            {
+                colony.getPermissions().alterPermission(colony.getPermissions().getRank(ctxIn.getSender()), rank, action, enable);
+            }
         }
 
         @Override
@@ -171,7 +175,7 @@ public class PermissionsMessage
         {
             buf.writeInt(colonyID);
             buf.writeBoolean(enable);
-            buf.writeInt(rank.getId());
+            buf.writeInt(rankId);
             buf.writeUtf(action.name());
             buf.writeUtf(dimension.location().toString());
         }
@@ -181,14 +185,9 @@ public class PermissionsMessage
         {
             colonyID = buf.readInt();
             enable = buf.readBoolean();
-            final int rankId = buf.readInt();
+            rankId = buf.readInt();
             action = Action.valueOf(buf.readUtf(32767));
             dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-            final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyID, dimension);
-            if (colony != null)
-            {
-                rank = colony.getPermissions().getRanks().get(rankId);
-            }
         }
     }
 
@@ -420,7 +419,7 @@ public class PermissionsMessage
     {
         private int  colonyID;
         private UUID playerID;
-        private Rank rank;
+        private int  rankId;
 
         /**
          * The dimension of the
@@ -448,7 +447,7 @@ public class PermissionsMessage
             this.colonyID = colony.getID();
             this.playerID = player;
             this.dimension = colony.getDimension();
-            this.rank = rank;
+            this.rankId = rank.getId();
         }
 
         @Override
@@ -457,7 +456,7 @@ public class PermissionsMessage
             buf.writeInt(colonyID);
             PacketUtils.writeUUID(buf, playerID);
             buf.writeUtf(dimension.location().toString());
-            buf.writeInt(rank.getId());
+            buf.writeInt(rankId);
         }
 
         @Override
@@ -466,9 +465,7 @@ public class PermissionsMessage
             colonyID = buf.readInt();
             playerID = PacketUtils.readUUID(buf);
             dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-            IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyID, dimension);
-            rank = colony.getPermissions().getRank(buf.readInt());
-
+            rankId = buf.readInt();
         }
 
         @Override
@@ -482,9 +479,9 @@ public class PermissionsMessage
                 return;
             }
             final Player player = ctxIn.getSender();
-            if (colony.getPermissions().hasPermission(player, Action.EDIT_PERMISSIONS) && rank != colony.getPermissions().getRankOwner())
+            final Rank rank = colony.getPermissions().getRank(rankId);
+            if (rank != null && colony.getPermissions().hasPermission(player, Action.EDIT_PERMISSIONS) && rank != colony.getPermissions().getRankOwner())
             {
-                Log.getLogger().error(rank.getName());
                 colony.getPermissions().setPlayerRank(playerID, rank, colony.getWorld());
             }
         }
@@ -560,6 +557,10 @@ public class PermissionsMessage
             }
             final ServerPlayer player = ctxIn.getSender();
             final ColonyPlayer permissionsPlayer = colony.getPermissions().getPlayers().get(playerID);
+            if (permissionsPlayer == null)
+            {
+                return;
+            }
             if ((permissionsPlayer.getRank().isHostile() && colony.getPermissions().hasPermission(player, Action.EDIT_PERMISSIONS))
                   || (!permissionsPlayer.getRank().isHostile()
                         && colony.getPermissions().hasPermission(player, Action.EDIT_PERMISSIONS)
@@ -632,7 +633,11 @@ public class PermissionsMessage
             final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, dimension);
             if (colony != null && colony.getPermissions().hasPermission(ctxIn.getSender(), Action.EDIT_PERMISSIONS))
             {
-                colony.getPermissions().removeRank(colony.getPermissions().getRanks().get(rankId));
+                final Rank rank = colony.getPermissions().getRank(rankId);
+                if (rank != null)
+                {
+                    colony.getPermissions().removeRank(rank);
+                }
             }
         }
     }
@@ -703,6 +708,10 @@ public class PermissionsMessage
             if (colony != null && colony.getPermissions().hasPermission(ctxIn.getSender(), Action.EDIT_PERMISSIONS))
             {
                 final Rank rank = colony.getPermissions().getRank(rankId);
+                if (rank == null)
+                {
+                    return;
+                }
                 switch (rankType)
                 {
                     case 0:
@@ -788,8 +797,12 @@ public class PermissionsMessage
             final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, dimension);
             if (colony != null && colony.getPermissions().hasPermission(ctxIn.getSender(), Action.EDIT_PERMISSIONS))
             {
-                colony.getPermissions().getRank(rankId).setSubscriber(isSubscriber);
-                colony.markDirty();
+                final Rank rank = colony.getPermissions().getRank(rankId);
+                if (rank != null)
+                {
+                    rank.setSubscriber(isSubscriber);
+                    colony.markDirty();
+                }
             }
         }
     }

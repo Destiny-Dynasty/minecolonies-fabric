@@ -39,8 +39,9 @@ Structurize, para admitir TOML real: listas multilínea, escapes y comentarios.
   cuando el sistema de archivos lo permite.
 - Los comentarios, valores predeterminados y límites se generan para cada opción.
 - Las ediciones requieren reinicio; no se promete recarga automática en caliente.
-- Las copias de seguridad de colonias incluyen el archivo efectivo de configuración,
-  también cuando procede de `config/` en lugar de `world/serverconfig/`.
+- La exportación manual con `mc colony export` incluye el archivo efectivo de
+  configuración, también cuando procede de `config/`. Las copias automáticas
+  en `world/minecolonies/colonies-*.zip` guardan los datos de las colonias.
 
 ## Autoridad del servidor
 

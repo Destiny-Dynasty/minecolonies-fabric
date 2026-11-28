@@ -119,11 +119,13 @@ public final class MineColoniesConfigurationGameTests implements FabricGameTest
                     final var directory = FabricLoader.getInstance().getGameDir().resolve("config-audit-fixture");
                     Files.createDirectories(directory);
                     final var file = directory.resolve("migrated-server.toml");
-                    Files.writeString(file, "[pathfinding]\ncitizenaidebugoverlay=true\n[ai_work_speed]\nworkeraispeedmultiplier=2.0\n[gameplay]\nmaxcitizenpercolony=350\n");
+                    Files.writeString(file, "[pathfinding]\ncitizenaidebugoverlay=true\ncitizenaidebuglogging=true\n[ai_work_speed]\nworkeraispeedmultiplier=2.0\n[gameplay]\nmaxcitizenpercolony=350\n");
                     final Configuration configuration = new Configuration();
+                    helper.assertFalse(configuration.getServer().citizenAiDebugLogging.get(), "Fresh configurations should leave navigation logging disabled");
                     FabricConfigFile.load(configuration.serverSpec(), file);
                     helper.assertTrue(configuration.getServer().maxCitizenPerColony.get() == 350, "Actual gameplay value must load from TOML");
                     helper.assertTrue(configuration.getServer().citizenAiDebugOverlay.get(), "AI overlay setting must survive migration");
+                    helper.assertTrue(configuration.getServer().citizenAiDebugLogging.get(), "Explicit diagnostic logging must survive migration");
                     helper.assertTrue(Files.readString(file).contains("workeraispeedmultiplier"), "Unknown work-speed section must survive migration");
                     helper.assertTrue(configuration.serverSpec().snapshot().size() == 94, "All original server settings and the citizen log filter must remain available");
                     passed(helper);

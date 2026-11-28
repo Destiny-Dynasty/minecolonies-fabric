@@ -311,7 +311,7 @@ public class ServerConfiguration extends AbstractConfiguration
 
         pathfindingDebugVerbosity = defineInteger(builder, "pathfindingdebugverbosity", 0, 0, 10);
         citizenAiDebugOverlay = defineBoolean(builder, "citizenaidebugoverlay", false);
-        citizenAiDebugLogging = defineBoolean(builder, "citizenaidebuglogging", true);
+        citizenAiDebugLogging = defineBoolean(builder, "citizenaidebuglogging", false);
         citizenAiDebugCitizens = defineList(builder, "citizenaidebugcitizens", List.<String>of(),
           value -> value instanceof String text && !text.isBlank() && text.length() <= 128);
         minimumRailsToPath = defineInteger(builder, "minimumrailstopath", 8, 5, 100);
