@@ -1,4 +1,4 @@
-package net.minecraftforge.fml.config;
+package com.minecolonies.coremod.config.fabric;
 
 /** Minimal configuration metadata used by the common source. */
 public final class ModConfig

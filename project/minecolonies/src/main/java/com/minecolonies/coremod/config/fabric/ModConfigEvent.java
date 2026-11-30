@@ -1,6 +1,5 @@
-package net.minecraftforge.fml.event.config;
+package com.minecolonies.coremod.config.fabric;
 
-import net.minecraftforge.fml.config.ModConfig;
 
 /** Configuration lifecycle bridge. */
 public class ModConfigEvent
