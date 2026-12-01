@@ -20,24 +20,27 @@ de despliegue están en [docs/SERVER_DISTRIBUTION.md](docs/SERVER_DISTRIBUTION.m
 
 ## Compilar
 
-Se requiere Java 17 para Minecraft 1.20.1. Compila las dependencias en este orden,
-porque los módulos consumen los JAR de desarrollo de los anteriores:
+Usa un JDK 17 para ejecutar Gradle. Desde la raíz del repositorio, genera los
+JAR en este orden porque los módulos consumen los JAR de desarrollo de los
+anteriores:
 
 ```powershell
 cd project/libs/blockui
-./gradlew.bat build
+./gradlew.bat remapJar
 cd ../domum-ornamentum
-./gradlew.bat build
+./gradlew.bat remapJar
 cd ../structurize
-./gradlew.bat build
+./gradlew.bat remapJar
 cd ../multipiston
-./gradlew.bat build
+./gradlew.bat remapJar
 cd ../../minecolonies
-./gradlew.bat build
+./gradlew.bat remapJar
 ```
 
 Los artefactos remapeados de distribución quedan en `project/**/build/libs`;
 los `*-sources.jar` y `*-dev.jar` no son builds de producción.
+Los JAR locales de `build/devlibs` ya usan el namespace `named`. Decláralos
+con `implementation` para que Loom los use directamente durante el desarrollo.
 
 ## Distribución
 

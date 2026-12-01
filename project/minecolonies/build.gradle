@@ -106,10 +106,11 @@ dependencies {
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     add('serverBundleFabricApi', "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}")
 
+    // Local dev JARs already use named mappings.
     implementation files(project.blockui_jar)
     implementation files(project.domum_jar)
     implementation files(project.structurize_jar)
-    modImplementation files(project.multipiston_jar)
+    implementation files(project.multipiston_jar)
 
     modCompileOnly 'mezz.jei:jei-1.20.1-fabric-api:15.62.0.216'
     modCompileOnlyApi 'info.journeymap:journeymap-api-fabric:1.20.1-2.0.0'
