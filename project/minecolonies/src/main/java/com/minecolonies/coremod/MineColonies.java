@@ -44,8 +44,6 @@ import com.minecolonies.fabric.event.IEventBus;
 import com.minecolonies.fabric.event.SubscribeEvent;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.config.ModConfig;
-import net.minecraftforge.fml.event.config.ModConfigEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLLoadCompleteEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
@@ -202,33 +200,6 @@ public class MineColonies
     {
         PlacementHandlerInitializer.initHandlers();
         RequestSystemInitializer.onPostInit();
-    }
-
-    /**
-     * Called when MineCraft reloads a configuration file.
-     *
-     * @param event event
-     */
-    @SubscribeEvent
-    public static void onConfigReload(final ModConfigEvent.Reloading event)
-    {
-        if (event.getConfig().getType() == ModConfig.Type.COMMON)
-        {
-            // ModConfig fires for each of server, client, and common.
-            // Request Systems logging only really needs to be changed on the server, and this reduced log spam.
-            RequestSystemInitializer.reconfigureLogging();
-        }
-    }
-
-    @SubscribeEvent
-    public static void onConfigLoaded(final ModConfigEvent.Loading event)
-    {
-        if (event.getConfig().getType() == ModConfig.Type.COMMON)
-        {
-            // ModConfig fires for each of server, client, and common.
-            // Request Systems logging only really needs to be changed on the server, and this reduced log spam.
-            RequestSystemInitializer.reconfigureLogging();
-        }
     }
 
     /**

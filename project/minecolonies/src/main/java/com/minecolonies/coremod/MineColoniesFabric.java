@@ -5,6 +5,7 @@ import com.minecolonies.apiimp.initializer.EntityInitializer;
 import com.minecolonies.apiimp.initializer.ModBlocksInitializer;
 import com.minecolonies.apiimp.initializer.ModItemsInitializer;
 import com.minecolonies.apiimp.initializer.ModParticleTypesInitializer;
+import com.minecolonies.coremod.colony.requestsystem.init.RequestSystemInitializer;
 import com.minecolonies.coremod.recipes.FoodIngredient;
 import com.minecolonies.coremod.recipes.PlantIngredient;
 import com.minecolonies.coremod.Network;
@@ -44,8 +45,6 @@ import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.server.packs.resources.PreparableReloadListener.PreparationBarrier;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.profiling.ProfilerFiller;
-import net.minecraftforge.fml.config.ModConfig;
-import net.minecraftforge.fml.event.config.ModConfigEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLLoadCompleteEvent;
 import net.minecraftforge.registries.NewRegistryEvent;
@@ -107,8 +106,8 @@ public final class MineColoniesFabric implements ModInitializer
         postRegister(FabricRegistries.Keys.RECIPE_SERIALIZERS, FabricRegistries.RECIPE_SERIALIZERS);
         MinecraftForge.EVENT_BUS.post(new RegisterCapabilitiesEvent());
 
-        final ModConfigEvent.Loading configLoaded = new ModConfigEvent.Loading(new ModConfig(ModConfig.Type.COMMON));
-        MinecraftForge.EVENT_BUS.post(configLoaded);
+        // The Fabric configuration was loaded by the MineColonies constructor.
+        RequestSystemInitializer.reconfigureLogging();
         MinecraftForge.EVENT_BUS.post(new FMLCommonSetupEvent());
         Network.getNetwork().registerServerReceiver();
 
