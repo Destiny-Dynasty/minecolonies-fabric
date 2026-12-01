@@ -1,0 +1,56 @@
+# MineColonies Fabric 1.20.1
+
+Port comunitario de MineColonies para Minecraft 1.20.1 y Fabric. El repositorio
+conserva el espacio de trabajo completo de desarrollo, referencias y pruebas;
+por eso el código fuente no está en la raíz.
+
+## Estructura
+
+- `project/minecolonies`: mod principal MineColonies Fabric.
+- `project/libs`: ports Fabric de BlockUI, Domum Ornamentum, Structurize y MultiPiston.
+- `references`: repositorios upstream usados como referencia; no son el código objetivo.
+- `test-instance`: instancias aisladas de prueba.
+- `docs`: estado del port, distribución, pruebas y limitaciones conocidas.
+- `logs`: registros y evidencias conservados.
+
+El JAR principal requiere los cuatro mods de `project/libs`. Para un servidor,
+el paquete documentado incluye MineColonies, esas cuatro dependencias y Fabric API.
+Usa las mismas versiones en el cliente y en el servidor. Los pasos y resultados
+de despliegue están en [docs/SERVER_DISTRIBUTION.md](docs/SERVER_DISTRIBUTION.md).
+
+## Compilar
+
+Se requiere Java 17 para Minecraft 1.20.1. Compila las dependencias en este orden,
+porque los módulos consumen los JAR de desarrollo de los anteriores:
+
+```powershell
+cd project/libs/blockui
+./gradlew.bat build
+cd ../domum-ornamentum
+./gradlew.bat build
+cd ../structurize
+./gradlew.bat build
+cd ../multipiston
+./gradlew.bat build
+cd ../../minecolonies
+./gradlew.bat build
+```
+
+Los artefactos remapeados de distribución quedan en `project/**/build/libs`;
+los `*-sources.jar` y `*-dev.jar` no son builds de producción.
+
+## Distribución
+
+Los JAR para el launcher se publican en
+[Destiny-Dynasty/Mod-Releases](https://github.com/Destiny-Dynasty/Mod-Releases),
+siguiendo la guía de publicación de ese repositorio. Cada mod usa su propio tag y
+canal. El manifiesto del modpack debe apuntar al canal `latest` correspondiente
+para habilitar actualizaciones automáticas.
+
+## Estado
+
+La base de pruebas estable y las verificaciones pendientes están documentadas en
+[docs/WORKSPACE_LAYOUT.md](docs/WORKSPACE_LAYOUT.md),
+[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) y
+[docs/NEXT_STEPS.md](docs/NEXT_STEPS.md). Una compilación exitosa por sí sola no
+reemplaza la validación manual de cliente y gameplay descrita allí.
