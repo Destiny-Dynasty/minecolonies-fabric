@@ -287,7 +287,7 @@ public final class ColonyManager implements IColonyManager
             return null;
         }
         final LevelChunk centralChunk = w.getChunkAt(pos);
-        final int id = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(centralChunk, CLOSE_COLONY_CAP, null).map(IColonyTagCapability::getOwningColony).orElse(0);
+        final int id = com.minecolonies.fabric.capability.CapabilityHooks.getOwningColony(centralChunk);
         if (id == 0)
         {
             return null;
@@ -401,7 +401,7 @@ public final class ColonyManager implements IColonyManager
     {
         final LevelChunk centralChunk = w.getChunkAt(pos);
 
-        final int id = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(centralChunk, CLOSE_COLONY_CAP, null).map(IColonyTagCapability::getOwningColony).orElse(0);
+        final int id = com.minecolonies.fabric.capability.CapabilityHooks.getOwningColony(centralChunk);
         if (id == 0)
         {
             return null;
@@ -884,7 +884,7 @@ public final class ColonyManager implements IColonyManager
     public boolean isCoordinateInAnyColony(@NotNull final Level world, final BlockPos pos)
     {
         final LevelChunk centralChunk = world.getChunkAt(pos);
-        return com.minecolonies.fabric.capability.CapabilityHooks.getCapability(centralChunk, CLOSE_COLONY_CAP, null).map(IColonyTagCapability::getOwningColony).orElse(0) != 0;
+        return com.minecolonies.fabric.capability.CapabilityHooks.getOwningColony(centralChunk) != 0;
     }
 
     @Override

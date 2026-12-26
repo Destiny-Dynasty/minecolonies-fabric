@@ -36,7 +36,6 @@ import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesWorldCapab
 import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesWorldColonyManagerCapabilityProvider;
 import com.minecolonies.coremod.items.ItemBannerRallyGuards;
 import com.minecolonies.coremod.network.messages.client.OpenSuggestionWindowMessage;
-import com.minecolonies.coremod.network.messages.client.UpdateChunkCapabilityMessage;
 import com.minecolonies.coremod.network.messages.client.UpdateChunkRangeCapabilityMessage;
 import com.minecolonies.coremod.util.ChunkClientDataHelper;
 import com.minecolonies.coremod.util.ChunkDataHelper;
@@ -279,17 +278,14 @@ public class EventHandler
             chunkPos.z,
             8, true), (ServerPlayer) event.player);
 
-        final IColonyTagCapability newCloseColonies = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
+        final IColonyTagCapability newCloseColonies = com.minecolonies.fabric.capability.CapabilityHooks.findClaims(chunk);
         if (newCloseColonies == null)
         {
             return;
         }
-        Network.getNetwork().sendToPlayer(new UpdateChunkCapabilityMessage(newCloseColonies, chunk.getPos().x, chunk.getPos().z), (ServerPlayer) event.player);
 
-        // Check if we get into a differently claimed chunk
-        if (newCloseColonies.getOwningColony() != -1)
+        if (newCloseColonies.getOwningColony() > 0)
         {
-            // Remove visiting/subscriber from old colony
             final IColony colony = IColonyManager.getInstance().getColonyByWorld(newCloseColonies.getOwningColony(), world);
             if (colony != null)
             {
@@ -338,7 +334,7 @@ public class EventHandler
             return;
         }
 
-        final IColonyTagCapability closeColonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(((Level) event.getLevel()).getChunkAt(pos), CLOSE_COLONY_CAP, null).resolve().orElse(null);
+        final IColonyTagCapability closeColonyCap = com.minecolonies.fabric.capability.CapabilityHooks.findClaims(((Level) event.getLevel()).getChunkAt(pos));
         if (closeColonyCap == null || closeColonyCap.getOwningColony() == 0)
         {
             return;
@@ -432,7 +428,7 @@ public class EventHandler
                 final Level world = entityCitizen.getCommandSenderWorld();
 
                 final LevelChunk chunk = world.getChunk(newChunkPos.x, newChunkPos.z);
-                final IColonyTagCapability chunkCapability = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
+                final IColonyTagCapability chunkCapability = com.minecolonies.fabric.capability.CapabilityHooks.findClaims(chunk);
                 if (chunkCapability != null && chunkCapability.getOwningColony() != 0
                       && entityCitizen.getCitizenColonyHandler().getColonyId() != chunkCapability.getOwningColony())
                 {

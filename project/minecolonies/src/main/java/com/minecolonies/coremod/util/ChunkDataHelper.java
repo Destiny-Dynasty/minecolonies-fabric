@@ -6,8 +6,8 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.util.*;
-import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.Network;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.coremod.colony.IColonyManagerCapability;
 import com.minecolonies.coremod.network.messages.client.UpdateChunkCapabilityMessage;
 import net.minecraft.core.BlockPos;
@@ -47,9 +47,6 @@ public final class ChunkDataHelper
      */
     public static void loadChunk(final LevelChunk chunk, final Level world)
     {
-        // If colony is farther away from a capability then this times the default colony distance it will delete the capability.
-        final int distanceToDelete = MineColonies.getConfig().getServer().maxColonySize.get() * BLOCKS_PER_CHUNK * 2 * 5;
-
         final IChunkmanagerCapability chunkManager = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, CHUNK_STORAGE_UPDATE_CAP, null).resolve().orElse(null);
         if (chunkManager == null)
         {
@@ -72,7 +69,7 @@ public final class ChunkDataHelper
             }
         }
 
-        final int closeColony = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).map(IColonyTagCapability::getOwningColony).orElse(0);
+        final int closeColony = CapabilityHooks.getOwningColony(chunk);
         if (closeColony != 0)
         {
             final IColony colony = IColonyManager.getInstance().getColonyByDimension(closeColony, world.dimension());
@@ -91,7 +88,7 @@ public final class ChunkDataHelper
      */
     public static void unloadChunk(final LevelChunk chunk, final Level world)
     {
-        final int closeColony = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).map(IColonyTagCapability::getOwningColony).orElse(0);
+        final int closeColony = CapabilityHooks.getOwningColony(chunk);
         if (closeColony != 0)
         {
             final IColony colony = IColonyManager.getInstance().getColonyByDimension(closeColony, world.dimension());

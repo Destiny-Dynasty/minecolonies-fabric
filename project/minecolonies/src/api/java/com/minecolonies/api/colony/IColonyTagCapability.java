@@ -94,6 +94,11 @@ public interface IColonyTagCapability
      */
     void setCloseColonies(final List<Integer> colonies);
 
+    default boolean isEmpty()
+    {
+        return getOwningColony() == NO_COLONY_ID && getStaticClaimColonies().isEmpty() && getAllClaimingBuildings().isEmpty();
+    }
+
     /**
      * Get the claiming buildings map.
      *
@@ -358,6 +363,14 @@ public interface IColonyTagCapability
      */
     class Storage
     {
+        /** An owner alone is not sufficient to distinguish a cleared claim from a live one. */
+        public static boolean isEmpty(final CompoundTag tag)
+        {
+            return tag.getInt(TAG_ID) == NO_COLONY_ID
+              && tag.getList(TAG_COLONIES, Tag.TAG_COMPOUND).isEmpty()
+              && tag.getList(TAG_BUILDINGS_CLAIM, Tag.TAG_COMPOUND).isEmpty();
+        }
+
         public static Tag writeNBT(@NotNull final Capability<IColonyTagCapability> capability, @NotNull final IColonyTagCapability instance, @Nullable final Direction side)
         {
             final CompoundTag compound = new CompoundTag();

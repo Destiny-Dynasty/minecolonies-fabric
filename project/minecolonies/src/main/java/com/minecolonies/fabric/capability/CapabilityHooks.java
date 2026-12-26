@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.capability;
 
+import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesChunkCapabilityProvider;
 import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesWorldCapabilityProvider;
 import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesWorldColonyManagerCapabilityProvider;
@@ -14,6 +16,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.nbt.CompoundTag;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,13 +42,18 @@ public final class CapabilityHooks
     {
     }
 
-    public static void attach(final Object target, final ICapabilityProvider provider)
+    public static synchronized void attach(final Object target, final ICapabilityProvider provider)
     {
         if (target == null || provider == null)
         {
             return;
         }
-        ATTACHED.computeIfAbsent(target, ignored -> new ArrayList<>()).add(provider);
+        synchronized (ATTACHED)
+        {
+            final List<ICapabilityProvider> providers = new ArrayList<>(ATTACHED.getOrDefault(target, List.of()));
+            providers.add(provider);
+            ATTACHED.put(target, List.copyOf(providers));
+        }
     }
 
     public static <T> LazyOptional<T> getCapability(final Object target, final Capability<T> capability, final Direction side)
@@ -53,6 +61,11 @@ public final class CapabilityHooks
         if (target == null || capability == null)
         {
             return LazyOptional.empty();
+        }
+
+        if (target instanceof ChunkClaimAccess chunk && capability == IColony.CLOSE_COLONY_CAP)
+        {
+            return chunk.minecolonies$getClaims(true).getCapability(capability, side);
         }
 
         if (target instanceof ICapabilityProvider provider)
@@ -64,13 +77,18 @@ public final class CapabilityHooks
             }
         }
 
-        ensureDefaultProviders(target);
-        final List<ICapabilityProvider> providers = ATTACHED.get(target);
+        // A level can be read recursively by its loading thread. Other threads must wait
+        // until deserialization completes before observing that published provider.
+        List<ICapabilityProvider> providers = target instanceof Level ? ensureDefaultProviders(target) : ATTACHED.get(target);
+        if (providers == null && (target instanceof Container || target instanceof Player))
+        {
+            providers = ensureDefaultProviders(target);
+        }
         if (providers != null)
         {
-            for (final ICapabilityProvider provider : providers)
+            for (int i = 0; i < providers.size(); ++i)
             {
-                final LazyOptional<T> result = provider.getCapability(capability, side);
+                final LazyOptional<T> result = providers.get(i).getCapability(capability, side);
                 if (result.isPresent())
                 {
                     return result;
@@ -97,19 +115,13 @@ public final class CapabilityHooks
         };
     }
 
-    private static synchronized void ensureDefaultProviders(final Object target)
+    private static synchronized List<ICapabilityProvider> ensureDefaultProviders(final Object target)
     {
-        if (ATTACHED.containsKey(target))
-        {
-            return;
-        }
+        final List<ICapabilityProvider> existing = ATTACHED.get(target);
+        if (existing != null) return existing;
 
         final List<ICapabilityProvider> providers = new ArrayList<>();
-        if (target instanceof LevelChunk)
-        {
-            providers.add(new MinecoloniesChunkCapabilityProvider());
-        }
-        else if (target instanceof Level)
+        if (target instanceof Level)
         {
             if (target instanceof ServerLevel serverLevel)
             {
@@ -131,41 +143,43 @@ public final class CapabilityHooks
             providers.add(containerProvider(player.getInventory()));
         }
 
-        if (!providers.isEmpty())
+        // Publish before deserialization: colony loading can look up the level recursively.
+        final List<ICapabilityProvider> snapshot = List.copyOf(providers);
+        ATTACHED.put(target, snapshot);
+        if (target instanceof ServerLevel serverLevel)
         {
-            ATTACHED.put(target, providers);
-            if (target instanceof ServerLevel serverLevel)
-            {
-                MinecoloniesColonySavedData.get(serverLevel).initializeProvider();
-            }
+            MinecoloniesColonySavedData.get(serverLevel).initializeProvider();
         }
+        return snapshot;
     }
 
-    /** The chunk serializer owns the lifetime of this state, just as Forge did. */
+    /** Read without allocating an empty capability for every chunk loaded, saved or queried. */
+    @Nullable
+    public static IColonyTagCapability findClaims(final LevelChunk chunk)
+    {
+        final MinecoloniesChunkCapabilityProvider provider = ((ChunkClaimAccess) chunk).minecolonies$getClaims(false);
+        return provider == null ? null : provider.claims();
+    }
+
+    public static int getOwningColony(final LevelChunk chunk)
+    {
+        final IColonyTagCapability claims = findClaims(chunk);
+        return claims == null ? 0 : claims.getOwningColony();
+    }
+
+    @Nullable
     public static CompoundTag writeChunkData(final LevelChunk chunk)
     {
-        ensureDefaultProviders(chunk);
-        for (final ICapabilityProvider provider : ATTACHED.get(chunk))
-        {
-            if (provider instanceof MinecoloniesChunkCapabilityProvider chunkProvider)
-            {
-                return (CompoundTag) chunkProvider.serializeNBT();
-            }
-        }
-        throw new IllegalStateException("Missing MineColonies chunk provider at " + chunk.getPos());
+        final MinecoloniesChunkCapabilityProvider provider = ((ChunkClaimAccess) chunk).minecolonies$getClaims(false);
+        return provider == null || provider.claims().isEmpty() ? null : (CompoundTag) provider.serializeNBT();
     }
 
     public static void readChunkData(final LevelChunk chunk, final CompoundTag data)
     {
-        ensureDefaultProviders(chunk);
-        for (final ICapabilityProvider provider : ATTACHED.get(chunk))
-        {
-            if (provider instanceof MinecoloniesChunkCapabilityProvider chunkProvider)
-            {
-                chunkProvider.deserializeNBT(data);
-                return;
-            }
-        }
+        // Older builds wrote a full, empty tag even in dimensions without colonies.
+        final MinecoloniesChunkCapabilityProvider provider =
+          ((ChunkClaimAccess) chunk).minecolonies$getClaims(!IColonyTagCapability.Storage.isEmpty(data));
+        if (provider != null) provider.deserializeNBT(data);
     }
 
     /** Remove world-owned providers only after their final save has completed. */

@@ -50,7 +50,8 @@ public final class ChunkClientDataHelper
 
     public static void applyCap(final ChunkCapData data, final LevelChunk chunk)
     {
-        final IColonyTagCapability cap = CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).orElse(null);
+        final IColonyTagCapability cap = data.owningColony == NO_COLONY_ID && data.closeColonies.isEmpty()
+          ? CapabilityHooks.findClaims(chunk) : CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).orElse(null);
         if (cap != null)
         {
             if (cap.getOwningColony() != data.owningColony) cap.setOwningColony(data.owningColony, chunk);

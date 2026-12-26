@@ -16,6 +16,7 @@ import com.minecolonies.fabric.capability.MinecoloniesChunkUpdateSavedData;
 import com.ldtteam.structurize.storage.StructurePacks;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.TestFunction;
@@ -40,6 +41,32 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
     private static final ChunkPos QUEUED = new ChunkPos(240, 240);
     private static final ChunkPos QUEUED_BUILDING = new ChunkPos(241, 240);
     private static final BlockPos BUILDING_ANCHOR = CENTER.offset(10, 0, 0);
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void untouchedChunksStayEmptyAndClaimsAreChunkLocal(final GameTestHelper helper)
+    {
+        final LevelChunk first = new LevelChunk(helper.getLevel(), MANUAL);
+        final LevelChunk second = new LevelChunk(helper.getLevel(), MANUAL);
+        helper.assertTrue(CapabilityHooks.getOwningColony(first) == 0 && CapabilityHooks.writeChunkData(first) == null
+          && CapabilityHooks.findClaims(first) == null, "An unclaimed read or save must not allocate a provider");
+
+        final CompoundTag oldEmpty = (CompoundTag) IColonyTagCapability.Storage.writeNBT(
+          IColony.CLOSE_COLONY_CAP, new IColonyTagCapability.Impl(), null);
+        CapabilityHooks.readChunkData(first, oldEmpty);
+        helper.assertTrue(CapabilityHooks.findClaims(first) == null, "Legacy empty tags should stay lazy");
+        claims(first).setCloseColonies(List.of(8, 9));
+        final CompoundTag nearby = CapabilityHooks.writeChunkData(first);
+        helper.assertTrue(nearby != null && CapabilityHooks.findClaims(second) == null, "Claims leaked to a different chunk instance");
+        CapabilityHooks.readChunkData(second, nearby);
+        helper.assertTrue(claims(second).getStaticClaimColonies().containsAll(List.of(8, 9)), "Static claims with no owner were lost");
+        claims(first).reset(first);
+        helper.assertTrue(CapabilityHooks.writeChunkData(first) == null, "Cleared claims still serialized");
+        claims(first).getAllClaimingBuildings().put(4, java.util.Set.of(BUILDING_ANCHOR));
+        helper.assertTrue(CapabilityHooks.writeChunkData(first) != null, "Building-only claim was lost");
+        CapabilityHooks.readChunkData(second, oldEmpty);
+        helper.assertTrue(claims(second).isEmpty(), "Empty data must still reset an existing provider");
+        helper.succeed();
+    }
 
     @GameTestGenerator
     public Collection<TestFunction> persistenceTests()

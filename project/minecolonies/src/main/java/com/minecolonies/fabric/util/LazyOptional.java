@@ -10,6 +10,12 @@ import java.util.function.Supplier;
 /** Small Optional-like capability handle with Forge-compatible call shapes. */
 public final class LazyOptional<T>
 {
+    private static final LazyOptional<?> EMPTY = new LazyOptional<>(() -> null);
+    static
+    {
+        EMPTY.resolved = true;
+    }
+
     private final Supplier<? extends T> factory;
     private volatile boolean resolved;
     private volatile boolean invalid;
@@ -27,9 +33,7 @@ public final class LazyOptional<T>
 
     public static <T> LazyOptional<T> empty()
     {
-        final LazyOptional<T> empty = new LazyOptional<>(() -> null);
-        empty.resolved = true;
-        return empty;
+        return EMPTY.cast();
     }
 
     private T value()
@@ -99,6 +103,7 @@ public final class LazyOptional<T>
 
     public void invalidate()
     {
+        if (this == EMPTY) return;
         invalid = true;
         value = null;
     }

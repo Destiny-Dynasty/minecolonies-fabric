@@ -30,7 +30,8 @@ public abstract class ChunkSerializerMixin
           : access instanceof ImposterProtoChunk wrapped ? wrapped.getWrapped() : null;
         if (chunk != null)
         {
-            cir.getReturnValue().put(MINECOLONIES_CLAIMS, CapabilityHooks.writeChunkData(chunk));
+            final CompoundTag claims = CapabilityHooks.writeChunkData(chunk);
+            if (claims != null) cir.getReturnValue().put(MINECOLONIES_CLAIMS, claims);
         }
     }
 

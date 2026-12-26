@@ -5,6 +5,7 @@
   "mixins": [
     "BushBlockMixin",
     "ChunkSerializerMixin",
+    "LevelChunkMixin",
     "FarmBlockMixin",
     "EntityDimensionTravelMixin",
     "ExplosionMixin",

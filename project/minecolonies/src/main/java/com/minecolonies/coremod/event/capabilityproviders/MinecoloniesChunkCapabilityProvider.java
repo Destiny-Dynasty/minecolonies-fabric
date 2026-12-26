@@ -35,6 +35,11 @@ public class MinecoloniesChunkCapabilityProvider implements ICapabilitySerializa
         this.tagOptional = LazyOptional.of(() -> tag);
     }
 
+    public IColonyTagCapability claims()
+    {
+        return tag;
+    }
+
     @Override
     public Tag serializeNBT()
     {

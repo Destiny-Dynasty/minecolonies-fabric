@@ -2,7 +2,8 @@ package com.minecolonies.coremod.network.messages.client;
 
 import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.network.IMessage;
-import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.fabric.capability.CapabilityHooks;
+import net.minecraft.server.level.ServerLevel;
 import com.minecolonies.coremod.util.ChunkCapData;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.Level;
@@ -15,8 +16,6 @@ import org.jetbrains.annotations.Nullable;
 import com.minecolonies.fabric.network.ClientMessageBridge;
 import java.util.ArrayList;
 import java.util.List;
-
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 
 /**
  * Update the ChunkCapability with a colony.
@@ -53,15 +52,17 @@ public class UpdateChunkRangeCapabilityMessage implements IMessage
             {
                 final int chunkX = xC + x;
                 final int chunkZ = zC + z;
-                if (!checkLoaded || WorldUtil.isEntityChunkLoaded(world, chunkX, chunkZ))
+                final LevelChunk chunk = checkLoaded ? world.getChunkSource().getChunkNow(chunkX, chunkZ) : world.getChunk(chunkX, chunkZ);
+                // The player's own loaded chunk used to be sent twice (range then individual).
+                if (chunk == null || checkLoaded && (x != 0 || z != 0) && world instanceof ServerLevel level
+                  && !level.isPositionEntityTicking(chunk.getPos().getWorldPosition()))
                 {
-                    final LevelChunk chunk = world.getChunk(chunkX, chunkZ);
-                    final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).orElseGet(null);
-                    if (cap != null)
-                    {
-                        caps.add(new ChunkCapData(chunkX, chunkZ, cap.getOwningColony(), cap.getStaticClaimColonies()));
-                    }
+                    continue;
                 }
+                final IColonyTagCapability cap = CapabilityHooks.findClaims(chunk);
+                // Keep explicit clears on the wire even when the server has never allocated a provider.
+                caps.add(cap == null ? new ChunkCapData(chunkX, chunkZ, 0, List.of())
+                  : new ChunkCapData(chunkX, chunkZ, cap.getOwningColony(), cap.getStaticClaimColonies()));
             }
         }
     }
