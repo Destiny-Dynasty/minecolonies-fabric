@@ -11,7 +11,6 @@ import org.jetbrains.annotations.Nullable;
 
 import com.minecolonies.fabric.network.ClientMessageBridge;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 
 /**
  * Update the ChunkCapability with a colony.
@@ -34,13 +33,14 @@ public class UpdateChunkCapabilityMessage implements IMessage
     /**
      * Create a message to update the chunk cap on the client side.
      *
-     * @param tagCapability the cap.
+     * @param tagCapability current claims, or null to clear a stale client entry.
      * @param x             the x pos.
      * @param z             the z pos.
      */
-    public UpdateChunkCapabilityMessage(@NotNull final IColonyTagCapability tagCapability, final int x, final int z)
+    public UpdateChunkCapabilityMessage(@Nullable final IColonyTagCapability tagCapability, final int x, final int z)
     {
-        chunkCapData = new ChunkCapData(x, z, tagCapability.getOwningColony(), tagCapability.getStaticClaimColonies());
+        chunkCapData = tagCapability == null ? new ChunkCapData(x, z, 0, java.util.List.of())
+                                             : new ChunkCapData(x, z, tagCapability.getOwningColony(), tagCapability.getStaticClaimColonies());
     }
 
     @Override

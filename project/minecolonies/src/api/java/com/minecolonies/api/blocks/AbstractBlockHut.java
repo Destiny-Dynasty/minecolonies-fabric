@@ -1,5 +1,6 @@
 package com.minecolonies.api.blocks;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.ldtteam.structurize.blocks.interfaces.*;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.placement.structure.AbstractStructureHandler;
@@ -65,7 +66,6 @@ import java.util.List;
 import java.util.Map;
 
 import static com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE.*;
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.constant.BuildingConstants.DEACTIVATED;
 import static com.minecolonies.api.util.constant.TranslationConstants.*;
 
@@ -214,11 +214,11 @@ public abstract class AbstractBlockHut<B extends AbstractBlockHut<B>> extends Ab
 
             @Nullable final IBuildingView building = IColonyManager.getInstance().getBuildingView(worldIn.dimension(), pos);
 
-            final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(worldIn.getChunkAt(pos), CLOSE_COLONY_CAP, null).resolve().orElse(null);
             final BlockEntity entity = worldIn.getBlockEntity(pos);
             if (entity instanceof final TileEntityColonyBuilding te && te.getPositionedTags().containsKey(BlockPos.ZERO) && te.getPositionedTags().get(BlockPos.ZERO).contains(DEACTIVATED))
             {
-                if (building == null && cap.getOwningColony() == 0)
+                final IColonyTagCapability cap = CapabilityHooks.findClaims(worldIn.getChunkAt(pos));
+                if (building == null && (cap == null || cap.getOwningColony() == 0))
                 {
                     MessageUtils.format(MISSING_COLONY).sendTo(player);
                     return InteractionResult.FAIL;

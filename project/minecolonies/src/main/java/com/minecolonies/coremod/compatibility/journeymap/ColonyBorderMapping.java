@@ -1,9 +1,9 @@
 package com.minecolonies.coremod.compatibility.journeymap;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.permissions.Action;
 import com.mojang.serialization.Codec;
@@ -18,7 +18,6 @@ import journeymap.api.v2.common.Context;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.ChunkPos;
@@ -30,7 +29,6 @@ import org.jetbrains.annotations.Nullable;
 import java.nio.file.Path;
 import java.util.*;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.constant.Constants.MOD_ID;
 
 /**
@@ -174,12 +172,7 @@ public class ColonyBorderMapping
 
     private static int getOwningColonyForChunk(@NotNull final LevelChunk chunk)
     {
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-        if (cap == null || cap.getOwningColony() < 1)
-        {
-            return 0;
-        }
-        return cap.getOwningColony();
+        return Math.max(0, CapabilityHooks.getOwningColony(chunk));
     }
 
     /** Overlay tracking information for one entire colony */

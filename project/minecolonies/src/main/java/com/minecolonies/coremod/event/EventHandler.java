@@ -81,7 +81,6 @@ import java.time.LocalDateTime;
 import java.time.Month;
 import java.util.*;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.research.util.ResearchConstants.SOFT_SHOES;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_COLONY_ID;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_EVENT_ID;
@@ -192,24 +191,13 @@ public class EventHandler
     @SubscribeEvent(priority = LOWEST)
     public static void onEntityTravelToDimensionEvent(final EntityTravelToDimensionEvent event)
     {
-        if (event.getEntity() instanceof ServerPlayer && !event.isCanceled())
+        if (event.getEntity() instanceof ServerPlayer player && !event.isCanceled())
         {
-            final ServerPlayer player = (ServerPlayer) event.getEntity();
-            final LevelChunk oldChunk = player.level().getChunk(player.chunkPosition().x, player.chunkPosition().z);
-            final IColonyTagCapability oldCloseColonies = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(oldChunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-
-            if (oldCloseColonies != null)
+            final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(player.level(), player.blockPosition());
+            if (colony != null)
             {
-                // Remove visiting/subscriber from old colony
-                if (oldCloseColonies.getOwningColony() != 0)
-                {
-                    final IColony oldColony = IColonyManager.getInstance().getColonyByWorld(oldCloseColonies.getOwningColony(), player.level());
-                    if (oldColony != null)
-                    {
-                        oldColony.removeVisitingPlayer(player);
-                        oldColony.getPackageManager().removeCloseSubscriber(player);
-                    }
-                }
+                colony.removeVisitingPlayer(player);
+                colony.getPackageManager().removeCloseSubscriber(player);
             }
         }
     }
@@ -222,22 +210,14 @@ public class EventHandler
     @SubscribeEvent
     public static void playerChangeDim(final PlayerEvent.PlayerChangedDimensionEvent event)
     {
-        if (event.getEntity() instanceof ServerPlayer)
+        if (event.getEntity() instanceof ServerPlayer player)
         {
-            final ServerPlayer player = (ServerPlayer) event.getEntity();
-
             playerPositions.remove(player.getUUID());
-            final LevelChunk newChunk = player.level().getChunk(player.chunkPosition().x, player.chunkPosition().z);
-            final IColonyTagCapability closeColonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(newChunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-            if (closeColonyCap != null)
+            final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(player.level(), player.blockPosition());
+            if (colony != null)
             {
-                // Add visiting/subscriber to new colony
-                final IColony newColony = IColonyManager.getInstance().getColonyByWorld(closeColonyCap.getOwningColony(), player.level());
-                if (newColony != null)
-                {
-                    newColony.addVisitingPlayer(player);
-                    newColony.getPackageManager().addCloseSubscriber(player);
-                }
+                colony.addVisitingPlayer(player);
+                colony.getPackageManager().addCloseSubscriber(player);
             }
         }
     }

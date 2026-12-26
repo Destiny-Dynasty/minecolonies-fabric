@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.ldtteam.structurize.util.BlockUtils;
@@ -1250,14 +1251,8 @@ public class Colony implements IColony
     @Override
     public boolean isCoordInColony(@NotNull final Level w, @NotNull final BlockPos pos)
     {
-        if (w.dimension() != this.dimensionId)
-        {
-            return false;
-        }
-
-        final LevelChunk chunk = w.getChunkAt(pos);
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-        return cap != null && cap.getOwningColony() == this.getID();
+        // Protection checks must still resolve the authoritative chunk at a boundary.
+        return w.dimension() == dimensionId && CapabilityHooks.getOwningColony(w.getChunkAt(pos)) == getID();
     }
 
     @Override

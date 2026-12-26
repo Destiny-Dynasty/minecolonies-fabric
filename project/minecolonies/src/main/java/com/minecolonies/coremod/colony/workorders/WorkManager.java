@@ -5,7 +5,6 @@ import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.advancements.AdvancementTriggers;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.workorders.IWorkManager;
 import com.minecolonies.api.colony.workorders.IWorkOrder;
@@ -19,7 +18,6 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.util.Tuple;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -29,7 +27,6 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.TranslationConstants.OUT_OF_COLONY;
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 
 /**
  * Handles work orders for a colony.
@@ -255,10 +252,14 @@ public class WorkManager implements IWorkManager
     @Override
     public void addWorkOrder(@NotNull final IWorkOrder order, final boolean readingFromNbt)
     {
-        dirty = true;
-
         if (!(order instanceof WorkOrderMiner))
         {
+            if (!readingFromNbt && !isWorkOrderWithinColony(order))
+            {
+                MessageUtils.format(OUT_OF_COLONY, order.getDisplayName(), order.getLocation().getX(), order.getLocation().getZ()).sendTo(colony).forAllPlayers();
+                return;
+            }
+
             for (final IWorkOrder or : workOrders.values())
             {
                 if (or.getLocation().equals(order.getLocation()) && or.getStructurePath().equals(order.getStructurePath()) && or.getStructurePack().equals(order.getStructurePack()))
@@ -268,13 +269,9 @@ public class WorkManager implements IWorkManager
                     break;
                 }
             }
-            if (!readingFromNbt && !isWorkOrderWithinColony(order))
-            {
-                MessageUtils.format(OUT_OF_COLONY, order.getDisplayName(), order.getLocation().getX(), order.getLocation().getZ()).sendTo(colony).forAllPlayers();
-                return;
-            }
         }
 
+        dirty = true;
         if (order.getID() == 0)
         {
             topWorkOrderId++;
@@ -321,32 +318,7 @@ public class WorkManager implements IWorkManager
           order.getRotation(),
           order.isMirrored());
 
-        Set<ChunkPos> chunks = new HashSet<>();
-        final int minX = Math.min(corners.getA().getX(), corners.getB().getX()) + 1;
-        final int maxX = Math.max(corners.getA().getX(), corners.getB().getX());
-
-        final int minZ = Math.min(corners.getA().getZ(), corners.getB().getZ()) + 1;
-        final int maxZ = Math.max(corners.getA().getZ(), corners.getB().getZ());
-
-        for (int x = minX; x < maxX; x += 16)
-        {
-            for (int z = minZ; z < maxZ; z += 16)
-            {
-                final int chunkX = x >> 4;
-                final int chunkZ = z >> 4;
-                final ChunkPos pos = new ChunkPos(chunkX, chunkZ);
-                if (!chunks.contains(pos))
-                {
-                    chunks.add(pos);
-                    final IColonyTagCapability colonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world.getChunk(pos.x, pos.z), CLOSE_COLONY_CAP, null).orElseGet(null);
-                    if (colonyCap == null || colonyCap.getOwningColony() != colony.getID())
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
+        return ColonyUtils.ownsBlueprintArea(world, colony.getID(), corners.getA(), corners.getB());
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.network.messages.server;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -26,7 +27,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.blocks.ModBlocks.blockHutTownHall;
 import static com.minecolonies.api.util.constant.translation.ToolTranslationConstants.TOOL_PERMISSION_SCEPTER_PERMISSION_DENY;
 
@@ -119,8 +119,8 @@ public class OpenTownHallWindowRequestMessage implements IMessage
         }
 
         final LevelChunk chunk = world.getChunkAt(pos);
-        com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).ifPresent(capability ->
-          Network.getNetwork().sendToPlayer(new UpdateChunkCapabilityMessage(capability, chunk.getPos().x, chunk.getPos().z), player));
+        Network.getNetwork().sendToPlayer(new UpdateChunkCapabilityMessage(
+          CapabilityHooks.findClaims(chunk), chunk.getPos().x, chunk.getPos().z), player);
 
         if (hasRegisteredTownHall)
         {

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
 import com.minecolonies.api.colony.*;
@@ -39,7 +40,6 @@ import com.minecolonies.coremod.quests.QuestManager;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -1206,9 +1206,9 @@ public final class ColonyView implements IColonyView
     @Override
     public boolean isCoordInColony(@NotNull final Level w, @NotNull final BlockPos pos)
     {
-        final LevelChunk chunk = w.getChunkAt(pos);
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).orElseGet(null);
-        return cap.getOwningColony() == this.getID();
+        if (w.dimension() != getDimension()) return false;
+        final LevelChunk chunk = w.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        return chunk != null && CapabilityHooks.getOwningColony(chunk) == getID();
     }
 
     @Override

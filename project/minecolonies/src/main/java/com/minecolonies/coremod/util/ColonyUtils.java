@@ -2,6 +2,7 @@ package com.minecolonies.coremod.util;
 
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.minecolonies.api.util.BlockPosUtil;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.util.Tuple;
 import net.minecraft.core.BlockPos;
@@ -47,9 +48,28 @@ public final class ColonyUtils
         blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotation), isMirrored ? Mirror.FRONT_BACK : Mirror.NONE, world);
         final BlockPos zeroPos = pos.subtract(blueprint.getPrimaryBlockOffset());
 
-        final BlockPos pos1 = new BlockPos(zeroPos.getX(), zeroPos.getY(), zeroPos.getZ());
-        final BlockPos pos2 = new BlockPos(zeroPos.getX() + blueprint.getSizeX() - 1, zeroPos.getY() + blueprint.getSizeY() - 1, zeroPos.getZ() + blueprint.getSizeZ() - 1);
+        return new Tuple<>(zeroPos, zeroPos.offset(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1));
+    }
 
-        return new Tuple<>(pos1, pos2);
+    /**
+     * Check every chunk touched by the interior, including a partially covered last row or column.
+     * Keep the one-block blueprint margin where possible. A thin plan still needs a claimed cell.
+     */
+    public static boolean ownsBlueprintArea(final Level world, final int colonyId, final BlockPos first, final BlockPos last)
+    {
+        final int padX = Math.abs(last.getX() - first.getX()) >= 2 ? 1 : 0;
+        final int padZ = Math.abs(last.getZ() - first.getZ()) >= 2 ? 1 : 0;
+        final int minX = (Math.min(first.getX(), last.getX()) + padX) >> 4;
+        final int minZ = (Math.min(first.getZ(), last.getZ()) + padZ) >> 4;
+        final int maxX = (Math.max(first.getX(), last.getX()) - padX) >> 4;
+        final int maxZ = (Math.max(first.getZ(), last.getZ()) - padZ) >> 4;
+        for (int x = minX; x <= maxX; x++)
+        {
+            for (int z = minZ; z <= maxZ; z++)
+            {
+                if (CapabilityHooks.getOwningColony(world.getChunk(x, z)) != colonyId) return false;
+            }
+        }
+        return true;
     }
 }

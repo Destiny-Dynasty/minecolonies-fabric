@@ -11,17 +11,14 @@ import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.IRSComponent;
 import com.minecolonies.api.colony.permissions.Action;
-import com.minecolonies.api.colony.workorders.IWorkOrder;
 import com.minecolonies.api.util.*;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.blocks.huts.BlockHutTownHall;
-import com.minecolonies.coremod.colony.fields.PlantationField;
 import com.minecolonies.coremod.entity.ai.citizen.builder.ConstructionTapeHelper;
 import com.minecolonies.coremod.event.EventHandler;
 import com.minecolonies.coremod.network.messages.client.OpenDecoBuildWindowMessage;
@@ -32,10 +29,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.Tuple;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.state.BlockState;
@@ -47,10 +42,7 @@ import com.minecolonies.fabric.event.level.BlockEvent;
 import com.minecolonies.fabric.inventory.InvWrapper;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.HashSet;
-import java.util.Set;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
 import static com.minecolonies.api.util.constant.TranslationConstants.*;
 
@@ -296,33 +288,8 @@ public class SurvivalHandler implements ISurvivalBlueprintHandler
      */
     private boolean isBlueprintInColony(final Blueprint blueprint, final IColony colony, final BlockPos blockPos)
     {
-        final Level world = colony.getWorld();
-        final BlockPos zeroPos = blockPos.subtract(blueprint.getPrimaryBlockOffset());
-
-        final BlockPos pos1 = new BlockPos(zeroPos.getX(), zeroPos.getY(), zeroPos.getZ());
-        final BlockPos pos2 = new BlockPos(zeroPos.getX() + blueprint.getSizeX() - 1, zeroPos.getY() + blueprint.getSizeY() - 1, zeroPos.getZ() + blueprint.getSizeZ() - 1);
-
-        final int minX = Math.min(pos1.getX(), pos2.getX()) + 1;
-        final int maxX = Math.max(pos1.getX(), pos2.getX());
-
-        final int minZ = Math.min(pos1.getZ(), pos2.getZ()) + 1;
-        final int maxZ = Math.max(pos1.getZ(), pos2.getZ());
-
-        for (int x = minX; x < maxX; x += 16)
-        {
-            for (int z = minZ; z < maxZ; z += 16)
-            {
-                final int chunkX = x >> 4;
-                final int chunkZ = z >> 4;
-                final ChunkPos pos = new ChunkPos(chunkX, chunkZ);
-
-                final IColonyTagCapability colonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world.getChunk(pos.x, pos.z), CLOSE_COLONY_CAP, null).orElseGet(null);
-                if (colonyCap == null || colonyCap.getOwningColony() != colony.getID())
-                {
-                    return false;
-                }
-            }
-        }
-        return true;
+        final BlockPos min = blockPos.subtract(blueprint.getPrimaryBlockOffset());
+        return ColonyUtils.ownsBlueprintArea(colony.getWorld(), colony.getID(), min,
+          min.offset(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1));
     }
 }

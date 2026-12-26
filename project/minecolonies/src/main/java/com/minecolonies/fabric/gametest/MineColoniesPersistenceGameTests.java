@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.util.ColonyUtils;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.jobs.ModJobs;
 import com.minecolonies.api.util.Tuple;
@@ -94,6 +95,40 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
         index.deleteColony(19);
         index.deleteColony(19);
         helper.assertTrue(index.getColonySnapshot().equals(List.of(low)) && ordered.size() == 2, "Removal changed an active snapshot");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void blueprintAreaCoversPartialChunksAndThinPlans(final GameTestHelper helper)
+    {
+        final ServerLevel world = helper.getLevel();
+        final BlockPos left = new BlockPos(-18, 1, 14);
+        final BlockPos right = new BlockPos(-15, 1, 17);
+        final LevelChunk[] chunks = {world.getChunkAt(left), world.getChunkAt(right), world.getChunk(-2, 1), world.getChunk(-1, 0)};
+        final int[] old = new int[chunks.length];
+        for (int i = 0; i < chunks.length; i++)
+        {
+            old[i] = CapabilityHooks.getOwningColony(chunks[i]);
+            claims(chunks[i]).setOwningColony(97, chunks[i]);
+        }
+        try
+        {
+            helper.assertTrue(ColonyUtils.ownsBlueprintArea(world, 97, right, left), "Reversed corners lost the interior");
+            for (final LevelChunk chunk : chunks)
+            {
+                claims(chunk).setOwningColony(98, chunk);
+                helper.assertTrue(!ColonyUtils.ownsBlueprintArea(world, 97, left, right), "Skipped corner " + chunk.getPos());
+                claims(chunk).setOwningColony(97, chunk);
+            }
+            claims(chunks[1]).setOwningColony(98, chunks[1]);
+            helper.assertTrue(ColonyUtils.ownsBlueprintArea(world, 97, left, right.north()), "Margin was treated as interior");
+            helper.assertTrue(!ColonyUtils.ownsBlueprintArea(world, 97, right, right), "Single-block plan skipped claim checks");
+            helper.assertTrue(!ColonyUtils.ownsBlueprintArea(world, 97, left.south(2), right.north()), "Thin plan skipped a chunk");
+        }
+        finally
+        {
+            for (int i = 0; i < chunks.length; i++) claims(chunks[i]).setOwningColony(old[i], chunks[i]);
+        }
         helper.succeed();
     }
 

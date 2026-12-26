@@ -1,14 +1,13 @@
 package com.minecolonies.api.entity.mobs;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.IMinecoloniesAPI;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.colonyEvents.IColonyCampFireRaidEvent;
 import com.minecolonies.api.colony.colonyEvents.IColonyEvent;
 import com.minecolonies.api.enchants.ModEnchants;
-import com.minecolonies.api.entity.CustomGoalSelector;
 import com.minecolonies.api.entity.ai.statemachine.states.IState;
 import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.ITickRateStateMachine;
 import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.TickRateStateMachine;
@@ -50,7 +49,6 @@ import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.entity.mobs.RaiderMobUtils.MOB_ATTACK_DAMAGE;
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
 import static com.minecolonies.api.util.constant.RaiderConstants.*;
@@ -530,12 +528,13 @@ public abstract class AbstractEntityRaiderMob extends AbstractFastMinecoloniesEn
      */
     private void onEnterChunk(final ChunkPos newChunkPos)
     {
-        final LevelChunk chunk = colony.getWorld().getChunk(newChunkPos.x, newChunkPos.z);
-        final IColonyTagCapability chunkCapability = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-        if (chunkCapability != null && chunkCapability.getOwningColony() != 0 && colony.getID() != chunkCapability.getOwningColony())
+        final LevelChunk chunk = level().getChunkSource().getChunkNow(newChunkPos.x, newChunkPos.z);
+        if (chunk == null) return;
+        final int owner = CapabilityHooks.getOwningColony(chunk);
+        if (owner != 0 && owner != colony.getID())
         {
-            final IColony tempColony = IColonyManager.getInstance().getColonyByWorld(chunkCapability.getOwningColony(), level());
-            tempColony.getRaiderManager().setPassThroughRaid();
+            final IColony other = IColonyManager.getInstance().getColonyByWorld(owner, level());
+            if (other != null) other.getRaiderManager().setPassThroughRaid();
         }
     }
 
