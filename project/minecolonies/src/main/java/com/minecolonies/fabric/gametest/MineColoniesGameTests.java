@@ -5332,6 +5332,43 @@ public final class MineColoniesGameTests implements FabricGameTest
         lumberjackCitizen.getInventoryCitizen().setStackInSlot(2, new ItemStack(Items.OAK_SAPLING));
         lumberjackCitizen.getCitizenItemHandler().setMainHeldItem(0);
 
+        // A short branch on the negative X side used to terminate the recursive
+        // probe before it had seen the much taller main trunk.
+        final BlockPos outer = treePos.west(2);
+        level.setBlock(outer, Blocks.OAK_LOG.defaultBlockState(), 2);
+        level.setBlock(outer.below(), Blocks.DIRT.defaultBlockState(), 2);
+        for (int i = 3; i <= 6; ++i) level.setBlock(treePos.above(i), Blocks.OAK_LOG.defaultBlockState(), 2);
+        for (int dx = -1; dx <= 1; ++dx) level.setBlock(treePos.above(7).offset(dx, 0, 0), Blocks.OAK_LEAVES.defaultBlockState(), 2);
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            for (int dz = -1; dz <= 1; ++dz)
+            {
+                if (dx != 0 || dz != 0) level.setBlock(treePos.above(3).offset(dx, 0, dz), Blocks.AIR.defaultBlockState(), 2);
+            }
+        }
+        helper.assertTrue(Tree.checkTree(level, treePos, List.of(), 0), "Tree search abandoned the trunk at its first short branch");
+        for (int i = 4; i <= 6; ++i) level.setBlock(treePos.above(i), Blocks.AIR.defaultBlockState(), 2);
+        level.setBlock(outer, Blocks.AIR.defaultBlockState(), 2);
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            level.setBlock(treePos.above(7).offset(dx, 0, 0), Blocks.AIR.defaultBlockState(), 2);
+            for (int dz = -1; dz <= 1; ++dz)
+            {
+                level.setBlock(treePos.above(3).offset(dx, 0, dz), Blocks.OAK_LEAVES.defaultBlockState(), 2);
+            }
+        }
+        final BlockPos unrelated = treePos.above(20);
+        level.setBlock(unrelated, Blocks.OAK_LEAVES.defaultBlockState(), 2);
+        final Tree canopy = new Tree(level, treePos, colony);
+        int leaves = 0;
+        while (canopy.hasLeaves())
+        {
+            helper.assertTrue(!unrelated.equals(canopy.pollNextLeaf()), "Lumberjack targeted a separate canopy high above the tree");
+            leaves++;
+        }
+        level.setBlock(unrelated, Blocks.AIR.defaultBlockState(), 2);
+        helper.assertTrue(leaves == 9, "The local canopy must retain all nine leaves");
+
         final Tree tree = new Tree(level, treePos, colony);
         helper.assertTrue(tree.isTree(), "Lumberjack fixture tree was not recognized as a valid tree");
         tree.findLogs(level, colony);

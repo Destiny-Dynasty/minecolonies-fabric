@@ -366,7 +366,7 @@ public class EntityAIWorkLumberjack extends AbstractEntityAICrafting<JobLumberja
     {
         worker.getCitizenData().setVisibleStatus(SEARCH);
 
-        if (pathResult != null && pathResult.isComputing())
+        if (pathResult != null && !pathResult.isDone())
         {
             return getState();
         }
@@ -396,20 +396,21 @@ public class EntityAIWorkLumberjack extends AbstractEntityAICrafting<JobLumberja
             }
             return getState();
         }
-        if (pathResult.isDone())
+        if (pathResult.isCancelled() && (!pathResult.hasPath() || pathResult.treeLocation != null))
         {
-            return setNewTree(building);
+            pathResult = null;
+            return getState();
         }
-
-        // None of the above yielded a result, report no trees found.
-        return LUMBERJACK_NO_TREES_FOUND;
+        return setNewTree(building);
     }
 
     private IAIState setNewTree(final BuildingLumberjack building)
     {
-        if (pathResult.treeLocation == null)
+        final BlockPos target = pathResult.treeLocation;
+        pathResult = null;
+        if (target == null)
         {
-            if (!building.shouldRestrict() && searchIncrement + SEARCH_RANGE <= SEARCH_LIMIT)
+            if (!building.shouldRestrict() && searchIncrement + SEARCH_RANGE < SEARCH_LIMIT)
             {
                 searchIncrement += SEARCH_INCREMENT;
                 setDelay(WAIT_BEFORE_INCREMENT);
@@ -421,7 +422,14 @@ public class EntityAIWorkLumberjack extends AbstractEntityAICrafting<JobLumberja
         }
         else
         {
-            job.setTree(new Tree(world, pathResult.treeLocation, building.shouldRestrict() ? null : building.getColony()));
+            // Claims, buildings or the work area may change while the path is in flight.
+            final boolean restricted = building.shouldRestrict();
+            if ((restricted && !BlockPosUtil.isInArea(building.getStartRestriction(), building.getEndRestriction(), target))
+                  || !Tree.checkIfInColony(target, building.getColony(), world, restricted))
+            {
+                return getState();
+            }
+            job.setTree(new Tree(world, target, restricted ? null : building.getColony()));
 
             // Check if tree creation was successful
             if (job.getTree().isTree())
@@ -435,8 +443,6 @@ public class EntityAIWorkLumberjack extends AbstractEntityAICrafting<JobLumberja
                 job.setTree(null);
             }
         }
-        pathResult = null;
-
         return getState();
     }
 

@@ -7,6 +7,7 @@ import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate;
 import com.minecolonies.api.entity.pathfinding.TreePathResult;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.coremod.entity.ai.citizen.lumberjack.Tree;
+import com.minecolonies.coremod.entity.pathfinding.ChunkCache;
 import com.minecolonies.coremod.entity.pathfinding.MNode;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.LivingEntity;
@@ -46,7 +47,7 @@ public class PathJobFindTree extends AbstractPathJob
     /**
      * The Colony the tree is in.
      */
-    private final IColony colony;
+    private final BuildingBounds[] buildings;
 
     /**
      * Fake goal when using restricted area
@@ -77,9 +78,11 @@ public class PathJobFindTree extends AbstractPathJob
       final LivingEntity entity)
     {
         super(world, start, start, range, new TreePathResult(), entity);
-        this.excludedTrees = treesToCut;
-        this.hutLocation = home;
-        this.colony = colony;
+        this.excludedTrees = treesToCut.stream().map(ItemStorage::copy).toList();
+        this.hutLocation = home.immutable();
+        ((ChunkCache) this.world).captureClaims(colony.getID());
+        this.buildings = colony.getBuildingManager().getBuildings().values().stream()
+          .map(building -> BuildingBounds.capture(building, true)).toArray(BuildingBounds[]::new);
         this.boxCenter = null;
         this.dyntreesize = dyntreesize;
     }
@@ -119,9 +122,11 @@ public class PathJobFindTree extends AbstractPathJob
             new TreePathResult(),
             entity,
             AbstractAdvancedPathNavigate.RestrictionType.XZ);
-        this.excludedTrees = excludedTrees;
-        this.hutLocation = home;
-        this.colony = colony;
+        this.excludedTrees = excludedTrees.stream().map(ItemStorage::copy).toList();
+        this.hutLocation = home.immutable();
+        ((ChunkCache) this.world).captureClaims(colony.getID());
+        // A designated cutting area permits trees within a building.
+        this.buildings = null;
         this.dyntreesize = dyntreesize;
 
         final BlockPos size = startRestriction.subtract(endRestriction);
@@ -163,9 +168,16 @@ public class PathJobFindTree extends AbstractPathJob
 
     private boolean isTree(final BlockPos pos)
     {
-        if (Tree.checkTree(world, pos, excludedTrees, dyntreesize) && Tree.checkIfInColony(pos, colony, world, isRestricted()))
+        if (((ChunkCache) world).claimWeight(pos) > 0 && Tree.checkTree(world, pos, excludedTrees, dyntreesize))
         {
-            getResult().treeLocation = pos;
+            if (buildings != null && !Compatibility.isDynamicBlock(world.getBlockState(pos).getBlock()))
+            {
+                for (final BuildingBounds building : buildings)
+                {
+                    if (building.contains(pos)) return false;
+                }
+            }
+            getResult().treeLocation = pos.immutable();
             return true;
         }
 

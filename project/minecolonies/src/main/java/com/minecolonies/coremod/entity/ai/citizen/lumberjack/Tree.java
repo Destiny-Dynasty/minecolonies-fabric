@@ -3,7 +3,7 @@ package com.minecolonies.coremod.entity.ai.citizen.lumberjack;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyTagCapability;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.compatibility.Compatibility;
 import com.minecolonies.api.crafting.ItemStorage;
@@ -11,6 +11,7 @@ import com.minecolonies.api.items.ModTags;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.BlockStateUtils;
 import com.minecolonies.api.util.ItemStackUtils;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.coremod.MineColonies;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
@@ -20,7 +21,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
-import net.minecraft.util.Tuple;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -44,7 +45,6 @@ import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.items.ModTags.fungi;
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
 
@@ -148,20 +148,15 @@ public class Tree
         final BlockState block = BlockPosUtil.getBlockState(world, log);
         if (block.is(ModTags.tree) || Compatibility.isSlimeBlock(block.getBlock()) || Compatibility.isDynamicBlock(block.getBlock()))
         {
+            final LogGroup group = scanLogs(world, log, block, colony);
+            if (group.logs().isEmpty()) return;
             isTree = true;
-            woodBlocks = new LinkedList<>();
-            leaves = new LinkedList<>();
-            location = log;
-            topLog = log;
-
-            addAndSearch(world, log, colony);
-            addAndSearch(world);
-
-            checkTree(world, topLog);
-
+            location = group.base();
+            topLog = group.top();
+            woodBlocks.addAll(group.logs());
             dynamicTree = Compatibility.isDynamicBlock(block.getBlock());
             stumpLocations = new ArrayList<>();
-            woodBlocks.clear();
+            collectLeaves(world);
             slimeTree = Compatibility.isSlimeBlock(block.getBlock());
             sapling = calcSapling(world);
             if (sapling.is(fungi))
@@ -334,7 +329,7 @@ public class Tree
     private BlockPos getFirstLeaf(final LevelAccessor world)
     {
         // Find the closest leaf above, stay below max height
-        for (int i = 1; (i + topLog.getY()) < 255 && i < 10; i++)
+        for (int i = 1; i < 10 && i + topLog.getY() < world.getMaxBuildHeight(); i++)
         {
             final BlockState blockState = world.getBlockState(topLog.offset(0, i, 0));
             if (blockState.is(BlockTags.LEAVES))
@@ -372,71 +367,69 @@ public class Tree
             return false;
         }
 
-        final Tuple<BlockPos, BlockPos> baseAndTOp = getBottomAndTopLog(world, pos, new LinkedList<>(), null, null);
-
-        //Get base log, should already be base log.
-        final BlockPos basePos = baseAndTOp.getA();
-
-        //Make sure tree is on solid ground and tree is not build above cobblestone.
-        return BlockUtils.isAnySolid(world.getBlockState(basePos.below()))
-                 && world.getBlockState(basePos.below()).getBlock() != Blocks.COBBLESTONE
-                 && hasEnoughLeavesAndIsSupposedToCut(world, baseAndTOp.getB(), treesToNotCut);
+        final LogGroup group = scanLogs(world, pos, state, null);
+        final BlockState floor = world.getBlockState(group.base().below());
+        return BlockUtils.isAnySolid(floor) && !floor.is(Blocks.COBBLESTONE)
+                 && hasEnoughLeavesAndIsSupposedToCut(world, group.top(), treesToNotCut);
     }
 
+    private record LogGroup(List<BlockPos> logs, BlockPos base, BlockPos top) { }
+
     /**
-     * Adds a log and searches for further logs(Breadth first search).
-     *
-     * @param world        The world the log is in.
-     * @param log          The log to add.
-     * @param woodenBlocks The wooden blocks.
-     * @param bottomLog    The bottom most log.
-     * @param topLog       The top most log.
-     * @return a tuple containing, first: bottom log and second: top log.
+     * Bounded breadth-first search. Previously the probe returned at the first
+     * branch, while harvesting recursively searched the tree twice. Keep the
+     * accepted list as the queue and never retain its mutable scan cursor.
      */
-    @NotNull
-    private static Tuple<BlockPos, BlockPos> getBottomAndTopLog(
-      @NotNull final LevelReader world,
-      @NotNull final BlockPos log,
-      @NotNull final LinkedList<BlockPos> woodenBlocks,
-      final BlockPos bottomLog,
-      final BlockPos topLog)
+    private static LogGroup scanLogs(final LevelReader world, final BlockPos start, final BlockState trunk, @Nullable final IColony colony)
     {
-        BlockPos bottom = bottomLog == null ? log : bottomLog;
-        BlockPos top = topLog == null ? log : topLog;
+        final int limit = MineColonies.getConfig().getServer().maxTreeSize.get();
+        final List<BlockPos> logs = new ArrayList<>();
+        BlockPos bottom = start.immutable();
+        BlockPos top = bottom;
+        if (insideBuilding(colony, start)) return new LogGroup(logs, bottom, top);
+        logs.add(bottom);
+        // Dynamic trees are cut at their base and have separate growth rules.
+        if (Compatibility.isDynamicBlock(trunk.getBlock())) return new LogGroup(logs, bottom, top);
 
-        if (woodenBlocks.size() >= MineColonies.getConfig().getServer().maxTreeSize.get())
+        final LongOpenHashSet visited = new LongOpenHashSet();
+        visited.add(start.asLong());
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int i = 0; i < logs.size() && logs.size() < limit; i++)
         {
-            return new Tuple<>(bottom, top);
-        }
-
-        if (log.getY() < bottom.getY())
-        {
-            bottom = log;
-        }
-
-        if (log.getY() > top.getY())
-        {
-            top = log;
-        }
-
-        woodenBlocks.add(log);
-        for (int y = -1; y <= 1; y++)
-        {
-            for (int x = -1; x <= 1; x++)
+            final BlockPos log = logs.get(i);
+            for (int y = -1; y <= 1; y++)
             {
-                for (int z = -1; z <= 1; z++)
+                for (int x = -1; x <= 1; x++)
                 {
-                    final BlockPos temp = log.offset(x, y, z);
-                    final BlockState block = world.getBlockState(temp);
-                    if ((block.is(ModTags.tree) || Compatibility.isSlimeBlock(block.getBlock()) || Compatibility.isDynamicBlock(block.getBlock())) && !woodenBlocks.contains(temp))
+                    for (int z = -1; z <= 1; z++)
                     {
-                        return getBottomAndTopLog(world, temp, woodenBlocks, bottom, top);
+                        if (x == 0 && y == 0 && z == 0) continue;
+                        cursor.setWithOffset(log, x, y, z);
+                        if (world instanceof Level level && ((cursor.getX() >> 4) != (log.getX() >> 4) || (cursor.getZ() >> 4) != (log.getZ() >> 4))
+                              && !WorldUtil.isChunkLoaded(level, cursor.getX() >> 4, cursor.getZ() >> 4)) continue;
+                        final BlockState state = world.getBlockState(cursor);
+                        if (!(state.is(ModTags.tree) || Compatibility.isSlimeBlock(state.getBlock()))
+                              || !isBlockPartOfSameTree(state, trunk) || !visited.add(cursor.asLong()) || insideBuilding(colony, cursor)) continue;
+                        final BlockPos accepted = cursor.immutable();
+                        logs.add(accepted);
+                        if (accepted.getY() < bottom.getY()) bottom = accepted;
+                        if (accepted.getY() > top.getY()) top = accepted;
+                        if (logs.size() >= limit) return new LogGroup(logs, bottom, top);
                     }
                 }
             }
         }
+        return new LogGroup(logs, bottom, top);
+    }
 
-        return new Tuple<>(bottom, top);
+    private static boolean insideBuilding(@Nullable final IColony colony, final BlockPos pos)
+    {
+        if (colony == null) return false;
+        for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
+        {
+            if (building.isInBuilding(pos)) return true;
+        }
+        return false;
     }
 
     /**
@@ -459,16 +452,17 @@ public class Tree
             dynamicBonusY = 8;
         }
 
+        final BlockPos.MutableBlockPos leafPos = new BlockPos.MutableBlockPos();
         for (int dx = -1; dx <= 1; dx++)
         {
             for (int dz = -1; dz <= 1; dz++)
             {
                 for (int dy = -3; dy <= 3 + dynamicBonusY; dy++)
                 {
-                    final BlockPos leafPos = pos.offset(dx, dy, dz);
-                    if (world.getBlockState(leafPos).is(BlockTags.LEAVES) || world.getBlockState(leafPos).is(BlockTags.WART_BLOCKS))
+                    final BlockState leaf = world.getBlockState(leafPos.setWithOffset(pos, dx, dy, dz));
+                    if (leaf.is(BlockTags.LEAVES) || leaf.is(BlockTags.WART_BLOCKS))
                     {
-                        if (!checkedLeaves && !supposedToCut(world, treesToNotCut, leafPos))
+                        if (!checkedLeaves && !supposedToCut(treesToNotCut, leaf))
                         {
                             return false;
                         }
@@ -476,7 +470,7 @@ public class Tree
 
                         leafCount++;
                         // Dynamic tree growth is checked by radius instead of leafcount
-                        if (leafCount >= NUMBER_OF_LEAVES || (Compatibility.isDynamicLeaf(world.getBlockState(leafPos).getBlock())))
+                        if (leafCount >= NUMBER_OF_LEAVES || Compatibility.isDynamicLeaf(leaf.getBlock()))
                         {
                             return true;
                         }
@@ -495,14 +489,14 @@ public class Tree
      * @param leafPos       the position a leaf is at.
      * @return false if not.
      */
-    private static boolean supposedToCut(final LevelReader world, final List<ItemStorage> treesToNotCut, final BlockPos leafPos)
+    private static boolean supposedToCut(final List<ItemStorage> treesToNotCut, final BlockState leaf)
     {
-        if (world.getBlockState(leafPos).getOptionalValue(LeavesBlock.PERSISTENT).orElse(false))
+        if (leaf.getOptionalValue(LeavesBlock.PERSISTENT).orElse(false))
         {
             return false;
         }
 
-        final ItemStack sap = IColonyManager.getInstance().getCompatibilityManager().getSaplingForLeaf(world.getBlockState(leafPos));
+        final ItemStack sap = IColonyManager.getInstance().getCompatibilityManager().getSaplingForLeaf(leaf);
 
         if (sap == null)
         {
@@ -582,44 +576,6 @@ public class Tree
     }
 
     /**
-     * Checks if the found log is part of a tree.
-     *
-     * @param world  The world the tree is in.
-     * @param topLog The most upper log of the tree.
-     */
-    private void checkTree(@NotNull final Level world, @NotNull final BlockPos topLog)
-    {
-        if (!BlockUtils.isAnySolid(world.getBlockState(new BlockPos(location.getX(), location.getY() - 1, location.getZ()))))
-        {
-            return;
-        }
-        int leafCount = 0;
-        for (int x = -1; x <= 1; x++)
-        {
-            for (int z = -1; z <= 1; z++)
-            {
-                for (int y = -1; y <= 1; y++)
-                {
-                    final BlockPos leaf = new BlockPos(topLog.getX() + x, topLog.getY() + y, topLog.getZ() + z);
-                    if (world.getBlockState(leaf).is(BlockTags.LEAVES))
-                    {
-                        if (world.getBlockState(leaf).getOptionalValue(LeavesBlock.PERSISTENT).orElse(false))
-                        {
-                            continue;
-                        }
-                        leafCount++;
-                        if (leafCount >= NUMBER_OF_LEAVES)
-                        {
-                            isTree = true;
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /**
      * Searches all logs that belong to the tree.
      *
      * @param world The world where the blocks are in.
@@ -627,8 +583,17 @@ public class Tree
      */
     public void findLogs(@NotNull final Level world, @Nullable final IColony colony)
     {
-        addAndSearch(world, location, colony);
-        woodBlocks.sort((c1, c2) -> (int) (c1.distSqr(location) - c2.distSqr(location)));
+        if (!isTree) return;
+        if (woodBlocks.isEmpty())
+        {
+            final BlockState trunk = world.getBlockState(location);
+            if (!trunk.is(ModTags.tree) && !Compatibility.isSlimeBlock(trunk.getBlock()) && !Compatibility.isDynamicBlock(trunk.getBlock())) return;
+            final LogGroup group = scanLogs(world, location, trunk, colony);
+            location = group.base();
+            topLog = group.top();
+            woodBlocks.addAll(group.logs());
+        }
+        woodBlocks.sort(java.util.Comparator.comparingDouble(log -> log.distSqr(location)));
         if (getStumpLocations().isEmpty())
         {
             fillTreeStumps(location.getY());
@@ -668,84 +633,12 @@ public class Tree
     }
 
     /**
-     * Adds a log and searches for further logs(Breadth first search).
-     *
-     * @param world The world the log is in.
-     * @param log   the log to add.
-     * @param colony the colony to search for buildings, or null if we don't care.
-     */
-    private void addAndSearch(@NotNull final Level world, @NotNull final BlockPos log, @Nullable final IColony colony)
-    {
-        if (woodBlocks.size() >= MineColonies.getConfig().getServer().maxTreeSize.get())
-        {
-            return;
-        }
-
-        if (woodBlocks.contains(log))
-        {
-            return;
-        }
-
-        // Check if the new log fits the Tree's base log type
-        if (!isBlockPartOfSameTree(world.getBlockState(log), world.getBlockState(location)))
-        {
-            return;
-        }
-
-        if (log.getY() < location.getY())
-        {
-            location = log;
-        }
-
-        if (log.getY() > topLog.getY())
-        {
-            topLog = log;
-        }
-
-        if (colony != null)
-        {
-            for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
-            {
-                if (building.isInBuilding(log))
-                {
-                    return;
-                }
-            }
-        }
-
-        woodBlocks.add(log);
-
-        // Only add the base to a dynamic tree
-        if (Compatibility.isDynamicBlock(BlockPosUtil.getBlock(world, log)))
-        {
-            return;
-        }
-
-
-        for (int y = -1; y <= 1; y++)
-        {
-            for (int x = -1; x <= 1; x++)
-            {
-                for (int z = -1; z <= 1; z++)
-                {
-                    final BlockPos temp = log.offset(x, y, z);
-                    final BlockState block = BlockPosUtil.getBlockState(world, temp);
-                    if ((block.is(ModTags.tree) || Compatibility.isSlimeBlock(block.getBlock())))
-                    {
-                        addAndSearch(world, temp, colony);
-                    }
-                }
-            }
-        }
-    }
-
-    /**
      * Check if this is a log in the same tree type.
      * @param existingBlock the current block in the tree.
      * @param newBlock      block to check.
      * @return true if this is the same type of tree; false if it's something different.
      */
-    private boolean isBlockPartOfSameTree(@NotNull final BlockState existingBlock,
+    private static boolean isBlockPartOfSameTree(@NotNull final BlockState existingBlock,
                                           @NotNull final BlockState newBlock)
     {
         if (existingBlock.is(ModTags.mangroveTree))
@@ -756,45 +649,25 @@ public class Tree
         return existingBlock.getBlock().equals(newBlock.getBlock());
     }
 
-    /**
-     * Adds a leaf and searches for further leaves.
-     *
-     * @param world The world the leaf is in.
-     */
-    private void addAndSearch(@NotNull final Level world)
+    /** Search only the canopy around this tree. Never load a neighbouring chunk to defoliate. */
+    private void collectLeaves(final Level world)
     {
-        int locXMin = location.getX() - LEAVES_WIDTH;
-        int locXMax = location.getX() + LEAVES_WIDTH;
-        final int locYMin = location.getY() + 2;
-        int locZMin = location.getZ() - LEAVES_WIDTH;
-        int locZMax = location.getZ() + LEAVES_WIDTH;
-        int temp;
-        if (locXMin > locXMax)
+        final int minY = location.getY() + 2;
+        // Use the same vertical allowance as sapling lookup and dynamic trees.
+        final int maxY = Math.min(world.getMaxBuildHeight() - 1, topLog.getY() + (dynamicTree || world.getBlockState(topLog).is(ModTags.mangroveTree) ? 11 : 9));
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int x = location.getX() - LEAVES_WIDTH; x <= location.getX() + LEAVES_WIDTH; x++)
         {
-            temp = locXMax;
-            locXMax = locXMin;
-            locXMin = temp;
-        }
-        if (locZMin > locZMax)
-        {
-            temp = locZMax;
-            locZMax = locZMin;
-            locZMin = temp;
-        }
-        for (int locX = locXMin; locX <= locXMax; locX++)
-        {
-            for (int locY = locYMin; locY < world.getHeight(); locY++)
+            for (int z = location.getZ() - LEAVES_WIDTH; z <= location.getZ() + LEAVES_WIDTH; z++)
             {
-                for (int locZ = locZMin; locZ <= locZMax; locZ++)
+                if (!WorldUtil.isChunkLoaded(world, x >> 4, z >> 4)) continue;
+                for (int y = minY; y <= maxY; y++)
                 {
-                    final BlockPos leaf = new BlockPos(locX, locY, locZ);
-                    if (world.getBlockState(leaf).is(BlockTags.LEAVES) || world.getBlockState(leaf).is(BlockTags.WART_BLOCKS)
-                          || world.getBlockState(leaf).getBlock() == Blocks.SHROOMLIGHT)
+                    final BlockState state = world.getBlockState(cursor.set(x, y, z));
+                    if ((state.is(BlockTags.LEAVES) || state.is(BlockTags.WART_BLOCKS) || state.is(Blocks.SHROOMLIGHT))
+                          && !state.getOptionalValue(LeavesBlock.PERSISTENT).orElse(false))
                     {
-                        if (!world.getBlockState(leaf).getOptionalValue(LeavesBlock.PERSISTENT).orElse(false))
-                        {
-                            leaves.add(leaf);
-                        }
+                        leaves.add(cursor.immutable());
                     }
                 }
             }
@@ -1027,14 +900,8 @@ public class Tree
      */
     public static boolean checkIfInColony(final BlockPos pos, final IColony colony, final LevelReader world, final boolean allowInsideBuilding)
     {
-        final ChunkAccess chunk = world.getChunk(pos);
-        if (!(chunk instanceof LevelChunk))
-        {
-            return false;
-        }
-
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability((LevelChunk) chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-        if (cap != null && cap.getOwningColony() != colony.getID())
+        final ChunkAccess chunk = world.getChunk(pos.getX() >> 4, pos.getZ() >> 4, net.minecraft.world.level.chunk.ChunkStatus.FULL, false);
+        if (!(chunk instanceof LevelChunk loaded) || CapabilityHooks.getOwningColony(loaded) != colony.getID())
         {
             return false;
         }
@@ -1045,13 +912,6 @@ public class Tree
             return true;
         }
 
-        for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
-        {
-            if (building.isInBuilding(pos))
-            {
-                return false;
-            }
-        }
-        return true;
+        return !insideBuilding(colony, pos);
     }
 }
