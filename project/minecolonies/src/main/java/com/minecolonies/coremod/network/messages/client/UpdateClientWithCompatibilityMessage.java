@@ -64,8 +64,11 @@ public class UpdateClientWithCompatibilityMessage implements IMessage
     {
         try
         {
-            ClientMessageBridge.invoke("handleUpdateClientWithCompatibilityMessage",
-              new Class<?>[] {FriendlyByteBuf.class}, this.buffer);
+            final ClientMessageBridge client = ClientMessageBridge.get();
+            if (client != null)
+            {
+                client.handleUpdateClientWithCompatibilityMessage(this.buffer);
+            }
         }
         finally
         {

@@ -1,7 +1,6 @@
 package com.minecolonies.coremod.network.messages.client;
 
 import com.minecolonies.api.network.IMessage;
-import com.minecolonies.coremod.entity.pathfinding.MNode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import com.minecolonies.fabric.LogicalSide;
@@ -70,6 +69,10 @@ public class SyncPathReachedMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleSyncPathReachedMessage", new Class<?>[] {Set.class}, reached);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleSyncPathReachedMessage(reached);
+        }
     }
 }

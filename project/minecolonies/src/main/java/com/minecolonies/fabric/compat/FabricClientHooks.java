@@ -1,8 +1,9 @@
 package com.minecolonies.fabric.compat;
 
+import com.minecolonies.fabric.network.ClientMessageBridge;
 import net.minecraft.core.BlockPos;
 
-/** Small reflection boundary for client-only conveniences used by common code. */
+/** Client conveniences that remain safe to call from common code. */
 public final class FabricClientHooks
 {
     private FabricClientHooks()
@@ -11,28 +12,13 @@ public final class FabricClientHooks
 
     public static void openReactivationWindow(final BlockPos pos)
     {
-        try
-        {
-            final Class<?> type = Class.forName("com.minecolonies.coremod.client.gui.WindowReactivateBuilding");
-            final Object window = type.getConstructor(BlockPos.class).newInstance(pos);
-            type.getMethod("open").invoke(window);
-        }
-        catch (ReflectiveOperationException ignored)
-        {
-            // The method is only meaningful on a client; dedicated servers do nothing.
-        }
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null) client.openReactivationWindow(pos);
     }
 
     public static boolean isClientWorldEmpty()
     {
-        try
-        {
-            final Class<?> bridge = Class.forName("com.minecolonies.fabric.client.network.ClientNetworkHooks");
-            return (Boolean) bridge.getMethod("isClientWorldEmpty").invoke(null);
-        }
-        catch (ReflectiveOperationException ignored)
-        {
-            return false;
-        }
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        return client != null && client.isClientWorldEmpty();
     }
 }

@@ -104,7 +104,10 @@ public class SyncPathMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleSyncPathMessage",
-          new Class<?>[] {Set.class, Set.class, Set.class}, lastDebugNodesVisited, lastDebugNodesNotVisited, lastDebugNodesPath);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleSyncPathMessage(lastDebugNodesVisited, lastDebugNodesNotVisited, lastDebugNodesPath);
+        }
     }
 }

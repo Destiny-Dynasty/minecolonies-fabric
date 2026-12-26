@@ -90,9 +90,11 @@ public abstract class OpenBuildWindowMessage implements IMessage
     @Override
     public final void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleOpenBuildWindowMessage",
-          new Class<?>[] {BlockPos.class, String.class, String.class, Rotation.class, boolean.class, boolean.class},
-          this.pos, this.packName, this.path, this.rotation, this.mirror,
-          this instanceof OpenPlantationFieldBuildWindowMessage);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleOpenBuildWindowMessage(this.pos, this.packName, this.path, this.rotation, this.mirror,
+              this instanceof OpenPlantationFieldBuildWindowMessage);
+        }
     }
 }

@@ -23,7 +23,9 @@ import com.minecolonies.coremod.util.FurnaceRecipes;
 import com.minecolonies.coremod.datalistener.QuestJsonListener;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
+import com.minecolonies.fabric.network.ClientMessageBridge;
 import com.minecolonies.fabric.network.simple.SimpleChannel;
+import com.minecolonies.coremod.client.gui.WindowReactivateBuilding;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -61,7 +63,7 @@ import static com.ldtteam.structurize.api.util.constant.Constants.BLUEPRINT_FOLD
 import static com.ldtteam.structurize.api.util.constant.Constants.SCANS_FOLDER;
 
 /** Client-only Fabric boundary for the common MineColonies network facade. */
-public final class ClientNetworkHooks
+public final class ClientNetworkHooks extends ClientMessageBridge
 {
     private static final Set<ResourceLocation> REGISTERED = new HashSet<>();
 
@@ -69,7 +71,17 @@ public final class ClientNetworkHooks
     {
     }
 
-    public static boolean isClientWorldEmpty() { return Minecraft.getInstance().level == null; }
+    @Override
+    public boolean isClientWorldEmpty()
+    {
+        return Minecraft.getInstance().level == null;
+    }
+
+    @Override
+    public void openReactivationWindow(final BlockPos pos)
+    {
+        new WindowReactivateBuilding(pos).open();
+    }
 
     public static void register(final SimpleChannel channel)
     {
@@ -78,6 +90,7 @@ public final class ClientNetworkHooks
             return;
         }
 
+        install(new ClientNetworkHooks());
         final boolean registered = ClientPlayNetworking.registerGlobalReceiver(channel.id(),
           (client, handler, buffer, responseSender) -> channel.handleClient(buffer, client::execute));
         if (!registered && !ClientPlayNetworking.getGlobalReceivers().contains(channel.id()))
@@ -87,17 +100,18 @@ public final class ClientNetworkHooks
         Log.getLogger().debug("Registered MineColonies client packet channel {}", channel.id());
     }
 
-    /** Reflection target used by the common channel when a client sends C2S. */
-    public static void send(final ResourceLocation channel, final FriendlyByteBuf buffer)
+    @Override
+    public void send(final ResourceLocation channel, final FriendlyByteBuf buffer)
     {
         ClientPlayNetworking.send(channel, buffer);
     }
 
     /** Apply the client-side colony view without leaking client classes into common messages. */
-    public static void handleColonyViewMessage(final int colonyId,
-                                               final FriendlyByteBuf colonyBuffer,
-                                               final boolean isNewSubscription,
-                                               final ResourceKey<Level> dimension)
+    @Override
+    public void handleColonyViewMessage(final int colonyId,
+                                        final FriendlyByteBuf colonyBuffer,
+                                        final boolean isNewSubscription,
+                                        final ResourceKey<Level> dimension)
     {
         if (Minecraft.getInstance().level != null)
         {
@@ -107,13 +121,15 @@ public final class ClientNetworkHooks
     }
 
     /** Populate the client colony map without loading the map GUI on a server. */
-    public static void handleColonyListMessage(final List<ColonyListMessage.ColonyInfo> colonies)
+    @Override
+    public void handleColonyListMessage(final List<ColonyListMessage.ColonyInfo> colonies)
     {
         WindowColonyMap.setColonies(colonies);
     }
 
     /** Remove a citizen from a client colony view. */
-    public static void handleColonyViewRemoveCitizenMessage(final int colonyId, final int citizenId)
+    @Override
+    public void handleColonyViewRemoveCitizenMessage(final int colonyId, final int citizenId)
     {
         if (Minecraft.getInstance().level != null)
         {
@@ -123,9 +139,10 @@ public final class ClientNetworkHooks
     }
 
     /** Open a citizen interaction window only after its view packet has been applied. */
-    public static void handleOpenCitizenWindowMessage(final int colonyId,
-                                                      final int citizenId,
-                                                      final ResourceKey<Level> dimension)
+    @Override
+    public void handleOpenCitizenWindowMessage(final int colonyId,
+                                               final int citizenId,
+                                               final ResourceKey<Level> dimension)
     {
         final Minecraft client = Minecraft.getInstance();
         if (client.level == null || client.player == null || client.level.dimension() != dimension)
@@ -147,9 +164,10 @@ public final class ClientNetworkHooks
     }
 
     /** Open the screen selected by the server for a Town Hall click. */
-    public static void handleOpenTownHallWindowMessage(final BlockPos pos,
-                                                       final boolean registeredBuilding,
-                                                       final boolean openInventory)
+    @Override
+    public void handleOpenTownHallWindowMessage(final BlockPos pos,
+                                                final boolean registeredBuilding,
+                                                final boolean openInventory)
     {
         final Minecraft client = Minecraft.getInstance();
         if (client.level == null || client.player == null)
@@ -175,7 +193,8 @@ public final class ClientNetworkHooks
     }
 
     /** Remove a building from a client colony view. */
-    public static void handleColonyViewRemoveBuildingMessage(final int colonyId, final net.minecraft.core.BlockPos buildingId)
+    @Override
+    public void handleColonyViewRemoveBuildingMessage(final int colonyId, final net.minecraft.core.BlockPos buildingId)
     {
         if (Minecraft.getInstance().level != null)
         {
@@ -185,7 +204,8 @@ public final class ClientNetworkHooks
     }
 
     /** Remove a work order from a client colony view. */
-    public static void handleColonyViewRemoveWorkOrderMessage(final int colonyId, final int workOrderId)
+    @Override
+    public void handleColonyViewRemoveWorkOrderMessage(final int colonyId, final int workOrderId)
     {
         if (Minecraft.getInstance().level != null)
         {
@@ -195,7 +215,8 @@ public final class ClientNetworkHooks
     }
 
     /** Apply one server-sent chunk capability update on the client. */
-    public static void handleUpdateChunkCapabilityMessage(final ChunkCapData chunkCapData)
+    @Override
+    public void handleUpdateChunkCapabilityMessage(final ChunkCapData chunkCapData)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -219,7 +240,8 @@ public final class ClientNetworkHooks
     }
 
     /** Apply a server-sent range of chunk capability updates on the client. */
-    public static void handleUpdateChunkRangeCapabilityMessage(final List<ChunkCapData> caps)
+    @Override
+    public void handleUpdateChunkRangeCapabilityMessage(final List<ChunkCapData> caps)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -241,7 +263,8 @@ public final class ClientNetworkHooks
     }
 
     /** Apply the server compatibility snapshot on the client. */
-    public static void handleUpdateClientWithCompatibilityMessage(final FriendlyByteBuf buffer)
+    @Override
+    public void handleUpdateClientWithCompatibilityMessage(final FriendlyByteBuf buffer)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -261,7 +284,8 @@ public final class ClientNetworkHooks
     }
 
     /** Apply the server quest snapshot on the client. */
-    public static void handleGlobalQuestSyncMessage(final FriendlyByteBuf buffer)
+    @Override
+    public void handleGlobalQuestSyncMessage(final FriendlyByteBuf buffer)
     {
         if (Minecraft.getInstance().level != null)
         {
@@ -270,12 +294,13 @@ public final class ClientNetworkHooks
     }
 
     /** Open the decoration/plantation build selector on the client. */
-    public static void handleOpenBuildWindowMessage(final BlockPos pos,
-                                                    final String packName,
-                                                    final String path,
-                                                    final Rotation rotation,
-                                                    final boolean mirror,
-                                                    final boolean plantation)
+    @Override
+    public void handleOpenBuildWindowMessage(final BlockPos pos,
+                                             final String packName,
+                                             final String path,
+                                             final Rotation rotation,
+                                             final boolean mirror,
+                                             final boolean plantation)
     {
         final Minecraft client = Minecraft.getInstance();
         if (client.level == null)
@@ -295,7 +320,8 @@ public final class ClientNetworkHooks
     }
 
     /** Save a server-provided scan on the client. */
-    public static void handleSaveStructureNBTMessage(final CompoundTag compoundNBT, final String fileName)
+    @Override
+    public void handleSaveStructureNBTMessage(final CompoundTag compoundNBT, final String fileName)
     {
         final Minecraft client = Minecraft.getInstance();
         if (compoundNBT == null || client.player == null || client.getUser() == null)
@@ -313,7 +339,8 @@ public final class ClientNetworkHooks
     }
 
     /** Render a block crack or break particle effect on the client. */
-    public static void handleBlockParticleEffectMessage(final BlockPos pos, final BlockState block, final int side)
+    @Override
+    public void handleBlockParticleEffectMessage(final BlockPos pos, final BlockState block, final int side)
     {
         if (side == -1)
         {
@@ -326,7 +353,8 @@ public final class ClientNetworkHooks
     }
 
     /** Render compost particles on the client. */
-    public static void handleCompostParticleMessage(final BlockPos pos)
+    @Override
+    public void handleCompostParticleMessage(final BlockPos pos)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -351,13 +379,14 @@ public final class ClientNetworkHooks
     }
 
     /** Render eating particles on the client. */
-    public static void handleItemParticleEffectMessage(final ItemStack stack,
-                                                       final double posX,
-                                                       final double posY,
-                                                       final double posZ,
-                                                       final double rotationPitch,
-                                                       final double rotationYaw,
-                                                       final double eyeHeight)
+    @Override
+    public void handleItemParticleEffectMessage(final ItemStack stack,
+                                                final double posX,
+                                                final double posY,
+                                                final double posZ,
+                                                final double rotationPitch,
+                                                final double rotationYaw,
+                                                final double eyeHeight)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null || stack.getUseAnimation() != UseAnim.EAT)
@@ -383,10 +412,11 @@ public final class ClientNetworkHooks
     }
 
     /** Render localized item particles on the client. */
-    public static void handleLocalizedParticleEffectMessage(final ItemStack stack,
-                                                            final double posX,
-                                                            final double posY,
-                                                            final double posZ)
+    @Override
+    public void handleLocalizedParticleEffectMessage(final ItemStack stack,
+                                                     final double posX,
+                                                     final double posY,
+                                                     final double posZ)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -407,11 +437,12 @@ public final class ClientNetworkHooks
     }
 
     /** Render one stage of a circular particle effect on the client. */
-    public static void handleCircleParticleEffectMessage(final SimpleParticleType type,
-                                                         final double posX,
-                                                         final double posY,
-                                                         final double posZ,
-                                                         final int stage)
+    @Override
+    public void handleCircleParticleEffectMessage(final SimpleParticleType type,
+                                                  final double posX,
+                                                  final double posY,
+                                                  final double posZ,
+                                                  final int stage)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -434,15 +465,16 @@ public final class ClientNetworkHooks
     }
 
     /** Render one stage of a streamed particle effect on the client. */
-    public static void handleStreamParticleEffectMessage(final SimpleParticleType type,
-                                                         final double sPosX,
-                                                         final double sPosY,
-                                                         final double sPosZ,
-                                                         final double ePosX,
-                                                         final double ePosY,
-                                                         final double ePosZ,
-                                                         final int stage,
-                                                         final int maxStage)
+    @Override
+    public void handleStreamParticleEffectMessage(final SimpleParticleType type,
+                                                  final double sPosX,
+                                                  final double sPosY,
+                                                  final double sPosZ,
+                                                  final double ePosX,
+                                                  final double ePosY,
+                                                  final double ePosZ,
+                                                  final int stage,
+                                                  final int maxStage)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null || maxStage == 0)
@@ -473,7 +505,8 @@ public final class ClientNetworkHooks
     }
 
     /** Render the sleeping particle on the client. */
-    public static void handleSleepingParticleMessage(final double x, final double y, final double z)
+    @Override
+    public void handleSleepingParticleMessage(final double x, final double y, final double z)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world != null)
@@ -483,10 +516,11 @@ public final class ClientNetworkHooks
     }
 
     /** Render villager-like particles around a citizen. */
-    public static void handleVanillaParticleMessage(final double x,
-                                                    final double y,
-                                                    final double z,
-                                                    final SimpleParticleType type)
+    @Override
+    public void handleVanillaParticleMessage(final double x,
+                                             final double y,
+                                             final double z,
+                                             final SimpleParticleType type)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null)
@@ -508,25 +542,28 @@ public final class ClientNetworkHooks
     }
 
     /** Stop client music and sounds. */
-    public static void handleStopMusicMessage()
+    @Override
+    public void handleStopMusicMessage()
     {
         Minecraft.getInstance().getSoundManager().stop();
         Minecraft.getInstance().getMusicManager().stopPlaying();
     }
 
     /** Play a positional audio event on the client. */
-    public static void handlePlayAudioMessage(final SoundEvent soundEvent, final SoundSource category)
+    @Override
+    public void handlePlayAudioMessage(final SoundEvent soundEvent, final SoundSource category)
     {
         Minecraft.getInstance().getSoundManager().play(new SimpleSoundInstance(soundEvent, category,
           1.0F, 1.0F, RandomSource.create(), 0.0, 0.0, 0.0));
     }
 
     /** Play a sound at a position when the client is in the packet dimension. */
-    public static void handlePlayMusicAtPosMessage(final SoundEvent soundEvent,
-                                                   final BlockPos pos,
-                                                   final ResourceKey<Level> dimension,
-                                                   final float volume,
-                                                   final float pitch)
+    @Override
+    public void handlePlayMusicAtPosMessage(final SoundEvent soundEvent,
+                                            final BlockPos pos,
+                                            final ResourceKey<Level> dimension,
+                                            final float volume,
+                                            final float pitch)
     {
         final Minecraft client = Minecraft.getInstance();
         if (client.level != null && client.level.dimension() == dimension)
@@ -537,15 +574,16 @@ public final class ClientNetworkHooks
     }
 
     /** Queue a citizen sound on the client. */
-    public static void handlePlaySoundForCitizenMessage(final int entityId,
-                                                        final SoundEvent soundEvent,
-                                                        final SoundSource soundSource,
-                                                        final BlockPos pos,
-                                                        final ResourceKey<Level> dimension,
-                                                        final float volume,
-                                                        final float pitch,
-                                                        final int length,
-                                                        final int repetitions)
+    @Override
+    public void handlePlaySoundForCitizenMessage(final int entityId,
+                                                 final SoundEvent soundEvent,
+                                                 final SoundSource soundSource,
+                                                 final BlockPos pos,
+                                                 final ResourceKey<Level> dimension,
+                                                 final float volume,
+                                                 final float pitch,
+                                                 final int length,
+                                                 final int repetitions)
     {
         final ClientLevel world = Minecraft.getInstance().level;
         if (world == null || world.dimension() != dimension)
@@ -561,9 +599,10 @@ public final class ClientNetworkHooks
     }
 
     /** Update the client pathfinding debug renderer. */
-    public static void handleSyncPathMessage(final Set<MNode> visited,
-                                             final Set<MNode> notVisited,
-                                             final Set<MNode> path)
+    @Override
+    public void handleSyncPathMessage(final Set<MNode> visited,
+                                      final Set<MNode> notVisited,
+                                      final Set<MNode> path)
     {
         PathfindingDebugRenderer.lastDebugNodesVisited = visited;
         PathfindingDebugRenderer.lastDebugNodesNotVisited = notVisited;
@@ -571,7 +610,8 @@ public final class ClientNetworkHooks
     }
 
     /** Mark reached path nodes in the client pathfinding debug renderer. */
-    public static void handleSyncPathReachedMessage(final Set<BlockPos> reached)
+    @Override
+    public void handleSyncPathReachedMessage(final Set<BlockPos> reached)
     {
         for (final MNode node : PathfindingDebugRenderer.lastDebugNodesPath)
         {

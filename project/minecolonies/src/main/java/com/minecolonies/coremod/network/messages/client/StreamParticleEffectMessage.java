@@ -125,9 +125,10 @@ public class StreamParticleEffectMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleStreamParticleEffectMessage",
-          new Class<?>[] {SimpleParticleType.class, double.class, double.class, double.class, double.class, double.class,
-            double.class, int.class, int.class},
-          type, sPosX, sPosY, sPosZ, ePosX, ePosY, ePosZ, stage, maxStage);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleStreamParticleEffectMessage(type, sPosX, sPosY, sPosZ, ePosX, ePosY, ePosZ, stage, maxStage);
+        }
     }
 }

@@ -56,7 +56,10 @@ public class OpenCitizenWindowMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context context, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleOpenCitizenWindowMessage",
-          new Class<?>[] {int.class, int.class, ResourceKey.class}, colonyId, citizenId, dimension);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleOpenCitizenWindowMessage(colonyId, citizenId, dimension);
+        }
     }
 }

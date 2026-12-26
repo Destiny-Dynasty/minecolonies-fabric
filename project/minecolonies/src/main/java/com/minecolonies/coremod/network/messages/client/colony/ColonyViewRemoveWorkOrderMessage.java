@@ -62,7 +62,10 @@ public class ColonyViewRemoveWorkOrderMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleColonyViewRemoveWorkOrderMessage",
-          new Class<?>[] {int.class, int.class}, colonyId, workOrderId);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleColonyViewRemoveWorkOrderMessage(colonyId, workOrderId);
+        }
     }
 }

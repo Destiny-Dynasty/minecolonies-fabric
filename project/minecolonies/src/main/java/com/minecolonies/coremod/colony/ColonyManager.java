@@ -649,7 +649,7 @@ public final class ColonyManager implements IColonyManager
     @Override
     public void onClientTick(@NotNull final TickEvent.ClientTickEvent event)
     {
-        if (event.phase == TickEvent.Phase.END && com.minecolonies.fabric.compat.FabricClientHooks.isClientWorldEmpty() && !colonyViews.isEmpty())
+        if (event.phase == TickEvent.Phase.END && !colonyViews.isEmpty() && com.minecolonies.fabric.compat.FabricClientHooks.isClientWorldEmpty())
         {
             //  Player has left the game, clear the Colony View cache
             colonyViews.clear();

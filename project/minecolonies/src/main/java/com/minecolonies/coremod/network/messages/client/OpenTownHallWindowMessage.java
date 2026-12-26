@@ -53,7 +53,10 @@ public class OpenTownHallWindowMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context context, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleOpenTownHallWindowMessage",
-          new Class<?>[] {BlockPos.class, boolean.class, boolean.class}, pos, registeredBuilding, openInventory);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleOpenTownHallWindowMessage(pos, registeredBuilding, openInventory);
+        }
     }
 }

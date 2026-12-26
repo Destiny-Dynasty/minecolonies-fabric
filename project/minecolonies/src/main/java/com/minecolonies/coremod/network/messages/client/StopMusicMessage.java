@@ -39,6 +39,10 @@ public class StopMusicMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleStopMusicMessage", new Class<?>[0]);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleStopMusicMessage();
+        }
     }
 }

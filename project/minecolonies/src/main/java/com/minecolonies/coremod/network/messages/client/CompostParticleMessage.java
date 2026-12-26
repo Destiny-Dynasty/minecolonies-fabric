@@ -66,7 +66,10 @@ public class CompostParticleMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleCompostParticleMessage",
-          new Class<?>[] {BlockPos.class}, pos);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleCompostParticleMessage(pos);
+        }
     }
 }

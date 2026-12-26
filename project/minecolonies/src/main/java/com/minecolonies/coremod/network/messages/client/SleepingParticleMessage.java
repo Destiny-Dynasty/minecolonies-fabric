@@ -57,7 +57,10 @@ public class SleepingParticleMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleSleepingParticleMessage",
-          new Class<?>[] {double.class, double.class, double.class}, x, y, z);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleSleepingParticleMessage(x, y, z);
+        }
     }
 }

@@ -2,6 +2,7 @@ package com.minecolonies.fabric.network.simple;
 
 import com.minecolonies.api.util.Log;
 import com.minecolonies.fabric.LogicalSide;
+import com.minecolonies.fabric.network.ClientMessageBridge;
 import com.minecolonies.fabric.network.NetworkEvent;
 import com.minecolonies.fabric.network.PacketDistributor;
 import io.netty.buffer.Unpooled;
@@ -19,7 +20,6 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.server.ServerLifecycleHooks;
 
-import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -44,8 +44,6 @@ import java.util.function.Supplier;
  */
 public final class SimpleChannel
 {
-    private static final String CLIENT_BRIDGE = "com.minecolonies.fabric.client.network.ClientNetworkHooks";
-
     private final ResourceLocation id;
     private final Map<Integer, Registration<?>> registrations = new HashMap<>();
     private final Map<Class<?>, Registration<?>> registrationsByType = new HashMap<>();
@@ -142,17 +140,12 @@ public final class SimpleChannel
     /** Send a message from a client to the logical server. */
     public void sendToServer(final Object message)
     {
-        final byte[] payload = encode(message);
-        try
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client == null)
         {
-            final Class<?> bridge = Class.forName(CLIENT_BRIDGE);
-            bridge.getMethod("send", ResourceLocation.class, FriendlyByteBuf.class)
-              .invoke(null, id, new FriendlyByteBuf(Unpooled.wrappedBuffer(payload)));
+            throw new IllegalStateException("MineColonies client networking is not available");
         }
-        catch (final ClassNotFoundException | NoSuchMethodException | IllegalAccessException | InvocationTargetException exception)
-        {
-            throw new IllegalStateException("MineColonies client networking is not available", exception);
-        }
+        client.send(id, new FriendlyByteBuf(Unpooled.wrappedBuffer(encode(message))));
     }
 
     /** Send a message to a Forge-shaped Fabric target descriptor. */

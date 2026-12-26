@@ -96,7 +96,10 @@ public class UpdateChunkRangeCapabilityMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleUpdateChunkRangeCapabilityMessage",
-          new Class<?>[] {List.class}, caps);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleUpdateChunkRangeCapabilityMessage(caps);
+        }
     }
 }

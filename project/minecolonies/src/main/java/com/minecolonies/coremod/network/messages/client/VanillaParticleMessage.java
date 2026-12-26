@@ -65,7 +65,10 @@ public class VanillaParticleMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleVanillaParticleMessage",
-          new Class<?>[] {double.class, double.class, double.class, SimpleParticleType.class}, x, y, z, type);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleVanillaParticleMessage(x, y, z, type);
+        }
     }
 }

@@ -65,7 +65,10 @@ public class UpdateChunkCapabilityMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleUpdateChunkCapabilityMessage",
-          new Class<?>[] {ChunkCapData.class}, chunkCapData);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleUpdateChunkCapabilityMessage(chunkCapData);
+        }
     }
 }

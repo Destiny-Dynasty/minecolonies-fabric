@@ -72,7 +72,10 @@ public class BlockParticleEffectMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleBlockParticleEffectMessage",
-          new Class<?>[] {BlockPos.class, BlockState.class, int.class}, pos, block, side);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleBlockParticleEffectMessage(pos, block, side);
+        }
     }
 }

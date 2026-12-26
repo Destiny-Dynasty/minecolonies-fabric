@@ -5,12 +5,9 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
-import com.minecolonies.fabric.dist.Dist;
-import com.minecolonies.fabric.dist.OnlyIn;
 import com.minecolonies.fabric.LogicalSide;
 import com.minecolonies.fabric.network.ClientMessageBridge;
 import com.minecolonies.fabric.network.NetworkEvent;
@@ -100,8 +97,10 @@ public class PlayMusicAtPosMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handlePlayMusicAtPosMessage",
-          new Class<?>[] {SoundEvent.class, BlockPos.class, ResourceKey.class, float.class, float.class},
-          soundEvent, pos, dimensionID, volume, pitch);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handlePlayMusicAtPosMessage(soundEvent, pos, dimensionID, volume, pitch);
+        }
     }
 }

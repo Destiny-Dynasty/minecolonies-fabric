@@ -116,8 +116,10 @@ public class ItemParticleEffectMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleItemParticleEffectMessage",
-          new Class<?>[] {ItemStack.class, double.class, double.class, double.class, double.class, double.class, double.class},
-          stack, posX, posY, posZ, rotationPitch, rotationYaw, eyeHeight);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleItemParticleEffectMessage(stack, posX, posY, posZ, rotationPitch, rotationYaw, eyeHeight);
+        }
     }
 }

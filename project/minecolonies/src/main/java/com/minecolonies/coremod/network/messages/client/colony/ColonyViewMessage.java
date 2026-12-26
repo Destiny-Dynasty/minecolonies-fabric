@@ -9,11 +9,10 @@ import net.minecraft.world.level.Level;
 import com.minecolonies.fabric.dist.Dist;
 import com.minecolonies.fabric.dist.OnlyIn;
 import com.minecolonies.fabric.LogicalSide;
+import com.minecolonies.fabric.network.ClientMessageBridge;
 import com.minecolonies.fabric.network.NetworkEvent;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.lang.reflect.InvocationTargetException;
 
 /**
  * Add or Update a ColonyView on the client.
@@ -104,26 +103,11 @@ public class ColonyViewMessage implements IMessage
     {
         try
         {
-            final Class<?> bridge = Class.forName("com.minecolonies.fabric.client.network.ClientNetworkHooks");
-            bridge.getMethod("handleColonyViewMessage", int.class, FriendlyByteBuf.class, boolean.class, ResourceKey.class)
-              .invoke(null, colonyId, colonyBuffer, isNewSubscription, dim);
-        }
-        catch (ClassNotFoundException ignored)
-        {
-            // The message is client-bound and is never executed on a dedicated server.
-        }
-        catch (NoSuchMethodException | IllegalAccessException exception)
-        {
-            throw new IllegalStateException("Unable to dispatch the MineColonies colony view to Fabric client hooks", exception);
-        }
-        catch (InvocationTargetException exception)
-        {
-            final Throwable cause = exception.getCause() == null ? exception : exception.getCause();
-            if (cause instanceof RuntimeException runtimeException)
+            final ClientMessageBridge client = ClientMessageBridge.get();
+            if (client != null)
             {
-                throw runtimeException;
+                client.handleColonyViewMessage(colonyId, colonyBuffer, isNewSubscription, dim);
             }
-            throw new IllegalStateException("Fabric client colony view dispatch failed", cause);
         }
         finally
         {

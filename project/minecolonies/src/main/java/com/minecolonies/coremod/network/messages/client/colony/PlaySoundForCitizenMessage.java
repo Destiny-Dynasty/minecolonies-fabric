@@ -1,6 +1,5 @@
 package com.minecolonies.coremod.network.messages.client.colony;
 
-import com.minecolonies.api.entity.citizen.AbstractCivilianEntity;
 import com.minecolonies.api.network.IMessage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -9,10 +8,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
-import com.minecolonies.fabric.dist.Dist;
-import com.minecolonies.fabric.dist.OnlyIn;
 import com.minecolonies.fabric.LogicalSide;
 import com.minecolonies.fabric.network.ClientMessageBridge;
 import com.minecolonies.fabric.network.NetworkEvent;
@@ -184,9 +180,10 @@ public class PlaySoundForCitizenMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handlePlaySoundForCitizenMessage",
-          new Class<?>[] {int.class, SoundEvent.class, SoundSource.class, BlockPos.class, ResourceKey.class,
-            float.class, float.class, int.class, int.class}, entityid, soundEvent, soundSource, pos, dimensionID,
-          volume, pitch, length, repetitions);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handlePlaySoundForCitizenMessage(entityid, soundEvent, soundSource, pos, dimensionID, volume, pitch, length, repetitions);
+        }
     }
 }

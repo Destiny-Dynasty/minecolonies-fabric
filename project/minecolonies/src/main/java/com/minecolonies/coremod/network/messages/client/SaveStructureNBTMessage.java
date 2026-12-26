@@ -95,8 +95,11 @@ public class SaveStructureNBTMessage implements IMessage
     {
         if (compoundNBT != null)
         {
-            ClientMessageBridge.invoke("handleSaveStructureNBTMessage",
-              new Class<?>[] {CompoundTag.class, String.class}, compoundNBT, fileName);
+            final ClientMessageBridge client = ClientMessageBridge.get();
+            if (client != null)
+            {
+                client.handleSaveStructureNBTMessage(compoundNBT, fileName);
+            }
         }
     }
 }

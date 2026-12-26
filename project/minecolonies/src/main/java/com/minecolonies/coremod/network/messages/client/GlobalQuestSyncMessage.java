@@ -63,8 +63,11 @@ public class GlobalQuestSyncMessage implements IMessage
     {
         try
         {
-            ClientMessageBridge.invoke("handleGlobalQuestSyncMessage",
-              new Class<?>[] {FriendlyByteBuf.class}, questBuffer);
+            final ClientMessageBridge client = ClientMessageBridge.get();
+            if (client != null)
+            {
+                client.handleGlobalQuestSyncMessage(questBuffer);
+            }
         }
         finally
         {

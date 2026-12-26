@@ -7430,7 +7430,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             assertClientBoundDispatchQueued(helper, channel, message, clientQueueCommunicationId++);
         }
-        ClientMessageBridge.invoke("dedicatedServerMustNotResolveClientHooks", new Class<?>[0]);
+        helper.assertTrue(ClientMessageBridge.get() == null, "Dedicated server must not install client hooks");
         helper.succeed();
     }
 

@@ -82,7 +82,10 @@ public class LocalizedParticleEffectMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleLocalizedParticleEffectMessage",
-          new Class<?>[] {ItemStack.class, double.class, double.class, double.class}, stack, posX, posY, posZ);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleLocalizedParticleEffectMessage(stack, posX, posY, posZ);
+        }
     }
 }

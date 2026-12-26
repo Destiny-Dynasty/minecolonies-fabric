@@ -86,7 +86,11 @@ public class ColonyListMessage implements IMessage
     {
         if (!isLogicalServer)
         {
-            ClientMessageBridge.invoke("handleColonyListMessage", new Class<?>[] {List.class}, colonyInfo);
+            final ClientMessageBridge client = ClientMessageBridge.get();
+            if (client != null)
+            {
+                client.handleColonyListMessage(colonyInfo);
+            }
         }
         else if (ctxIn.getSender() != null)
         {

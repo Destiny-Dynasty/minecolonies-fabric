@@ -61,7 +61,10 @@ public class ColonyViewRemoveCitizenMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleColonyViewRemoveCitizenMessage",
-          new Class<?>[] {int.class, int.class}, colonyId, citizenId);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleColonyViewRemoveCitizenMessage(colonyId, citizenId);
+        }
     }
 }

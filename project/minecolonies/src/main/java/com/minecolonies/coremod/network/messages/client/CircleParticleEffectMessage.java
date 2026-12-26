@@ -92,8 +92,10 @@ public class CircleParticleEffectMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        ClientMessageBridge.invoke("handleCircleParticleEffectMessage",
-          new Class<?>[] {SimpleParticleType.class, double.class, double.class, double.class, int.class},
-          type, posX, posY, posZ, stage);
+        final ClientMessageBridge client = ClientMessageBridge.get();
+        if (client != null)
+        {
+            client.handleCircleParticleEffectMessage(type, posX, posY, posZ, stage);
+        }
     }
 }
