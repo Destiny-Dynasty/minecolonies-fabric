@@ -5509,6 +5509,27 @@ public final class MineColoniesGameTests implements FabricGameTest
         final AbstractEntityRaiderMob activeThreat = ModEntities.BARBARIAN.create(level);
         helper.assertTrue(expiredThreat != null, "Threat-table cleanup fixture could not create a stale target");
         helper.assertTrue(activeThreat != null, "Threat-table cleanup fixture could not create an active target");
+        final var threats = guardCitizen.getThreatTable();
+        threats.resetCurrentTargetThreat();
+        activeThreat.setPos(guardCitizen.position());
+        expiredThreat.setPos(guardCitizen.position());
+        threats.addThreat(activeThreat, 100);
+        threats.addThreat(expiredThreat, 101);
+        helper.assertTrue(threats.getTargetMob() == activeThreat, "A small lead defeated the switching threshold");
+        threats.addThreat(activeThreat, 2);
+        helper.assertTrue(threats.getTargetMob() == activeThreat, "Promotion changed the selected entity instead of its index");
+        final long lastSeen = level.getGameTime() - 40;
+        threats.getTarget().setLastSeen(lastSeen);
+        threats.addThreat(activeThreat, -1);
+        helper.assertTrue(threats.getTarget().getLastSeen() == lastSeen, "A path penalty counted as sighting the target");
+        threats.addThreat(activeThreat, -100);
+        helper.assertTrue(threats.getTargetMob() == expiredThreat, "A penalized target blocked a higher priority threat");
+        threats.markInvalidTarget();
+        threats.addThreat(expiredThreat, -1);
+        threats.resetCurrentTargetThreat();
+        helper.assertTrue(threats.getTargetMob() == activeThreat && threats.getThreatFor(expiredThreat) == -1,
+          "Resetting or penalizing a target reactivated an invalid enemy");
+        threats.resetTable();
         guardCitizen.getThreatTable().addThreat(expiredThreat, 0);
         guardCitizen.getThreatTable().addThreat(activeThreat, 100);
         final ThreatTableEntry activeEntry = guardCitizen.getThreatTable().getTarget();

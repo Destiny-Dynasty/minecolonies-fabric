@@ -35,13 +35,16 @@ public class ThreatTableEntry
      */
     protected void addThreat(final int threat)
     {
-        if (threat == 0)
+        if (threat > 0)
         {
-            return;
+            this.threat = (int) Math.min(Integer.MAX_VALUE, (long) this.threat + threat);
+            lastSeen = entity.level().getGameTime();
         }
-
-        this.threat = Math.max(0, this.threat + threat);
-        lastSeen = entity.level().getGameTime();
+        else if (threat < 0 && this.threat >= 0)
+        {
+            // An unsuccessful path is not a new sighting and cannot reactivate an invalid target.
+            this.threat = Math.max(0, this.threat + threat);
+        }
     }
 
     /**

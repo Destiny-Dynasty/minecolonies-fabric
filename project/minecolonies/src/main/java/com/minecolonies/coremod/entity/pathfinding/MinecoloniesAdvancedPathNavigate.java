@@ -1022,6 +1022,17 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         // Do nothing, unstuck is checked on tick, not just when we have a path
     }
 
+    /** A superseded AI must never cancel the order that replaced its own. */
+    public void stopIfFollowing(@Nullable final PathResult<?> expected)
+    {
+        if (expected != null && pathResult == expected)
+        {
+            stop();
+            desiredPos = null;
+            desiredPosTimeout = 0;
+        }
+    }
+
     @Override
     public void stop()
     {

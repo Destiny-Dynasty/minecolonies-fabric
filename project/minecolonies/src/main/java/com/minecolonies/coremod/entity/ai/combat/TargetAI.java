@@ -32,6 +32,7 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
      * Current target reference
      */
     protected LivingEntity target;
+    protected ThreatTableEntry targetEntry;
 
     /**
      * Constructor method for AI
@@ -52,33 +53,33 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
      */
     protected boolean checkForTarget()
     {
-        if (target != null && !target.isAlive())
+        if (target != null && target.isDeadOrDying())
         {
             onTargetDied(target);
-            target = null;
         }
 
         final ThreatTableEntry nextTarget = user.getThreatTable().getTarget();
         if (nextTarget == null)
         {
+            clearTarget();
             return false;
         }
 
-        if (isEntityValidTarget(nextTarget.getEntity()))
+        final LivingEntity candidate = nextTarget.getEntity();
+        if (!isEntityValidTarget(candidate))
         {
-            if (target != nextTarget.getEntity())
-            {
-                target = nextTarget.getEntity();
-                onTargetChange();
-            }
-
-            return true;
-        }
-        else
-        {
-            resetTarget();
+            // This may be a newly reported threat, before this AI has ever selected a target.
+            user.getThreatTable().markInvalidTarget();
+            clearTarget();
             return false;
         }
+        targetEntry = nextTarget;
+        if (target != candidate)
+        {
+            target = candidate;
+            onTargetChange();
+        }
+        return true;
     }
 
     /**
@@ -89,7 +90,7 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
      */
     public boolean isEntityValidTarget(final LivingEntity target)
     {
-        if (target == user || target == null || !target.isAlive() || !isWithinPersecutionDistance(target))
+        if (target == user || target == null || target.level() != user.level() || !target.isAlive() || !isWithinPersecutionDistance(target))
         {
             return false;
         }
@@ -107,10 +108,15 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
      */
     public void resetTarget()
     {
-        if (target == null)
-        {
-            return;
-        }
+        if (target == null) return;
+        user.getThreatTable().markInvalidTarget();
+        clearTarget();
+    }
+
+    protected void clearTarget()
+    {
+        targetEntry = null;
+        if (target == null) return;
 
         if (user.getLastHurtMob() == target)
         {
@@ -122,7 +128,6 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
             user.setLastHurtByMob(null);
         }
 
-        user.getThreatTable().markInvalidTarget();
         target = null;
     }
 
@@ -148,14 +153,14 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
         boolean foundTarget = false;
         for (final LivingEntity entity : entities)
         {
-            if (!entity.isAlive())
+            if (entity == user || !entity.isAlive())
             {
                 continue;
             }
 
             if (skipSearch(entity))
             {
-                return false;
+                continue;
             }
 
             if (isEntityValidTarget(entity) && user.getSensing().hasLineOfSight(entity))
@@ -165,7 +170,7 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
             }
         }
 
-        return foundTarget;
+        return foundTarget && checkForTarget();
     }
 
     /**
@@ -212,8 +217,9 @@ public class TargetAI<T extends Mob & IThreatTableEntity> implements IStateAI
         final int searchRange = getSearchRange();
         final double x1 = raiderPos.getX() + (Math.max(searchRange * randomDirection.getStepX() + DEFAULT_VISION, DEFAULT_VISION));
         final double x2 = raiderPos.getX() + (Math.min(searchRange * randomDirection.getStepX() - DEFAULT_VISION, -DEFAULT_VISION));
-        final double y1 = raiderPos.getY() + (getYSearchRange());
-        final double y2 = raiderPos.getY() - (getYSearchRange());
+        final int verticalRange = getYSearchRange();
+        final double y1 = raiderPos.getY() + verticalRange;
+        final double y2 = raiderPos.getY() - verticalRange;
         final double z1 = raiderPos.getZ() + (Math.max(searchRange * randomDirection.getStepZ() + DEFAULT_VISION, DEFAULT_VISION));
         final double z2 = raiderPos.getZ() + (Math.min(searchRange * randomDirection.getStepZ() - DEFAULT_VISION, -DEFAULT_VISION));
 

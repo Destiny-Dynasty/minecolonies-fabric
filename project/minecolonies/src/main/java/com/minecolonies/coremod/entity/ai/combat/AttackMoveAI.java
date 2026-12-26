@@ -5,10 +5,11 @@ import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.ITickRat
 import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.TickingTransition;
 import com.minecolonies.api.entity.combat.CombatAIStates;
 import com.minecolonies.api.entity.combat.threat.IThreatTableEntity;
-import com.minecolonies.api.entity.combat.threat.ThreatTableEntry;
 import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.DamageSourceKeys;
+import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
@@ -29,14 +30,17 @@ public class AttackMoveAI<T extends Mob & IThreatTableEntity> extends TargetAI<T
     /**
      * Current walking path
      */
-    private PathResult targetPath = null;
+    private PathResult<?> targetPath;
+    private BlockPos plannedTarget;
+    private BlockPos plannedFrom;
+    private long retryAfter;
 
     /**
      * Time at which the next attack happens, worldtime + attackspeed(delay)
      */
     protected long nextAttackTime = 0;
 
-    private int pathAttempts = 0;
+    private int stalledAttempts;
 
     public AttackMoveAI(final T owner, final ITickRateStateMachine stateMachine)
     {
@@ -53,75 +57,97 @@ public class AttackMoveAI<T extends Mob & IThreatTableEntity> extends TargetAI<T
      */
     private IState move()
     {
-        if (!checkForTarget())
-        {
-            return CombatAIStates.NO_TARGET;
-        }
+        if (!checkForTarget()) return CombatAIStates.NO_TARGET;
 
-        final ThreatTableEntry nextTarget = user.getThreatTable().getTarget();
-        if (nextTarget == null)
-        {
-            return CombatAIStates.NO_TARGET;
-        }
-
+        final long now = user.level().getGameTime();
         final boolean canSeeTarget = user.getSensing().hasLineOfSight(target);
         if (canSeeTarget)
         {
-            nextTarget.setLastSeen(user.level().getGameTime());
+            targetEntry.setLastSeen(now);
+            if (isInAttackDistance(target)) return null;
         }
-        else if ((user.level().getGameTime() - nextTarget.getLastSeen()) > STOP_PERSECUTION_AFTER)
+        else if (now - targetEntry.getLastSeen() > STOP_PERSECUTION_AFTER)
         {
             resetTarget();
-            return null;
+            return CombatAIStates.NO_TARGET;
         }
 
-        if (!isInAttackDistance(target) || !canSeeTarget)
+        user.lookAt(target, (float) HALF_ROTATION, (float) HALF_ROTATION);
+        user.getLookControl().setLookAt(target, (float) HALF_ROTATION, (float) HALF_ROTATION);
+        final BlockPos goal = target.blockPosition();
+        final double range = Math.max(0, getAttackDistance());
+        // A visibility or retreat path deliberately ends away from the enemy. Compare against
+        // where the enemy was when planning, and let useful partial paths finish walking.
+        final boolean moved = plannedTarget == null || plannedTarget.distSqr(goal) > Math.max(1, range * range - 1);
+        if (moved)
         {
-            user.lookAt(target, (float) HALF_ROTATION, (float) HALF_ROTATION);
-            user.getLookControl().setLookAt(target, (float) HALF_ROTATION, (float) HALF_ROTATION);
-
-            if (pathAttempts > 5 || (targetPath != null && targetPath.isDone() && targetPath.failedToReachDestination()))
+            stalledAttempts = 0;
+            retryAfter = 0;
+        }
+        else
+        {
+            if (now < retryAfter || (targetPath != null && !user.getNavigation().isDone())) return null;
+            if (targetPath != null)
             {
-                pathAttempts = 0;
-                targetPath = null;
-
-                user.getThreatTable().addThreat(target, -1);
-                if (nextTarget.getThreat() < 5)
+                final boolean interrupted = targetPath.isCancelled() && (!targetPath.hasPath()
+                      || targetPath.getPathLength() > 1 && !targetPath.getPath().isDone());
+                if (!interrupted && plannedFrom.equals(user.blockPosition()))
                 {
-                    resetTarget();
+                    // Only penalize a completed attempt once. Repeated stationary visibility
+                    // searches also back off, independently of the regular walk retry cache.
+                    user.getThreatTable().addThreat(target, -1);
+                    if (targetEntry.getThreat() < 5)
+                    {
+                        resetTarget();
+                        return CombatAIStates.NO_TARGET;
+                    }
+                    retryAfter = now + (10L << Math.min(stalledAttempts++, 3));
+                    targetPath = null;
                     return null;
                 }
-            }
-
-            if (targetPath == null ||
-                  user.getNavigation().isDone() ||
-                  (targetPath.isDone() && targetPath.hasPath() && targetPath.getPath().getTarget().distSqr(target.blockPosition()) > Math.pow(getAttackDistance(), 2) - 1))
-            {
-                targetPath = moveInAttackPosition(target);
-                pathAttempts++;
+                stalledAttempts = 0;
             }
         }
-
+        plannedTarget = goal.immutable();
+        plannedFrom = user.blockPosition().immutable();
+        targetPath = moveInAttackPosition(target);
         return null;
     }
 
     @Override
-    public void resetTarget()
+    protected boolean checkForTarget()
     {
-        super.resetTarget();
-        targetPath = null;
-        pathAttempts = 0;
+        final LivingEntity previous = target;
+        final boolean found = super.checkForTarget();
+        if (found && target != previous) clearPursuit();
+        return found;
     }
 
-    /**
-     * Whether the target is in attack distance
-     *
-     * @param target
-     * @return
-     */
+    @Override
+    protected void clearTarget()
+    {
+        super.clearTarget();
+        clearPursuit();
+    }
+
+    private void clearPursuit()
+    {
+        if (user.getNavigation() instanceof MinecoloniesAdvancedPathNavigate navigation)
+        {
+            navigation.stopIfFollowing(targetPath);
+        }
+        targetPath = null;
+        plannedTarget = null;
+        plannedFrom = null;
+        stalledAttempts = 0;
+        retryAfter = 0;
+    }
+
+    /** Check the attack radius without taking a square root. */
     protected boolean isInAttackDistance(final LivingEntity target)
     {
-        return user.distanceTo(target) <= getAttackDistance();
+        final double range = getAttackDistance();
+        return range >= 0 && user.distanceToSqr(target) <= range * range;
     }
 
     /**
@@ -143,7 +169,8 @@ public class AttackMoveAI<T extends Mob & IThreatTableEntity> extends TargetAI<T
 
         if (user.getSensing().hasLineOfSight(target))
         {
-            pathAttempts = 0;
+            stalledAttempts = 0;
+            retryAfter = 0;
             user.lookAt(target, (float) TURN_AROUND, (float) TURN_AROUND);
             doAttack(target);
             nextAttackTime = user.level().getGameTime() + getAttackDelay();

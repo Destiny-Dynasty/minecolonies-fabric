@@ -35,7 +35,7 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
     /**
      * List holding the threat entries
      */
-    private List<ThreatTableEntry> threatList = new ArrayList<>();
+    private final List<ThreatTableEntry> threatList = new ArrayList<>();
 
     /**
      * Currently targeted entity
@@ -60,6 +60,7 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
      */
     public void addThreat(final LivingEntity attacker, final int additionalThreat)
     {
+        if (attacker == owner || attacker.level() != owner.level() || !attacker.isAlive()) return;
         ThreatTableEntry threatTableEntry = null;
         int index = threatList.size();
 
@@ -76,6 +77,7 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
 
         if (threatTableEntry == null)
         {
+            if (additionalThreat < 0) return;
             threatTableEntry = new ThreatTableEntry(attacker);
             threatList.add(threatTableEntry);
             threatTableEntry.addThreat(Math.max(0, MAX_DIST_THREAT - (owner.blockPosition().distManhattan(attacker.blockPosition()) / 4)));
@@ -94,10 +96,7 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
      */
     public int getThreatFor(final LivingEntity attacker)
     {
-        ThreatTableEntry threatTableEntry = null;
-        int index = threatList.size();
-
-        for (int i = 0; i < index; i++)
+        for (int i = 0; i < threatList.size(); i++)
         {
             final ThreatTableEntry entry = threatList.get(i);
             if (entry.getEntity() == attacker)
@@ -116,26 +115,25 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
      */
     private void adaptTableToThreat(final int index)
     {
-        for (int i = index; i > 0; i--)
+        // Keep the selected entity, even when it crosses another entry in either direction.
+        // Equal scores retain insertion order. Only getTarget() applies the switching threshold.
+        final ThreatTableEntry changed = threatList.get(index);
+        int slot = index;
+        while (slot > 0 && threatList.get(slot - 1).getThreat() < changed.getThreat())
         {
-            final ThreatTableEntry current = threatList.get(i);
-            final ThreatTableEntry above = threatList.get(i - 1);
-
-            if (current.getThreat() > above.getThreat())
-            {
-                if (currentTargetIndex == (i - 1))
-                {
-                    currentTargetIndex = i;
-                }
-
-                threatList.set(i, above);
-                threatList.set(i - 1, current);
-            }
-            else
-            {
-                break;
-            }
+            threatList.set(slot, threatList.get(slot - 1));
+            slot--;
         }
+        while (slot + 1 < threatList.size() && threatList.get(slot + 1).getThreat() > changed.getThreat())
+        {
+            threatList.set(slot, threatList.get(slot + 1));
+            slot++;
+        }
+        if (slot == index) return;
+        threatList.set(slot, changed);
+        if (currentTargetIndex == index) currentTargetIndex = slot;
+        else if (slot <= currentTargetIndex && currentTargetIndex < index) currentTargetIndex++;
+        else if (index < currentTargetIndex && currentTargetIndex <= slot) currentTargetIndex--;
     }
 
     /**
@@ -145,43 +143,21 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
      */
     public ThreatTableEntry getTarget()
     {
+        if (threatList.isEmpty()) return null;
         removeInvalidEntries();
+        if (threatList.isEmpty()) return null;
 
-        if (threatList.isEmpty())
-        {
-            return null;
-        }
-
-        // Threat value target change thresholds
-        ThreatTableEntry current = threatList.get(currentTargetIndex);
         final ThreatTableEntry top = threatList.get(0);
-        if (top.getThreat() > current.getThreat())
-        {
-            if (top.getEntity().distanceToSqr(owner) > MELEE_RANGE)
-            {
-                // Targets not in meleerange need 30% more threat than current to cause a target change
-                if (top.getThreat() > (current.getThreat() * 1.3))
-                {
-                    currentTargetIndex = 0;
-                    current = top;
-                }
-            }
-            else
-            {
-                // Targets in meleerange need 10% more threat than current to cause a target change
-                if (top.getThreat() > (current.getThreat() * 1.1))
-                {
-                    currentTargetIndex = 0;
-                    current = top;
-                }
-            }
-        }
+        if (top.getThreat() < 0) return null;
+        if (currentTargetIndex == 0) return top;
 
-        if (current.getThreat() < 0)
+        final ThreatTableEntry current = threatList.get(currentTargetIndex);
+        final double threshold = top.getEntity().distanceToSqr(owner) > MELEE_RANGE ? 1.3 : 1.1;
+        if (top.getThreat() > current.getThreat() * threshold)
         {
-            return null;
+            currentTargetIndex = 0;
+            return top;
         }
-
         return current;
     }
 
@@ -195,7 +171,7 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
         for (int i = threatList.size() - 1; i >= 0; i--)
         {
             final ThreatTableEntry entry = threatList.get(i);
-            if (entry.getEntity().isRemoved() || !entry.getEntity().isAlive()
+            if (entry.getEntity().level() != owner.level() || !entry.getEntity().isAlive()
                   || Math.abs(gameTime - entry.getLastSeen()) > MAX_TRACKING_TICKS)
             {
                 threatList.remove(i);
@@ -231,13 +207,13 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
      */
     public void resetCurrentTargetThreat()
     {
+        if (threatList.isEmpty()) return;
         final ThreatTableEntry entry = threatList.get(currentTargetIndex);
         if (entry.getThreat() > 0)
         {
             entry.setThreat(0);
-            threatList.remove(currentTargetIndex);
+            adaptTableToThreat(currentTargetIndex);
             currentTargetIndex = 0;
-            threatList.add(entry);
         }
     }
 
@@ -286,7 +262,7 @@ public class ThreatTable<T extends LivingEntity & IThreatTableEntity>
      */
     public void resetTable()
     {
-        threatList = new ArrayList<>();
+        threatList.clear();
         currentTargetIndex = 0;
     }
 }
