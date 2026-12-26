@@ -7,6 +7,8 @@ import com.minecolonies.api.colony.IChunkmanagerCapability;
 import com.minecolonies.api.util.ChunkLoadStorage;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.MineColonies;
+import com.minecolonies.coremod.colony.ColonyView;
+import com.minecolonies.coremod.colony.IColonyManagerCapability;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.coremod.util.ChunkDataHelper;
@@ -65,6 +67,28 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
         helper.assertTrue(CapabilityHooks.writeChunkData(first) != null, "Building-only claim was lost");
         CapabilityHooks.readChunkData(second, oldEmpty);
         helper.assertTrue(claims(second).isEmpty(), "Empty data must still reset an existing provider");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void colonyMembershipIsStableAcrossUpdates(final GameTestHelper helper)
+    {
+        final IColonyManagerCapability index = new IColonyManagerCapability.Impl();
+        final ColonyView high = ColonyView.createFromNetwork(19);
+        final ColonyView low = ColonyView.createFromNetwork(4);
+        index.addColony(high);
+        final List<IColony> original = index.getColonySnapshot();
+        index.addColony(high);
+        index.deleteColony(300);
+        helper.assertTrue(index.getColonySnapshot() == original, "No-op edits must not rebuild colony membership");
+        index.addColony(low);
+        helper.assertTrue(index.getTopID() == 19 && original.equals(List.of(high)), "Out-of-order insertion lost a colony");
+        final List<IColony> ordered = index.getColonySnapshot();
+        index.getColonies().clear();
+        helper.assertTrue(ordered.equals(List.of(low, high)) && index.getColonySnapshot() == ordered, "Mutable copy leaked into a tick");
+        index.deleteColony(19);
+        index.deleteColony(19);
+        helper.assertTrue(index.getColonySnapshot().equals(List.of(low)) && ordered.size() == 2, "Removal changed an active snapshot");
         helper.succeed();
     }
 

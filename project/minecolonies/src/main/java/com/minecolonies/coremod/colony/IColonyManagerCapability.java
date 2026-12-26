@@ -59,6 +59,12 @@ public interface IColonyManagerCapability
      */
     List<IColony> getColonies();
 
+    /** Read-only tick/save view. Call getColonies when a mutable copy is needed. */
+    default List<IColony> getColonySnapshot()
+    {
+        return getColonies();
+    }
+
     /**
      * add a new colony to the capability.
      *
@@ -109,6 +115,12 @@ public interface IColonyManagerCapability
         }
 
         @Override
+        public List<IColony> getColonySnapshot()
+        {
+            return colonies.getSnapshot();
+        }
+
+        @Override
         public void addColony(final IColony colony)
         {
             colonies.add(colony);
@@ -130,7 +142,7 @@ public interface IColonyManagerCapability
         public static Tag writeNBT(@NotNull final Capability<IColonyManagerCapability> capability, @NotNull final IColonyManagerCapability instance, @Nullable final Direction side)
         {
             final CompoundTag compound = new CompoundTag();
-            compound.put(TAG_COLONIES, instance.getColonies().stream().map(IColony::getColonyTag).filter(Objects::nonNull).collect(NBTUtils.toListNBT()));
+            compound.put(TAG_COLONIES, instance.getColonySnapshot().stream().map(IColony::getColonyTag).filter(Objects::nonNull).collect(NBTUtils.toListNBT()));
             final CompoundTag managerCompound = new CompoundTag();
             IColonyManager.getInstance().write(managerCompound);
             compound.put(TAG_COLONY_MANAGER, managerCompound);

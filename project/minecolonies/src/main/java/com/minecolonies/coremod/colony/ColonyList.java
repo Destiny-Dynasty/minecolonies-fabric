@@ -8,7 +8,9 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -27,7 +29,8 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
 {
     @VisibleForTesting
     static final  int           INITIAL_SIZE = 16;
-    private final List<Integer> nullIndices  = new ArrayList<>();
+    private final ArrayDeque<Integer> nullIndices = new ArrayDeque<>();
+    @Nullable private List<T> snapshot = List.of();
     private       IColony[]     list         = new IColony[INITIAL_SIZE];
     private       int           topID        = 0;
 
@@ -56,6 +59,7 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
 
         final Colony colony = new Colony(colonyID, world, position);
         size++;
+        snapshot = null;
         list[colony.getID()] = colony;
         return colony;
     }
@@ -67,7 +71,7 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
             return ++topID;
         }
 
-        return nullIndices.remove(0);
+        return nullIndices.removeFirst();
     }
 
     private void expandList()
@@ -84,8 +88,15 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
      */
     public void add(final T colony)
     {
-        final T existingColony = get(colony.getID());
-        if (existingColony != null && existingColony != colony)
+        final int id = colony.getID();
+        if (id < 1)
+        {
+            Log.getLogger().warn("Ignoring colony with invalid id {}", id);
+            return;
+        }
+        final T existingColony = get(id);
+        if (existingColony == colony) return;
+        if (existingColony != null)
         {
             Log.getLogger().error(String.format("Already a colony registered to id=%d, colony=%s, not changing to colony=%s",
               colony.getID(),
@@ -99,17 +110,21 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
             expandList();
         }
 
-        int emptyIds = colony.getID() - 1;
-        while (emptyIds > 0 && list[emptyIds] == null)
+        // Client views can arrive in any order. Only newly exposed gaps are free,
+        // and filling one must remove it from the allocator.
+        if (id > topID)
         {
-            nullIndices.add(emptyIds);
-            emptyIds--;
+            for (int gap = id - 1; gap > topID; --gap) nullIndices.addLast(gap);
+            topID = id;
+        }
+        else
+        {
+            nullIndices.removeFirstOccurrence(id);
         }
 
         size++;
-        topID = colony.getID();
-
-        list[colony.getID()] = colony;
+        list[id] = colony;
+        snapshot = null;
     }
 
     /**
@@ -147,18 +162,12 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
      */
     public void remove(final int id)
     {
-        if (list[id] == null)
-        {
-            Log.getLogger().warn("Tried to remove colony with id={}, but it didn't exist.", id);
-        }
+        if (get(id) == null) return;
 
         size--;
         list[id] = null;
-
-        if (!nullIndices.contains(id))
-        {
-            nullIndices.add(id);
-        }
+        nullIndices.addLast(id);
+        snapshot = null;
     }
 
     /**
@@ -166,11 +175,8 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
      */
     public void clear()
     {
-        for (int i = 0; i < list.length; i++)
-        {
-            list[i] = null;
-        }
-
+        Arrays.fill(list, null);
+        snapshot = List.of();
         nullIndices.clear();
 
         topID = 0;
@@ -215,13 +221,20 @@ public final class ColonyList<T extends IColony> implements Iterable<T>
     @NotNull
     public List<T> getCopyAsList()
     {
-        final List<T> copyList = new ArrayList<>();
-        for (final T colony : this)
-        {
-            copyList.add(colony);
-        }
+        return new ArrayList<>(getSnapshot());
+    }
 
-        return copyList;
+    /** Immutable membership in ID order. An active tick keeps its snapshot if a callback removes a colony. */
+    @NotNull
+    List<T> getSnapshot()
+    {
+        if (snapshot == null)
+        {
+            final List<T> current = new ArrayList<>(size);
+            for (final T colony : this) current.add(colony);
+            snapshot = List.copyOf(current);
+        }
+        return snapshot;
     }
 
     /**

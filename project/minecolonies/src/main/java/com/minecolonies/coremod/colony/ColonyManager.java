@@ -28,6 +28,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.fabric.event.TickEvent;
 import net.minecraftforge.server.ServerLifecycleHooks;
@@ -36,7 +37,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.constant.ColonyManagerConstants.*;
 import static com.minecolonies.api.util.constant.Constants.BLOCKS_PER_CHUNK;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_COMPATABILITY_MANAGER;
@@ -86,7 +86,7 @@ public final class ColonyManager implements IColonyManager
     @Override
     public IColony createColony(@NotNull final Level w, final BlockPos pos, @NotNull final Player player, @NotNull final String colonyName, @NotNull final String pack)
     {
-        final IColonyManagerCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(w, COLONY_MANAGER_CAP, null).resolve().orElse(null);
+        final IColonyManagerCapability cap = CapabilityHooks.getCapability(w, COLONY_MANAGER_CAP, null).orElse(null);
         if (cap == null)
         {
             Log.getLogger().warn(MISSING_WORLD_CAP_MESSAGE);
@@ -194,7 +194,7 @@ public final class ColonyManager implements IColonyManager
 
             Log.getLogger().info("Deleting colony: " + colony.getID());
 
-            final IColonyManagerCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
+            final IColonyManagerCapability cap = CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
             if (cap == null)
             {
                 Log.getLogger().warn(MISSING_WORLD_CAP_MESSAGE);
@@ -226,7 +226,7 @@ public final class ColonyManager implements IColonyManager
     @Nullable
     public IColony getColonyByWorld(final int id, final Level world)
     {
-            final IColonyManagerCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
+            final IColonyManagerCapability cap = CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
         if (cap == null)
         {
             Log.getLogger().warn(MISSING_WORLD_CAP_MESSAGE);
@@ -244,7 +244,7 @@ public final class ColonyManager implements IColonyManager
         {
             return null;
         }
-            final IColonyManagerCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
+            final IColonyManagerCapability cap = CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
         if (cap == null)
         {
             Log.getLogger().warn(MISSING_WORLD_CAP_MESSAGE);
@@ -267,7 +267,7 @@ public final class ColonyManager implements IColonyManager
         }
 
         //  Fallback - there might be a AbstractBuilding for this block, but it's outside of it's owning colony's radius.
-        for (@NotNull final IColony otherColony : getColonies(w))
+        for (@NotNull final IColony otherColony : getColonySnapshot(w))
         {
             final IBuilding building = otherColony.getBuildingManager().getBuilding(pos);
             if (building != null)
@@ -287,7 +287,7 @@ public final class ColonyManager implements IColonyManager
             return null;
         }
         final LevelChunk centralChunk = w.getChunkAt(pos);
-        final int id = com.minecolonies.fabric.capability.CapabilityHooks.getOwningColony(centralChunk);
+        final int id = CapabilityHooks.getOwningColony(centralChunk);
         if (id == 0)
         {
             return null;
@@ -321,13 +321,19 @@ public final class ColonyManager implements IColonyManager
     @NotNull
     public List<IColony> getColonies(@NotNull final Level w)
     {
-        final IColonyManagerCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(w, COLONY_MANAGER_CAP, null).resolve().orElse(null);
+        final IColonyManagerCapability cap = CapabilityHooks.getCapability(w, COLONY_MANAGER_CAP, null).orElse(null);
         if (cap == null)
         {
             Log.getLogger().warn(MISSING_WORLD_CAP_MESSAGE);
             return Collections.emptyList();
         }
         return cap.getColonies();
+    }
+
+    private static List<IColony> getColonySnapshot(final Level level)
+    {
+        final IColonyManagerCapability cap = CapabilityHooks.getCapability(level, COLONY_MANAGER_CAP, null).orElse(null);
+        return cap == null ? List.of() : cap.getColonySnapshot();
     }
 
     @Override
@@ -337,7 +343,8 @@ public final class ColonyManager implements IColonyManager
         final List<IColony> allColonies = new ArrayList<>();
         for (final Level world : net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getAllLevels())
         {
-            com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).ifPresent(c -> allColonies.addAll(c.getColonies()));
+            final List<IColony> snapshot = getColonySnapshot(world);
+            if (!snapshot.isEmpty()) allColonies.addAll(snapshot);
         }
         return allColonies;
     }
@@ -401,7 +408,7 @@ public final class ColonyManager implements IColonyManager
     {
         final LevelChunk centralChunk = w.getChunkAt(pos);
 
-        final int id = com.minecolonies.fabric.capability.CapabilityHooks.getOwningColony(centralChunk);
+        final int id = CapabilityHooks.getOwningColony(centralChunk);
         if (id == 0)
         {
             return null;
@@ -426,22 +433,18 @@ public final class ColonyManager implements IColonyManager
         }
 
         final LevelChunk chunk = w.getChunkAt(pos);
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-        if (cap == null)
-        {
-            return null;
-        }
-
-        if (cap.getOwningColony() != 0)
+        final IColonyTagCapability cap = CapabilityHooks.findClaims(chunk);
+        if (cap != null && cap.getOwningColony() != 0)
         {
             return getColonyView(cap.getOwningColony(), w.dimension());
         }
-        else if (!cap.getStaticClaimColonies().isEmpty())
+        final List<Integer> staticClaims = cap == null ? List.of() : cap.getStaticClaimColonies();
+        if (!staticClaims.isEmpty())
         {
             @Nullable IColonyView closestColony = null;
             long closestDist = Long.MAX_VALUE;
 
-            for (final int cId : cap.getStaticClaimColonies())
+            for (final int cId : staticClaims)
             {
                 final IColonyView c = getColonyView(cId, w.dimension());
                 if (c != null && c.getDimension() == w.dimension())
@@ -483,22 +486,18 @@ public final class ColonyManager implements IColonyManager
     public IColony getClosestColony(@NotNull final Level w, @NotNull final BlockPos pos)
     {
         final LevelChunk chunk = w.getChunkAt(pos);
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-        if (cap == null)
-        {
-            return null;
-        }
-
-        if (cap.getOwningColony() != 0)
+        final IColonyTagCapability cap = CapabilityHooks.findClaims(chunk);
+        if (cap != null && cap.getOwningColony() != 0)
         {
             return getColonyByWorld(cap.getOwningColony(), w);
         }
-        else if (!cap.getStaticClaimColonies().isEmpty())
+        final List<Integer> staticClaims = cap == null ? List.of() : cap.getStaticClaimColonies();
+        if (!staticClaims.isEmpty())
         {
             @Nullable IColony closestColony = null;
             long closestDist = Long.MAX_VALUE;
 
-            for (final int cId : cap.getStaticClaimColonies())
+            for (final int cId : staticClaims)
             {
                 final IColony c = getColonyByWorld(cId, w);
                 if (c != null && c.getDimension() == w.dimension())
@@ -517,7 +516,7 @@ public final class ColonyManager implements IColonyManager
         @Nullable IColony closestColony = null;
         long closestDist = Long.MAX_VALUE;
 
-        for (@NotNull final IColony c : getColonies(w))
+        for (@NotNull final IColony c : getColonySnapshot(w))
         {
             if (c.getDimension() == w.dimension())
             {
@@ -602,9 +601,10 @@ public final class ColonyManager implements IColonyManager
     {
         if (event.phase == TickEvent.Phase.END)
         {
-            for (@NotNull final IColony c : getAllColonies())
+            for (final Level world : event.getServer().getAllLevels())
             {
-                c.onServerTick(event);
+                final List<IColony> colonies = getColonySnapshot(world);
+                for (int i = 0; i < colonies.size(); ++i) colonies.get(i).onServerTick(event);
             }
         }
     }
@@ -661,7 +661,8 @@ public final class ColonyManager implements IColonyManager
     {
         if (event.phase == TickEvent.Phase.END)
         {
-            getColonies(event.level).forEach(c -> c.onWorldTick(event));
+            final List<IColony> colonies = getColonySnapshot(event.level);
+            for (int i = 0; i < colonies.size(); ++i) colonies.get(i).onWorldTick(event);
         }
     }
 
@@ -672,7 +673,7 @@ public final class ColonyManager implements IColonyManager
         {
             // Force Fabric SavedData to bind and deserialize before considering
             // one-time migration from the legacy recovery files.
-            com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null);
+            CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null);
             // An empty native save is still authoritative: never resurrect deleted
             // colonies or reset the manager from legacy files in another dimension.
             final net.minecraft.server.level.ServerLevel level = (net.minecraft.server.level.ServerLevel) world;
@@ -884,7 +885,7 @@ public final class ColonyManager implements IColonyManager
     public boolean isCoordinateInAnyColony(@NotNull final Level world, final BlockPos pos)
     {
         final LevelChunk centralChunk = world.getChunkAt(pos);
-        return com.minecolonies.fabric.capability.CapabilityHooks.getOwningColony(centralChunk) != 0;
+        return CapabilityHooks.getOwningColony(centralChunk) != 0;
     }
 
     @Override
@@ -905,7 +906,7 @@ public final class ColonyManager implements IColonyManager
         int top = 0;
         for (final Level world : ServerLifecycleHooks.getCurrentServer().getAllLevels())
         {
-            final int tempTop = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).map(IColonyManagerCapability::getTopID).orElse(0);
+            final int tempTop = CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).map(IColonyManagerCapability::getTopID).orElse(0);
             if (tempTop > top)
             {
                 top = tempTop;
