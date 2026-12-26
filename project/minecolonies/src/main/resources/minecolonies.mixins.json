@@ -13,7 +13,8 @@
     "NaturalSpawnerMixin",
     "PlayerDropMixin",
     "RandomizableContainerBlockEntityMixin",
-    "ServerPlayerDimensionTravelMixin"
+    "ServerPlayerDimensionTravelMixin",
+    "ThrownPotionMixin"
   ],
   "client": [
     "ClientRecipeSyncMixin",

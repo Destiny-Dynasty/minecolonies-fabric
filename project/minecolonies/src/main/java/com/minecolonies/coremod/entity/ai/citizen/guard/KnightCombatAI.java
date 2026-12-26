@@ -17,6 +17,7 @@ import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.api.util.constant.ToolType;
 import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.colony.jobs.AbstractJobGuard;
+import com.minecolonies.coremod.colony.buildings.AbstractBuildingGuards;
 import com.minecolonies.coremod.entity.ai.combat.AttackMoveAI;
 import com.minecolonies.coremod.entity.ai.combat.CombatUtils;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
@@ -127,8 +128,10 @@ public class KnightCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     public boolean canAttack()
     {
+        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)
+              || user.getCitizenColonyHandler().getColony() == null) return false;
         final int weaponSlot =
-          InventoryUtils.getFirstSlotOfItemHandlerContainingTool(user.getInventoryCitizen(), ToolType.SWORD, 0, user.getCitizenData().getWorkBuilding().getMaxToolLevel());
+          InventoryUtils.getFirstSlotOfItemHandlerContainingTool(user.getInventoryCitizen(), ToolType.SWORD, 0, post.getMaxToolLevel());
 
         if (weaponSlot != -1)
         {
@@ -142,7 +145,7 @@ public class KnightCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected void doAttack(final LivingEntity target)
     {
-        if (user.distanceTo(target) > 1)
+        if (user.distanceToSqr(target) > 1)
         {
             moveInAttackPosition(target);
         }
@@ -160,7 +163,7 @@ public class KnightCombatAI extends AttackMoveAI<EntityCitizen>
         final int fireLevel = EnchantmentHelper.getItemEnchantmentLevel(Enchantments.FIRE_ASPECT, user.getItemInHand(InteractionHand.MAIN_HAND));
         if (fireLevel > 0)
         {
-            target.setSecondsOnFire(fireLevel * 80);
+            target.setSecondsOnFire(fireLevel * 4);
         }
 
         if (user.level().getGameTime() - lastAoeUseTime > KNOCKBACK_COOLDOWN)
@@ -204,8 +207,8 @@ public class KnightCombatAI extends AttackMoveAI<EntityCitizen>
                 {
                     livingentity.knockback(
                       2F,
-                      Mth.sin(livingentity.getYRot() * ((float) Math.PI)),
-                      (-Mth.cos(livingentity.getYRot() * ((float) Math.PI))));
+                      Mth.sin(livingentity.getYRot() * Mth.DEG_TO_RAD),
+                      (-Mth.cos(livingentity.getYRot() * Mth.DEG_TO_RAD)));
                     livingentity.hurt(source, (float) (damageToBeDealt / entities.size()));
                 }
             }
@@ -320,17 +323,18 @@ public class KnightCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected boolean isWithinPersecutionDistance(final LivingEntity target)
     {
-        return parentAI.isWithinPersecutionDistance(target.blockPosition(), getAttackDistance());
+        return user.getCitizenData() != null && user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards
+               && user.getCitizenColonyHandler().getColony() != null
+               && parentAI.isWithinPersecutionDistance(target.blockPosition(), getAttackDistance());
     }
 
     @Override
     protected boolean skipSearch(final LivingEntity entity)
     {
         // Found a sleeping guard nearby
-        if (entity instanceof EntityCitizen)
+        if (entity instanceof EntityCitizen citizen && citizen.getCitizenColonyHandler().getColony() == user.getCitizenColonyHandler().getColony())
         {
-            final EntityCitizen citizen = (EntityCitizen) entity;
-            if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard && ((AbstractJobGuard<?>) citizen.getCitizenJobHandler().getColonyJob()).isAsleep()
+            if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard<?> guard && guard.isAsleep()
                   && user.getSensing().hasLineOfSight(citizen))
             {
                 parentAI.setWakeCitizen(citizen);
@@ -356,6 +360,7 @@ public class KnightCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected void onTargetDied(final LivingEntity entity)
     {
+        if (user.getCitizenColonyHandler().getColony() == null) return;
         parentAI.incrementActionsDoneAndDecSaturation();
         user.getCitizenExperienceHandler().addExperience(EXP_PER_MOB_DEATH);
         user.getCitizenColonyHandler().getColony().getStatisticsManager().increment(MOBS_KILLED);

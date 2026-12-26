@@ -1,0 +1,168 @@
+package com.minecolonies.fabric.gametest;
+
+import com.ldtteam.structurize.storage.StructurePacks;
+import com.minecolonies.api.blocks.ModBlocks;
+import com.minecolonies.api.colony.ICitizenData;
+import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.IColonyManager;
+import com.minecolonies.api.colony.jobs.ModJobs;
+import com.minecolonies.api.entity.ModEntities;
+import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
+import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.TickRateStateMachine;
+import com.minecolonies.api.entity.combat.CombatAIStates;
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
+import com.minecolonies.api.util.constant.Constants;
+import com.minecolonies.coremod.colony.buildings.modules.GuardBuildingModule;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingGuardTower;
+import com.minecolonies.coremod.colony.jobs.JobDruid;
+import com.minecolonies.coremod.entity.DruidPotionEntity;
+import com.minecolonies.coremod.entity.ai.citizen.guard.DruidCombatAI;
+import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIDruid;
+import com.minecolonies.coremod.entity.ai.combat.AttackMoveAI;
+import com.minecolonies.coremod.entity.citizen.EntityCitizen;
+import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Zombie;
+import net.minecraft.world.entity.projectile.ThrownPotion;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionUtils;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.EntityHitResult;
+
+import java.util.List;
+
+public final class MineColoniesCombatGameTests implements FabricGameTest
+{
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE)
+    public void rejectsAnInvalidFirstThreatAndReleasesLostTargets(final GameTestHelper helper)
+    {
+        final ServerLevel world = helper.getLevel();
+        final EntityCitizen guard = (EntityCitizen) ModEntities.CITIZEN.create(world);
+        final LivingEntity neutral = EntityType.COW.create(world);
+        final Zombie enemy = EntityType.ZOMBIE.create(world);
+        final class TestAI extends AttackMoveAI<EntityCitizen>
+        {
+            private int kills;
+
+            private TestAI()
+            {
+                super(guard, new TickRateStateMachine<IAIState>(CombatAIStates.NO_TARGET, ignored -> {}));
+            }
+
+            @Override
+            protected void onTargetDied(final LivingEntity victim)
+            {
+                kills++;
+            }
+
+            LivingEntity select()
+            {
+                checkForTarget();
+                return target;
+            }
+        }
+        final TestAI combat = new TestAI();
+        guard.getThreatTable().addThreat(neutral, 80);
+        guard.getThreatTable().addThreat(enemy, 10);
+        combat.select();
+        helper.assertTrue(combat.select() == enemy, "An invalid initial report blocked a valid threat");
+        guard.getThreatTable().resetTable();
+        helper.assertTrue(combat.select() == null, "Lost target was retained by the AI");
+        guard.getThreatTable().addThreat(enemy, 10);
+        helper.assertTrue(combat.select() == enemy, "Could not reacquire a target");
+        enemy.discard();
+        helper.assertTrue(combat.select() == null && combat.kills == 0, "Unloading an enemy granted kill credit");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_druid_splash")
+    public void druidSplashSeparatesAlliesAndEnemiesOnVanillaImpact(final GameTestHelper helper)
+    {
+        helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack loading interrupted");
+        final ServerLevel level = helper.getLevel();
+        final BlockPos hall = helper.absolutePos(new BlockPos(2, 1, 2));
+        final BlockPos post = hall.east(7);
+        for (final BlockPos floor : BlockPos.betweenClosed(hall.below().north().west(), post.below().south(3).east(4)))
+        {
+            level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+        }
+        level.setBlockAndUpdate(hall, ModBlocks.blockHutTownHall.defaultBlockState());
+        level.setBlockAndUpdate(post, ModBlocks.blockHutGuardTower.defaultBlockState());
+        final IColony colony = IColonyManager.getInstance().createColony(level, hall, helper.makeMockServerPlayerInLevel(),
+          "Druid test", Constants.DEFAULT_STYLE);
+        final TileEntityColonyBuilding townHall = (TileEntityColonyBuilding) level.getBlockEntity(hall);
+        townHall.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        townHall.setBlueprintPath("fundamentals/townhall1.blueprint");
+        colony.getBuildingManager().addNewBuilding(townHall, level);
+        final TileEntityColonyBuilding tower = (TileEntityColonyBuilding) level.getBlockEntity(post);
+        tower.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        tower.setBlueprintPath("military/guardtower1.blueprint");
+        final BuildingGuardTower guards = (BuildingGuardTower) colony.getBuildingManager().addNewBuilding(tower, level);
+        final GuardBuildingModule module = guards.getModuleMatching(GuardBuildingModule.class, job -> job.getJobEntry() == ModJobs.druid.get());
+        final ICitizenData data = colony.getCitizenManager().spawnOrCreateCitizen(null, level, post.above());
+        helper.assertTrue(module != null && module.assignCitizen(data) && data.getJob() instanceof JobDruid, "Druid was not hired");
+        final EntityCitizen druid = (EntityCitizen) data.getEntity().orElseThrow();
+        final EntityCitizen ally = (EntityCitizen) colony.getCitizenManager().spawnOrCreateCitizen(null, level, post.south()).getEntity().orElseThrow();
+        final Zombie enemy = EntityType.ZOMBIE.create(level);
+        druid.setPos(post.getX() + 0.5, post.getY(), post.getZ() + 1.5);
+        ally.setPos(druid.position().add(1, 0, 0));
+        ally.setHealth(ally.getMaxHealth() * 0.2f);
+        enemy.setPos(druid.position().add(2, 0, 0));
+        enemy.setNoAi(true);
+        helper.assertTrue(level.addFreshEntity(enemy), "Could not add the nearby monster");
+
+        final class ExposedDruidAI extends DruidCombatAI
+        {
+            private ExposedDruidAI()
+            {
+                super(druid, new TickRateStateMachine<IAIState>(CombatAIStates.NO_TARGET, ignored -> {}), (EntityAIDruid) data.getJob().getWorkerAI());
+            }
+
+            LivingEntity prioritize()
+            {
+                addTargetThreat(enemy);
+                addTargetThreat(ally);
+                return checkForTarget() ? target : null;
+            }
+        }
+        helper.assertTrue(new ExposedDruidAI().prioritize() == ally, "Druid did not prioritize the critically injured ally");
+
+        // Enter through ThrownPotion.onHit. Calling the subclass's applySplash directly
+        // would mask a missing Fabric hook for the private vanilla method.
+        final ItemStack splash = PotionUtils.setCustomEffects(new ItemStack(Items.SPLASH_POTION), List.of(
+          new MobEffectInstance(MobEffects.DAMAGE_BOOST, 200), new MobEffectInstance(MobEffects.WEAKNESS, 200)));
+        new DruidPotionEntity(ModEntities.DRUID_POTION, level)
+        {
+            void impact()
+            {
+                setOwner(druid);
+                setItem(splash);
+                setPos(ally.position());
+                onHit(new EntityHitResult(ally));
+            }
+        }.impact();
+        helper.assertTrue(ally.hasEffect(MobEffects.DAMAGE_BOOST) && !ally.hasEffect(MobEffects.WEAKNESS), "Ally received a harmful effect");
+        helper.assertTrue(enemy.hasEffect(MobEffects.WEAKNESS) && !enemy.hasEffect(MobEffects.DAMAGE_BOOST), "Enemy received a benefit");
+        helper.assertTrue(!druid.hasEffect(MobEffects.WEAKNESS), "Druid debuffed itself");
+        new ThrownPotion(EntityType.POTION, level)
+        {
+            void impact()
+            {
+                setItem(splash);
+                setPos(ally.position());
+                onHit(new EntityHitResult(ally));
+            }
+        }.impact();
+        helper.assertTrue(ally.hasEffect(MobEffects.WEAKNESS) && enemy.hasEffect(MobEffects.DAMAGE_BOOST), "Vanilla splash was filtered");
+        enemy.discard();
+        helper.succeed();
+    }
+}

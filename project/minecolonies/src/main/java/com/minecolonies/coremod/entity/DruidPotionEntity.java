@@ -3,6 +3,8 @@ package com.minecolonies.coremod.entity;
 import com.minecolonies.api.entity.ModEntities;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.coremod.colony.jobs.JobDruid;
+import com.minecolonies.coremod.entity.ai.citizen.guard.AbstractEntityAIGuard;
+import com.minecolonies.fabric.network.NetworkHooks;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.sounds.SoundEvents;
@@ -11,12 +13,12 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.ThrownPotion;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import com.minecolonies.fabric.network.NetworkHooks;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -70,59 +72,53 @@ public class DruidPotionEntity extends ThrownPotion
         this.entitySelectionPredicate = entitySelectionPredicate;
     }
 
-    public void applySplash(List<MobEffectInstance> effects, @Nullable Entity entity)
+    /**
+     * Called from the Fabric hook in ThrownPotion. A projectile may be saved in flight,
+     * so the default filter must be derivable from the owner and the effect alone.
+     */
+    public void applySplash(final List<MobEffectInstance> effects, @Nullable final Entity directHit)
     {
-        final AbstractEntityCitizen citizen = this.getOwner();
-        if (citizen != null && citizen.getCitizenData() != null && citizen.getCitizenData().getJob() instanceof JobDruid)
+        final AbstractEntityCitizen citizen = getOwner();
+        if (citizen == null || citizen.getCitizenData() == null || !(citizen.getCitizenData().getJob() instanceof JobDruid)) return;
+
+        final AABB area = getBoundingBox().inflate(SPLASH_SIZE, SPLASH_HEIGTH, SPLASH_SIZE);
+        for (final LivingEntity entity : level().getEntitiesOfClass(LivingEntity.class, area, LivingEntity::isAffectedByPotions))
         {
-            final AABB axisalignedbb = this.getBoundingBox().inflate(SPLASH_SIZE, SPLASH_HEIGTH, SPLASH_SIZE);
-            final List<LivingEntity> list = this.level().getEntitiesOfClass(LivingEntity.class, axisalignedbb);
-            if (!list.isEmpty())
+            final double distanceSq = distanceToSqr(entity);
+            if (distanceSq >= MAX_DISTANCE) continue;
+            final double strength = entity == directHit ? 1.0D : 1.0D - Math.sqrt(distanceSq) / SPLASH_SIZE;
+            for (final MobEffectInstance instance : effects)
             {
-                for (final LivingEntity livingentity : list)
+                final MobEffect effect = instance.getEffect();
+                if (entitySelectionPredicate != null ? !entitySelectionPredicate.test(entity, effect)
+                      : !canAffect(citizen, entity, effect)) continue;
+                if (effect.isInstantenous())
                 {
-                    if (livingentity.isAffectedByPotions())
+                    effect.applyInstantenousEffect(this, citizen, entity, instance.getAmplifier(), strength);
+                }
+                else
+                {
+                    final int duration = (int) (strength * instance.getDuration());
+                    if (duration > 0)
                     {
-                        final double distanceSq = this.distanceToSqr(livingentity);
-                        if (distanceSq < MAX_DISTANCE)
-                        {
-                            double d1 = 1.0D - Math.sqrt(distanceSq) / 4.0D;
-                            if (livingentity == entity)
-                            {
-                                d1 = 1.0D;
-                            }
-                            for (final MobEffectInstance effectinstance : effects)
-                            {
-                                final MobEffect effect = effectinstance.getEffect();
-                                if (entitySelectionPredicate == null || entitySelectionPredicate.test(livingentity, effect))
-                                {
-                                    if (effect.isInstantenous())
-                                    {
-                                        effect.applyInstantenousEffect(this, this.getOwner(), livingentity, effectinstance.getAmplifier(), d1);
-                                    }
-                                    else
-                                    {
-                                        final int duration = (int) (d1 * (double) effectinstance.getDuration());
-                                        livingentity.addEffect(new MobEffectInstance(effect,
-                                          duration,
-                                          effectinstance.getAmplifier(),
-                                          effectinstance.isAmbient(),
-                                          effectinstance.isVisible()));
-                                    }
-                                }
-                            }
-                        }
+                        entity.addEffect(new MobEffectInstance(effect, duration, instance.getAmplifier(),
+                          instance.isAmbient(), instance.isVisible(), instance.showIcon()), citizen);
                     }
                 }
             }
         }
     }
 
-    /**
-     * Why do you do this mojang. This should not be possible. Someone did something very messy on this server if the owner is not a citizen.
-     * @return a citizen or null.
-     */
-    @Nullable
+    private static boolean canAffect(final AbstractEntityCitizen druid, final LivingEntity recipient, final MobEffect effect)
+    {
+        final boolean hostile = AbstractEntityAIGuard.isAttackableTarget(druid, recipient);
+        if (!effect.isBeneficial()) return hostile;
+        if (hostile || recipient.isSpectator()) return false;
+        final var colony = druid.getCitizenColonyHandler().getColony();
+        return colony != null && (recipient instanceof Player || recipient instanceof AbstractEntityCitizen ally
+              && ally.getCitizenColonyHandler().getColony() == colony);
+    }
+
     @Override
     public AbstractEntityCitizen getOwner()
     {
@@ -145,7 +141,7 @@ public class DruidPotionEntity extends ThrownPotion
      * @param inaccuracy the inaccuracy to throw the potion with
      * @param entitySelectionPredicate the bi-predicate to check if an effect should be applied to an entity
      */
-    public static void throwPotionAt(final ItemStack potionStack, final LivingEntity target, final AbstractEntityCitizen thrower, final Level world, final float velocity, final float inaccuracy, final BiPredicate<LivingEntity,MobEffect> entitySelectionPredicate)
+    public static void throwPotionAt(final ItemStack potionStack, final LivingEntity target, final AbstractEntityCitizen thrower, final Level world, final float velocity, final float inaccuracy, @Nullable final BiPredicate<LivingEntity, MobEffect> entitySelectionPredicate)
     {
         final DruidPotionEntity potionentity = (DruidPotionEntity) ModEntities.DRUID_POTION.create(world);
         potionentity.setOwner(thrower);

@@ -83,8 +83,10 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     public boolean canAttack()
     {
+        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)
+              || user.getCitizenColonyHandler().getColony() == null) return false;
         final int weaponSlot =
-          InventoryUtils.getFirstSlotOfItemHandlerContainingTool(user.getInventoryCitizen(), ToolType.BOW, 0, user.getCitizenData().getWorkBuilding().getMaxToolLevel());
+          InventoryUtils.getFirstSlotOfItemHandlerContainingTool(user.getInventoryCitizen(), ToolType.BOW, 0, post.getMaxToolLevel());
 
         if (weaponSlot != -1)
         {
@@ -168,31 +170,31 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected double getAttackDistance()
     {
+        return attackDistanceTo(target);
+    }
+
+    private double attackDistanceTo(final LivingEntity candidate)
+    {
         int attackDist = BASE_DISTANCE_FOR_RANGED_ATTACK;
         // + 1 Blockrange per building level for a total of +5 from building level
-        if (user.getCitizenData().getWorkBuilding() != null)
-        {
-            attackDist += user.getCitizenData().getWorkBuilding().getBuildingLevel();
-        }
+        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)) return attackDist;
+        attackDist += post.getBuildingLevel();
         // ~ +1 each three levels for a total of +10 from guard level
-        if (user.getCitizenData() != null)
-        {
-            attackDist += (user.getCitizenData().getCitizenSkillHandler().getLevel(Skill.Adaptability) / 50.0f) * 15;
-        }
+        attackDist += (user.getCitizenData().getCitizenSkillHandler().getLevel(Skill.Adaptability) / 50.0f) * 15;
 
         attackDist = Math.min(attackDist, MAX_DISTANCE_FOR_RANGED_ATTACK);
 
-        if (target != null)
+        if (candidate != null)
         {
-            attackDist += user.getY() - target.getY();
+            attackDist += user.getY() - candidate.getY();
         }
 
-        if (((AbstractBuildingGuards) user.getCitizenData().getWorkBuilding()).getTask().equals(GuardTaskSetting.GUARD))
+        if (GuardTaskSetting.GUARD.equals(post.getTask()))
         {
             attackDist += GUARD_BONUS_RANGE;
         }
 
-        return attackDist;
+        return Math.max(1, attackDist);
     }
 
     @Override
@@ -253,7 +255,7 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected PathResult moveInAttackPosition(final LivingEntity target)
     {
-        if (!(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards building)) return null;
+        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards building)) return null;
         return RangedGuardPathing.move((MinecoloniesAdvancedPathNavigate) user.getNavigation(), target,
           building.getGuardPos(), 7, getCombatMovementSpeed());
     }
@@ -279,19 +281,26 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     }
 
     @Override
+    protected int getAdditionalThreat(final LivingEntity entity)
+    {
+        return GuardThreatPriority.getInitialPriority(user, entity);
+    }
+
+    @Override
     protected boolean isWithinPersecutionDistance(final LivingEntity target)
     {
-        return parentAI.isWithinPersecutionDistance(target.blockPosition(), getAttackDistance());
+        return user.getCitizenData() != null && user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards
+               && user.getCitizenColonyHandler().getColony() != null
+               && parentAI.isWithinPersecutionDistance(target.blockPosition(), attackDistanceTo(target));
     }
 
     @Override
     protected boolean skipSearch(final LivingEntity entity)
     {
         // Found a sleeping guard nearby
-        if (entity instanceof EntityCitizen)
+        if (entity instanceof EntityCitizen citizen && citizen.getCitizenColonyHandler().getColony() == user.getCitizenColonyHandler().getColony())
         {
-            final EntityCitizen citizen = (EntityCitizen) entity;
-            if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard && ((AbstractJobGuard<?>) citizen.getCitizenJobHandler().getColonyJob()).isAsleep()
+            if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard<?> guard && guard.isAsleep()
                   && user.getSensing().hasLineOfSight(citizen))
             {
                 parentAI.setWakeCitizen(citizen);
@@ -311,7 +320,8 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected int getYSearchRange()
     {
-        if (((AbstractBuildingGuards) user.getCitizenData().getWorkBuilding()).getTask().equals(GuardTaskSetting.GUARD))
+        if (user.getCitizenData() != null && user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post
+              && GuardTaskSetting.GUARD.equals(post.getTask()))
         {
             return Y_VISION + 25;
         }
@@ -322,6 +332,7 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected void onTargetDied(final LivingEntity entity)
     {
+        if (user.getCitizenColonyHandler().getColony() == null) return;
         parentAI.incrementActionsDoneAndDecSaturation();
         user.getCitizenExperienceHandler().addExperience(EXP_PER_MOB_DEATH);
         user.getCitizenColonyHandler().getColony().getStatisticsManager().increment(MOBS_KILLED);

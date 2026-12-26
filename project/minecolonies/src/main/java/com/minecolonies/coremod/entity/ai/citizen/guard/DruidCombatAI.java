@@ -4,7 +4,6 @@ import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.colony.guardtype.registry.ModGuardTypes;
 import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.ITickRateStateMachine;
 import com.minecolonies.api.entity.citizen.Skill;
-import com.minecolonies.api.entity.combat.threat.IThreatTableEntity;
 import com.minecolonies.api.entity.combat.threat.ThreatTableEntry;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.items.ModItems;
@@ -17,6 +16,8 @@ import com.minecolonies.coremod.entity.DruidPotionEntity;
 import com.minecolonies.coremod.entity.ai.combat.AttackMoveAI;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -25,19 +26,13 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.PotionItem;
 import net.minecraft.world.item.alchemy.PotionUtils;
-import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.level.Level;
 
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.function.BiPredicate;
 
 import static com.minecolonies.api.research.util.ResearchConstants.DRUID_USE_POTIONS;
 import static com.minecolonies.api.util.constant.GuardConstants.*;
@@ -54,7 +49,7 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
      * the same ally while the first potion is still in flight. Keys are entity
      * ids rather than entity references, and the Level keys are weak.
      */
-    private static final Map<Level, Map<Integer, SupportReservation>> SUPPORT_TARGET_RESERVATIONS = new WeakHashMap<>();
+    private static final Map<Level, Reservations> SUPPORT_TARGET_RESERVATIONS = new WeakHashMap<>();
 
     /**
      * How long a support target stays reserved while its potion travels.
@@ -130,13 +125,12 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
         user.swing(InteractionHand.MAIN_HAND);
 
         final int level = user.getCitizenData().getCitizenSkillHandler().getLevel(ModGuardTypes.druid.get().getSecondarySkill());
-        final int time = user.getCitizenData().getCitizenSkillHandler().getLevel(ModGuardTypes.druid.get().getPrimarySkill()) * 20;
+        final int time = Math.max(1, user.getCitizenData().getCitizenSkillHandler().getLevel(ModGuardTypes.druid.get().getPrimarySkill())) * 20;
 
-        final float inaccuracy = 99f / level;
+        final float inaccuracy = 99f / Math.max(1, level);
         final MobEffect effect;
         final ItemStack stack = new ItemStack(Items.SPLASH_POTION);
         boolean gotMaterial = false;
-        BiPredicate<LivingEntity, MobEffect> predicate;
         if (user.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(DRUID_USE_POTIONS) > 0
               && InventoryUtils.hasItemInItemHandler(user.getInventoryCitizen(), item -> item.getItem() == ModItems.magicpotion))
         {
@@ -146,7 +140,6 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
         if (hostileTarget)
         {
             effect = ADVERSE_EFFECTS.get(user.getRandom().nextInt(gotMaterial ? 2 : 1));
-            predicate = (entity, eff) -> AbstractEntityAIGuard.isAttackableTarget(user, entity);
         }
         else
         {
@@ -158,7 +151,6 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
             {
                 effect = SUPPORT_EFFECTS.get(user.getRandom().nextInt(gotMaterial ? 4 : 1));
             }
-            predicate = (entity, eff) -> !AbstractEntityAIGuard.isAttackableTarget(user, entity);
         }
 
         PotionUtils.setCustomEffects(stack, Collections.singleton(new MobEffectInstance(effect, time, gotMaterial ? 2 : 0)));
@@ -166,7 +158,7 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
         {
             reserveSupportTarget(user.level(), target, user);
         }
-        DruidPotionEntity.throwPotionAt(stack, target, user, user.getCommandSenderWorld(), POTION_VELOCITY, inaccuracy, predicate);
+        DruidPotionEntity.throwPotionAt(stack, target, user, user.getCommandSenderWorld(), POTION_VELOCITY, inaccuracy, null);
 
         if (gotMaterial)
         {
@@ -192,25 +184,28 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected double getAttackDistance()
     {
+        return attackDistanceTo(target);
+    }
+
+    private double attackDistanceTo(final LivingEntity candidate)
+    {
         int attackDist = BASE_DISTANCE_FOR_POTION_ATTACK;
         // + 1 Blockrange per building level for a total of +5 from building level
-        if (user.getCitizenData().getWorkBuilding() != null)
+        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)) return attackDist;
+        attackDist += post.getBuildingLevel();
+
+        if (candidate != null)
         {
-            attackDist += user.getCitizenData().getWorkBuilding().getBuildingLevel();
+            attackDist += user.getY() - candidate.getY();
         }
 
-        if (target != null)
-        {
-            attackDist += user.getY() - target.getY();
-        }
-
-        return attackDist;
+        return Math.max(1, attackDist);
     }
 
     @Override
     protected PathResult moveInAttackPosition(final LivingEntity target)
     {
-        if (!(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards building)) return null;
+        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards building)) return null;
         return RangedGuardPathing.move((MinecoloniesAdvancedPathNavigate) user.getNavigation(), target,
           building.getGuardPos(), 12, getCombatMovementSpeed());
     }
@@ -232,11 +227,11 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected boolean isAttackableTarget(final LivingEntity entity)
     {
-        return (AbstractEntityAIGuard.isAttackableTarget(user, entity)
-                  || (entity instanceof IThreatTableEntity && ((IThreatTableEntity) entity).getThreatTable().getTarget() != null )
-                  || (entity instanceof Player && entity.getLastHurtByMobTimestamp() != 0 && entity.tickCount > entity.getLastHurtByMobTimestamp() && entity.tickCount - entity.getLastHurtByMobTimestamp() < 20 * 30)
-                  || isSupportAlly(entity))
-                 && !wasAffectedByDruid(entity);
+        if (wasAffectedByDruid(entity)) return false;
+        if (AbstractEntityAIGuard.isAttackableTarget(user, entity) || isSupportAlly(entity)) return true;
+        final int lastHurt = entity.getLastHurtByMobTimestamp();
+        return entity instanceof Player && !entity.isSpectator() && lastHurt > 0
+               && entity.tickCount >= lastHurt && entity.tickCount - lastHurt < 20 * 30;
     }
 
     @Override
@@ -270,22 +265,15 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected boolean checkForTarget()
     {
-        final ThreatTableEntry current = user.getThreatTable().getTarget();
-        if (current != null && isSupportAlly(current.getEntity())
-              && isSupportTargetReservedByOther(user.level(), current.getEntity(), user))
+        if (!super.checkForTarget()) return false;
+        if (isSupportAlly(target) && isSupportTargetReservedByOther(user.level(), target, user))
         {
-            if (target == null)
-            {
-                user.getThreatTable().removeCurrentTarget();
-            }
-            else
-            {
-                resetTarget();
-            }
+            // Another druid's potion is in flight. Do not blacklist this ally for two minutes.
+            user.getThreatTable().removeCurrentTarget();
+            clearTarget();
             return false;
         }
-
-        return super.checkForTarget();
+        return true;
     }
 
     @Override
@@ -305,15 +293,17 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
 
         int targetsUnderEffect = 0;
         boolean foundTarget = false;
-        final Set<Integer> targetsHandledByOtherDruids = new HashSet<>();
+        IntOpenHashSet targetsHandledByOtherDruids = null;
         for (final LivingEntity entity : entities)
         {
             if (entity instanceof EntityCitizen otherDruid && otherDruid != user
-                  && otherDruid.getCitizenData() != null && otherDruid.getCitizenData().getJob() instanceof JobDruid)
+                  && otherDruid.getCitizenData() != null && otherDruid.getCitizenData().getJob() instanceof JobDruid
+                  && otherDruid.getCitizenColonyHandler().getColony() == user.getCitizenColonyHandler().getColony())
             {
                 final ThreatTableEntry otherTarget = otherDruid.getThreatTable().getTarget();
                 if (otherTarget != null && otherTarget.getEntity().isAlive())
                 {
+                    if (targetsHandledByOtherDruids == null) targetsHandledByOtherDruids = new IntOpenHashSet();
                     targetsHandledByOtherDruids.add(otherTarget.getEntity().getId());
                 }
             }
@@ -321,37 +311,22 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
 
         for (final LivingEntity entity : entities)
         {
-            if (!entity.isAlive())
-            {
-                continue;
-            }
-
-            if (skipSearch(entity))
-            {
-                return false;
-            }
-
-            if (isSupportAlly(entity) && (targetsHandledByOtherDruids.contains(entity.getId())
-                  || isSupportTargetReservedByOther(user.level(), entity, user)))
-            {
-                continue;
-            }
-
-            if (isEntityValidTarget(entity))
-            {
-                if (user.hasLineOfSight(entity))
-                {
-                    addTargetThreat(entity);
-                    foundTarget = true;
-                }
-            }
-            else if (wasAffectedByDruid(entity))
+            if (entity == user || !entity.isAlive() || skipSearch(entity)) continue;
+            if (wasAffectedByDruid(entity))
             {
                 targetsUnderEffect++;
+                continue;
+            }
+            if (isSupportAlly(entity) && ((targetsHandledByOtherDruids != null && targetsHandledByOtherDruids.contains(entity.getId()))
+                  || isSupportTargetReservedByOther(user.level(), entity, user))) continue;
+            if (isEntityValidTarget(entity) && user.getSensing().hasLineOfSight(entity))
+            {
+                addTargetThreat(entity);
+                foundTarget = true;
             }
         }
 
-        return foundTarget && targetsUnderEffect <= parentAI.building.getBuildingLevel() * 2;
+        return foundTarget && targetsUnderEffect <= parentAI.building.getBuildingLevel() * 2 && checkForTarget();
     }
 
     /**
@@ -386,16 +361,10 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     {
         synchronized (SUPPORT_TARGET_RESERVATIONS)
         {
-            final Map<Integer, SupportReservation> reservations = SUPPORT_TARGET_RESERVATIONS.get(level);
-            if (reservations == null)
-            {
-                return false;
-            }
-
-            final long gameTime = level.getGameTime();
-            reservations.entrySet().removeIf(entry -> entry.getValue().expiresAt <= gameTime);
-            final SupportReservation reservation = reservations.get(target.getId());
-            return reservation != null && reservation.ownerEntityId != druid.getId();
+            final Reservations reservations = SUPPORT_TARGET_RESERVATIONS.get(level);
+            if (reservations == null) return false;
+            final SupportReservation slot = reservations.byTarget.get(target.getId());
+            return slot != null && level.getGameTime() < slot.expiresAt && slot.ownerEntityId != druid.getId();
         }
     }
 
@@ -403,22 +372,25 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     {
         synchronized (SUPPORT_TARGET_RESERVATIONS)
         {
-            SUPPORT_TARGET_RESERVATIONS.computeIfAbsent(level, ignored -> new HashMap<>())
-              .put(target.getId(), new SupportReservation(druid.getId(), level.getGameTime() + SUPPORT_RESERVATION_TICKS));
+            final Reservations reservations = SUPPORT_TARGET_RESERVATIONS.computeIfAbsent(level, ignored -> new Reservations());
+            final long now = level.getGameTime();
+            if (now >= reservations.nextSweep)
+            {
+                reservations.byTarget.values().removeIf(slot -> slot.expiresAt <= now);
+                reservations.nextSweep = now + SUPPORT_RESERVATION_TICKS;
+            }
+            reservations.byTarget.put(target.getId(), new SupportReservation(druid.getId(), now + SUPPORT_RESERVATION_TICKS));
         }
     }
 
-    private static final class SupportReservation
+    /** Values never retain the weak level key or an entity. */
+    private static final class Reservations
     {
-        private final int ownerEntityId;
-        private final long expiresAt;
-
-        private SupportReservation(final int ownerEntityId, final long expiresAt)
-        {
-            this.ownerEntityId = ownerEntityId;
-            this.expiresAt = expiresAt;
-        }
+        private final Int2ObjectOpenHashMap<SupportReservation> byTarget = new Int2ObjectOpenHashMap<>();
+        private long nextSweep;
     }
+
+    private record SupportReservation(int ownerEntityId, long expiresAt) { }
 
     /**
      * Check if an entity has one of the potion effects the druid hands out.
@@ -433,17 +405,19 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected boolean isWithinPersecutionDistance(final LivingEntity target)
     {
-        return parentAI.isWithinPersecutionDistance(target.blockPosition(), getAttackDistance());
+        return user.getCitizenData() != null && user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards
+               && user.getCitizenColonyHandler().getColony() != null
+               && parentAI.isWithinPersecutionDistance(target.blockPosition(), attackDistanceTo(target));
     }
 
     @Override
     protected boolean skipSearch(final LivingEntity entity)
     {
         // Found a sleeping guard nearby
-        if (entity instanceof EntityCitizen && user.getRandom().nextInt(10) < 1)
+        if (entity instanceof EntityCitizen citizen && user.getRandom().nextInt(10) < 1
+              && citizen.getCitizenColonyHandler().getColony() == user.getCitizenColonyHandler().getColony())
         {
-            final EntityCitizen citizen = (EntityCitizen) entity;
-            if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard && ((AbstractJobGuard<?>) citizen.getCitizenJobHandler().getColonyJob()).isAsleep()
+            if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard<?> guard && guard.isAsleep()
                   && user.getSensing().hasLineOfSight(citizen))
             {
                 parentAI.setWakeCitizen(citizen);
@@ -457,7 +431,8 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected int getYSearchRange()
     {
-        if (((AbstractBuildingGuards) user.getCitizenData().getWorkBuilding()).getTask().equals(GuardTaskSetting.GUARD))
+        if (user.getCitizenData() != null && user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post
+              && GuardTaskSetting.GUARD.equals(post.getTask()))
         {
             return Y_VISION + 25;
         }
@@ -468,6 +443,7 @@ public class DruidCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected void onTargetDied(final LivingEntity entity)
     {
+        if (user.getCitizenColonyHandler().getColony() == null || !AbstractEntityAIGuard.isAttackableTarget(user, entity)) return;
         parentAI.incrementActionsDoneAndDecSaturation();
         user.getCitizenExperienceHandler().addExperience(EXP_PER_MOB_DEATH);
         user.getCitizenColonyHandler().getColony().getStatisticsManager().increment(MOBS_KILLED);

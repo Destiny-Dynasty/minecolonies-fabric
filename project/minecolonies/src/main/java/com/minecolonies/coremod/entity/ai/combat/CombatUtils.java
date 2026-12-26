@@ -88,11 +88,16 @@ public class CombatUtils
      */
     public static void notifyGuardsOfTarget(final AbstractEntityCitizen user, final LivingEntity target, final int callRange)
     {
-        for (final ICitizenData citizen : user.getCitizenData().getWorkBuilding().getAllAssignedCitizen())
+        if (target.level() != user.level() || user.getCitizenData() == null
+              || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)
+              || user.getCitizenColonyHandler().getColony() == null) return;
+        for (final ICitizenData citizen : post.getAllAssignedCitizen())
         {
-            if (citizen.getEntity().isPresent() && citizen.getEntity().get().getLastHurtByMob() == null)
+            if (citizen == user.getCitizenData()) continue;
+            if (citizen.getEntity().orElse(null) instanceof EntityCitizen guard && guard.isAlive()
+                  && guard.level() == user.level() && guard.getLastHurtByMob() == null)
             {
-                ((EntityCitizen) citizen.getEntity().get()).getThreatTable().addThreat(target, 0);
+                guard.getThreatTable().addThreat(target, 0);
             }
         }
 

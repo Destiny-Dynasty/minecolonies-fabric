@@ -364,7 +364,8 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     private IAIState regen()
     {
-        if (((EntityCitizen)worker).getThreatTable().getTargetMob() != null && ((EntityCitizen)worker).getThreatTable().getTargetMob().distanceTo(worker) < 10)
+        final LivingEntity threat = ((EntityCitizen) worker).getThreatTable().getTargetMob();
+        if (threat != null && threat.distanceToSqr(worker) < 100)
         {
             return CombatAIStates.ATTACKING;
         }
@@ -715,7 +716,9 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     public boolean isWithinPersecutionDistance(final BlockPos entityPos, final double attackRange)
     {
-        return BlockPosUtil.getDistanceSquared(getTaskReferencePoint(), entityPos) <= Math.pow(getPersecutionDistance() + attackRange, 2);
+        final BlockPos reference = getTaskReferencePoint();
+        final double range = getPersecutionDistance() + Math.max(0, attackRange);
+        return reference != null && BlockPosUtil.getDistanceSquared(reference, entityPos) <= range * range;
     }
 
     /**
@@ -728,7 +731,7 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
         final ILocation location = buildingGuards.getRallyLocation();
         if (location != null)
         {
-            return buildingGuards.getRallyLocation().getInDimensionLocation();
+            return location.getInDimensionLocation();
         }
         switch (buildingGuards.getTask())
         {
@@ -803,14 +806,13 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     public static boolean isAttackableTarget(final AbstractEntityCitizen user, final LivingEntity entity)
     {
-        if (IColonyManager.getInstance().getCompatibilityManager().getAllMonsters().contains(FabricRegistries.ENTITY_TYPES.getKey(entity.getType())) && !user.getCitizenData()
-          .getWorkBuilding()
-          .getModuleMatching(
-            EntityListModule.class,
-            m -> m.getId().equals(HOSTILE_LIST))
-          .isEntityInList(FabricRegistries.ENTITY_TYPES.getKey(entity.getType())))
+        if (user == entity || user.level() != entity.level() || user.getCitizenData() == null
+              || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards building)) return false;
+        final var type = FabricRegistries.ENTITY_TYPES.getKey(entity.getType());
+        if (IColonyManager.getInstance().getCompatibilityManager().getAllMonsters().contains(type))
         {
-            return true;
+            final EntityListModule excluded = building.getModuleMatching(EntityListModule.class, m -> m.getId().equals(HOSTILE_LIST));
+            if (excluded != null && !excluded.isEntityInList(type)) return true;
         }
 
         final IColony colony = user.getCitizenColonyHandler().getColony();
