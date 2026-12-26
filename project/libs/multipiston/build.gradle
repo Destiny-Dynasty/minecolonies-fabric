@@ -48,7 +48,8 @@ dependencies {
     mappings loom.officialMojangMappings()
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
-    // These local development JARs already use the named mappings.
+    // Local dev JARs already use named mappings. Loom's modImplementation
+    // expects intermediary input and would try to remap them again.
     implementation files(project.blockui_jar)
     implementation files(project.domum_jar)
     implementation files(project.structurize_jar)
