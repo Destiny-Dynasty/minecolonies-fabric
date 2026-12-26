@@ -3,7 +3,6 @@ package com.minecolonies.coremod.network.messages.server.colony;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.event.ColonyInformationChangedEvent;
-import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.network.messages.server.AbstractColonyServerMessage;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
@@ -69,18 +68,9 @@ public class TownHallRenameMessage extends AbstractColonyServerMessage
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony)
     {
-        name = normalizeName(name);
-        colony.setName(name);
-
-        if (ctxIn.getSender() != null)
-        {
-            Network.getNetwork().sendToEveryone(this);
-        }
-
-        if (isLogicalServer)
-        {
-            MinecraftForge.EVENT_BUS.post(new ColonyInformationChangedEvent(colony, ColonyInformationChangedEvent.Type.NAME));
-        }
+        // setName already marks the colony for the normal client view update.
+        colony.setName(normalizeName(name));
+        MinecraftForge.EVENT_BUS.post(new ColonyInformationChangedEvent(colony, ColonyInformationChangedEvent.Type.NAME));
     }
 
     private static String normalizeName(final String name)

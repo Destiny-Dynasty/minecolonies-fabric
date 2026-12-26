@@ -316,8 +316,7 @@ public class ColonyPermissionEventHandler
     @SubscribeEvent
     public void on(final PlayerInteractEvent event)
     {
-        if (colony.isCoordInColony(event.getLevel(), event.getPos())
-              && !(event instanceof PlayerInteractEvent.EntityInteract || event instanceof PlayerInteractEvent.EntityInteractSpecific))
+        if (!(event instanceof PlayerInteractEvent.EntityInteract) && colony.isCoordInColony(event.getLevel(), event.getPos()))
         {
             final Block block = event.getLevel().getBlockState(event.getPos()).getBlock();
 
@@ -449,22 +448,10 @@ public class ColonyPermissionEventHandler
         return false;
     }
 
-    /**
-     * PlayerInteractEvent.EntityInteractSpecific handler.
-     * <p>
-     * Check, if a player right clicked a entity. Deny if: - If the entity is in colony - player has not permission
-     *
-     * @param event PlayerInteractEvent
-     */
-    @SubscribeEvent
+    /** Fabric's specific interaction extends EntityInteract, so only the parent overload subscribes. */
     public void on(final PlayerInteractEvent.EntityInteractSpecific event)
     {
-        if (isFreeToInteractWith(null, event.getPos())
-              && colony.getPermissions().hasPermission(event.getEntity(), Action.ACCESS_FREE_BLOCKS))
-        {
-            return;
-        }
-        checkEventCancelation(Action.RIGHTCLICK_ENTITY, event.getEntity(), event.getLevel(), event, event.getPos());
+        on((PlayerInteractEvent.EntityInteract) event);
     }
 
     /**

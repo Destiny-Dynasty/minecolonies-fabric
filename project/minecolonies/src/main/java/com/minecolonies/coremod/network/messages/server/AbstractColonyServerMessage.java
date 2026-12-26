@@ -117,35 +117,26 @@ public abstract class AbstractColonyServerMessage implements IMessage
     public final void onExecute(final com.minecolonies.fabric.network.NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
         final ServerPlayer player = ctxIn.getSender();
-        final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, dimensionId);
-        if (colony != null)
+        if (!isLogicalServer || player == null)
         {
-            if (!ownerOnly() && permissionNeeded() != null && !colony.getPermissions().hasPermission(player, permissionNeeded()))
-            {
-                if (player == null)
-                {
-                    return;
-                }
-
-                MessageUtils.format(TOOL_PERMISSION_SCEPTER_PERMISSION_DENY).sendTo(player);
-                return;
-            }
-            else if (ownerOnly() && (player == null || colony.getPermissions().getOwner().equals(player.getUUID())))
-            {
-                if (player == null)
-                {
-                    return;
-                }
-
-                MessageUtils.format(TOOL_PERMISSION_SCEPTER_PERMISSION_DENY).sendTo(player);
-                return;
-            }
-
-            onExecute(ctxIn, isLogicalServer, colony);
+            return;
         }
-        else
+
+        final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, dimensionId);
+        if (colony == null)
         {
             MessageUtils.format(HUT_BLOCK_MISSING_COLONY, this.getClass().getSimpleName()).sendTo(player);
+            return;
         }
+
+        final Action required = permissionNeeded();
+        if (ownerOnly() ? !player.getUUID().equals(colony.getPermissions().getOwner())
+                        : required != null && !colony.getPermissions().hasPermission(player, required))
+        {
+            MessageUtils.format(TOOL_PERMISSION_SCEPTER_PERMISSION_DENY).sendTo(player);
+            return;
+        }
+
+        onExecute(ctxIn, true, colony);
     }
 }
