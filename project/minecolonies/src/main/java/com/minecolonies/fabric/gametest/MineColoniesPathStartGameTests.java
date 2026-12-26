@@ -3,6 +3,9 @@ package com.minecolonies.fabric.gametest;
 import com.ldtteam.domumornamentum.block.decorative.TimberFrameBlock;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.util.Pond;
+import com.minecolonies.api.util.Tuple;
+import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobFindWater;
 import com.minecolonies.coremod.entity.ai.citizen.guard.RangedGuardPathing;
 import com.minecolonies.coremod.entity.pathfinding.CachingBlockLookup;
 import com.minecolonies.coremod.entity.pathfinding.PathPointExtended;
@@ -11,6 +14,7 @@ import com.minecolonies.coremod.entity.pathfinding.ChunkCache;
 import com.minecolonies.coremod.entity.pathfinding.MNode;
 import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
+import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobCanSee;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobMoveToLocation;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobRandomPos;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
@@ -120,6 +124,107 @@ public final class MineColoniesPathStartGameTests implements FabricGameTest
                   nav.stop();
               }
           }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void hazardsAreNotValidLandingCells(final GameTestHelper helper)
+    {
+        final BlockPos start = helper.absolutePos(new BlockPos(1, 3, 1));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(helper.getLevel(), start), "Waiting for terrain"))
+          .thenExecute(() ->
+          {
+              final ServerLevel level = helper.getLevel();
+              level.setBlock(start.below(), Blocks.STONE.defaultBlockState(), 2);
+              level.setBlock(start.west().below(), Blocks.STONE.defaultBlockState(), 2);
+              level.setBlock(start.west(), Blocks.LAVA.defaultBlockState(), 2);
+              level.setBlock(start.east().below(2), Blocks.LAVA.defaultBlockState(), 2);
+              level.setBlock(start.south().below(2), Blocks.WATER.defaultBlockState(), 2);
+              level.setBlock(start.north().below(), Blocks.MAGMA_BLOCK.defaultBlockState(), 2);
+              final int[] heights = new int[5];
+              new PathJobMoveToLocation(level, start, start, 4, null)
+              {
+                  @Override
+                  protected Path search()
+                  {
+                      final MNode origin = new MNode(start, 0);
+                      getPathingOptions().setCanSwim(true);
+                      heights[0] = getGroundHeight(origin, start.west());
+                      heights[1] = getGroundHeight(origin, start.east());
+                      heights[2] = getGroundHeight(origin, start.north());
+                      heights[3] = getGroundHeight(origin, start.south());
+                      getPathingOptions().setCanSwim(false);
+                      heights[4] = getGroundHeight(origin, start.south());
+                      return null;
+                  }
+              }.call();
+              helper.assertTrue(heights[0] < -256 && heights[1] < -256 && heights[2] < -256,
+                "Shallow lava, lava drops or magma were considered safe even in a deep world");
+              helper.assertTrue(heights[3] == start.getY() - 1 && heights[4] < -256, "Water landing ignored swimming ability");
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void rangedSightUsesTheTargetCapturedWithTheOrder(final GameTestHelper helper)
+    {
+        for (int x = 0; x < 4; ++x) helper.setBlock(new BlockPos(x, 0, 1), Blocks.STONE);
+        final Villager guard = mobAt(helper, 1.5, 1, 1.5);
+        final Villager target = mobAt(helper, 2.5, 1, 1.5);
+        final BlockPos start = guard.blockPosition();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(helper.getLevel(), start), "Waiting for combat terrain"))
+          .thenExecute(() ->
+          {
+              final PathJobCanSee job = new PathJobCanSee(guard, target, helper.getLevel(), target.blockPosition(), 6);
+              helper.setBlock(new BlockPos(1, 2, 2), Blocks.STONE);
+              target.setPos(guard.getX(), guard.getY(), guard.getZ() + 2);
+              final Path captured = job.call();
+              final Path blocked = new PathJobCanSee(guard, target, helper.getLevel(), target.blockPosition(), 6).call();
+              helper.assertTrue(captured != null && captured.canReach() && captured.getNodeCount() == 1,
+                "Worker read the target's live position after dispatch");
+              helper.assertTrue(blocked != null && (!blocked.canReach() || blocked.getNodeCount() > 1),
+                "New order ignored the obstruction in the target's new direction");
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_pond", timeoutTicks = 120)
+    public void fishingRequiresConnectedWaterAndADifferentBank(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BlockPos water = helper.absolutePos(new BlockPos(3, 1, 3));
+        final BlockPos bank = water.west().above();
+        final BlockPos from = bank.west();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, water.east(6))
+          && WorldUtil.isEntityBlockLoaded(level, from), "Waiting for fishing area")).thenExecute(() ->
+        {
+            for (final Direction dir : List.of(Direction.EAST, Direction.WEST, Direction.NORTH, Direction.SOUTH))
+            {
+                final BlockPos center = water.relative(dir, 2);
+                final Direction side = dir.getClockWise();
+                for (int i = 0; i <= 6; ++i) level.setBlock(water.relative(dir, i), Blocks.WATER.defaultBlockState(), 2);
+                for (int i = -2; i <= 2; ++i) level.setBlock(center.relative(side, i), Blocks.WATER.defaultBlockState(), 2);
+                helper.assertTrue(Pond.checkWater(level, water, 6, 2), "Connected pool rejected on " + dir);
+                level.setBlock(water.relative(dir, 4), Blocks.STONE.defaultBlockState(), 2);
+                helper.assertTrue(!Pond.checkWater(level, water, 6, 2), "Cast crossed land on " + dir);
+                level.setBlock(water.relative(dir, 4), Blocks.WATER.defaultBlockState(), 2);
+                level.setBlock(center.relative(side, 1), Blocks.STONE.defaultBlockState(), 2);
+                helper.assertTrue(!Pond.checkWater(level, water, 6, 2), "Lateral gap ignored on " + dir);
+                level.setBlock(center.relative(side, 1), Blocks.WATER.defaultBlockState(), 2);
+                if (dir == Direction.EAST)
+                {
+                    class Probe extends PathJobFindWater
+                    {
+                        Probe(final List<Tuple<BlockPos, BlockPos>> known) { super(level, from, bank, 12, known, null); }
+                        boolean accept() { return isAtDestination(new MNode(new MNode(from, 0), bank, 1, 0, 1)); }
+                    }
+                    final Probe first = new Probe(List.of());
+                    helper.assertTrue(first.accept() && water.equals(first.getResult().pond) && bank.equals(first.getResult().parent),
+                      "Fisher did not retain the casting position and bank");
+                    final Probe known = new Probe(List.of(new Tuple<>(water, bank)));
+                    helper.assertTrue(!known.accept() && known.getResult().pond == null, "Previously visited bank accepted as a new one");
+                }
+                for (int i = 0; i <= 6; ++i) level.setBlock(water.relative(dir, i), Blocks.AIR.defaultBlockState(), 2);
+                for (int i = -2; i <= 2; ++i) level.setBlock(center.relative(side, i), Blocks.AIR.defaultBlockState(), 2);
+            }
+        }).thenSucceed();
     }
 
     @GameTestGenerator

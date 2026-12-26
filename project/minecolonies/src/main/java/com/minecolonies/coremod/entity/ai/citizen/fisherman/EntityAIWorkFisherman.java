@@ -128,11 +128,8 @@ public class EntityAIWorkFisherman extends AbstractEntityAISkill<JobFisherman, B
     @Nullable
     private WaterPathResult pathResult;
 
-    /**
-     * The Previous PathResult when the fisherman already found water.
-     */
-    @Nullable
-    private WaterPathResult lastPathResult;
+    /** A failed search must not retain an old path or repeatedly scan the same banks. */
+    private long retryNewPondAt;
 
     /**
      * Connects the citizen with the fishingHook.
@@ -299,7 +296,7 @@ public class EntityAIWorkFisherman extends AbstractEntityAISkill<JobFisherman, B
         {
             return FISHERMAN_SEARCHING_WATER;
         }
-        if (executedRotations >= MAX_ROTATIONS)
+        if (executedRotations >= MAX_ROTATIONS || !world.getBlockState(job.getWater().getA()).is(Blocks.WATER))
         {
             job.removeFromPonds(job.getWater());
             job.setWater(null);
@@ -328,89 +325,48 @@ public class EntityAIWorkFisherman extends AbstractEntityAISkill<JobFisherman, B
         return FISHERMAN_START_FISHING;
     }
 
-    /**
-     * Checks if the fisherman already has found 20 pools, if yes search a water pool out of these 20, else search a new one.
-     *
-     * @return the next IAIState the fisherman should switch to, after executing this method.
-     */
+    /** Use a known bank if no new one can be reached. Never keep a completed failed search alive. */
     private IAIState findWater()
     {
-
-        //Reset executedRotations when fisherman searches a new Pond
         executedRotations = 0;
-        //If he can't find any pond, tell that to the player
-        //If 20 ponds are already stored, take a random stored location
-        //the fishman should not go to find water when fishman can find water but cant find pond
-        if (job.getPonds().size() >= MAX_PONDS || (lastPathResult != null && lastPathResult.pond == null && job.getPonds().size() > 0))
-        {
-            return setRandomWater();
-        }
-        return findNewWater();
-    }
-
-    /**
-     * If the fisherman can't find 20 ponds or already has found 20, the fisherman should randomly choose a fishing spot from the previously found ones.
-     *
-     * @return the next IAIState.
-     */
-    private IAIState setRandomWater()
-    {
-        if (job.getPonds().isEmpty())
-        {
-            if ((pathResult != null && pathResult.failedToReachDestination() && lastPathResult == null) || (lastPathResult != null && lastPathResult.isEmpty
-                                                                                                              && !lastPathResult.isCancelled()))
-            {
-                if (worker.getCitizenData() != null)
-                {
-                    worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(WATER_TOO_FAR), ChatPriority.IMPORTANT));
-                }
-            }
-
-            if (pathResult == null || !pathResult.isInProgress())
-            {
-                pathResult = worker.getNavigation().moveToWater(SEARCH_RANGE, 1.0D, job.getPonds());
-            }
-
-            return START_WORKING;
-        }
-        job.setWater(job.getPonds().get(worker.getRandom().nextInt(job.getPonds().size())));
-        return FISHERMAN_CHECK_WATER;
-    }
-
-    /**
-     * Uses the pathFinding system to search close water spots which possibilitate fishing. Sets a number of possible water pools and sets the water pool the fisherman should fish
-     * now.
-     *
-     * @return the next IAIState the fisherman should switch to, after executing this method
-     */
-    private IAIState findNewWater()
-    {
+        final int count = job.getPondCount();
         if (pathResult == null)
         {
+            if (count >= MAX_PONDS || (count > 0 && world.getGameTime() < retryNewPondAt))
+            {
+                return useKnownPond(count);
+            }
             pathResult = worker.getNavigation().moveToWater(SEARCH_RANGE, 1.0D, job.getPonds());
             return getState();
         }
-        if (pathResult.failedToReachDestination())
+
+        if (!pathResult.isDone()) return getState();
+        final WaterPathResult completed = pathResult;
+        pathResult = null;
+        if (completed.isPathReachingDestination() && completed.pond != null && completed.parent != null)
         {
-            return setRandomWater();
+            job.setWater(new Tuple<>(completed.pond, completed.parent));
+            job.addToPonds(completed.pond, completed.parent);
+            retryNewPondAt = 0;
+            return FISHERMAN_WALKING_TO_WATER;
         }
-        if (pathResult.isPathReachingDestination())
+        if (completed.isCancelled() && !completed.hasPath()) return PREPARING;
+        if (count > 0)
         {
-            if (pathResult.pond != null)
-            {
-                job.setWater(new Tuple<>(pathResult.pond, pathResult.parent));
-                job.addToPonds(pathResult.pond, pathResult.parent);
-            }
-            lastPathResult = pathResult;
-            pathResult = null;
-            return FISHERMAN_CHECK_WATER;
+            retryNewPondAt = world.getGameTime() + 30L * TICKS_SECOND;
+            return useKnownPond(count);
         }
-        if (pathResult.isCancelled())
+        if (worker.getCitizenData() != null)
         {
-            pathResult = null;
-            return PREPARING;
+            worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(WATER_TOO_FAR), ChatPriority.IMPORTANT));
         }
-        return getState();
+        return START_WORKING;
+    }
+
+    private IAIState useKnownPond(final int count)
+    {
+        job.setWater(job.getPond(worker.getRandom().nextInt(count)));
+        return FISHERMAN_WALKING_TO_WATER;
     }
 
     /**

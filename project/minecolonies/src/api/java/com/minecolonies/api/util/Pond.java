@@ -18,7 +18,7 @@ public final class Pond
     private static final int WATER_POOL_LENGTH_REQUIREMENT = 2;
 
     /**
-     * Checks if on position "water" really is water, if the water is connected to land and if the pond is big enough (bigger then 20).
+     * Check for open water with a continuous casting lane and space on both sides.
      *
      * @param world  The world the player is in.
      * @param water  The coordinate to check.
@@ -29,14 +29,14 @@ public final class Pond
     {
         if (checkWater(world, water, WATER_POOL_WIDTH_REQUIREMENT, WATER_POOL_LENGTH_REQUIREMENT))
         {
-            result.pond = water;
+            result.pond = water.immutable();
             return true;
         }
         return false;
     }
 
     /**
-     * Checks if on position "water" really is water, if the water is connected to land and if the pond is big enough (bigger then 20).
+     * Check for open water with a continuous casting lane and space on both sides.
      *
      * @param world  The world the player is in.
      * @param water  The coordinate to check.
@@ -46,132 +46,30 @@ public final class Pond
      */
     public static boolean checkWater(@NotNull final LevelReader world, @NotNull final BlockPos water, final int width, final int length)
     {
-        if (world.getBlockState(water).getBlock() != Blocks.WATER || !world.isEmptyBlock(water.above()))
+        if (width < 1 || length < 0 || !world.getBlockState(water).is(Blocks.WATER) || !world.isEmptyBlock(water.above()))
         {
             return false;
         }
-
-        final int x = water.getX();
-        final int y = water.getY();
-        final int z = water.getZ();
-
-        //If not one direction contains a pool with length at least 6 and width 7
-        return checkWaterPoolInDirectionXThenZ(world, x, y, z, 1, width, length)
-                 || checkWaterPoolInDirectionXThenZ(world, x, y, z, -1, width, length)
-                 || checkWaterPoolInDirectionZThenX(world, x, y, z, 1, width, length)
-                 || checkWaterPoolInDirectionZThenX(world, x, y, z, -1, width, length);
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        return hasLane(world, water, cursor, 1, 0, width, length)
+                 || hasLane(world, water, cursor, -1, 0, width, length)
+                 || hasLane(world, water, cursor, 0, 1, width, length)
+                 || hasLane(world, water, cursor, 0, -1, width, length);
     }
 
-    /**
-     * Checks if all blocks in direction X are water and if yes from the middle to both sides in. direction Z all blocks are also water.
-     *
-     * @param world  World.
-     * @param x      posX.
-     * @param y      posY.
-     * @param z      posZ.
-     * @param vector direction.
-     * @param width  which has to be water.
-     * @param length length has to be water.
-     * @return true if all blocks are water, else false.
-     */
-    private static boolean checkWaterPoolInDirectionXThenZ(
-      @NotNull final LevelReader world,
-      final int x,
-      final int y,
-      final int z,
-      final int vector,
-      final int width,
-      final int length)
+    /** The old loops only inspected the endpoints, even across solid ground. */
+    private static boolean hasLane(final LevelReader world, final BlockPos start, final BlockPos.MutableBlockPos cursor,
+      final int dx, final int dz, final int width, final int length)
     {
-        //Check 6 blocks in direction +/- x
-        for (int dx = x + width * vector; dx <= x + width * vector; dx++)
+        for (int i = 1; i <= width; ++i)
         {
-            if (world.getBlockState(new BlockPos(dx, y, z)).getBlock() != Blocks.WATER)
-            {
-                return false;
-            }
+            if (!world.getBlockState(cursor.setWithOffset(start, dx * i, 0, dz * i)).is(Blocks.WATER)) return false;
         }
-        //Takes the middle x block and searches 3 water blocks to both sides
-        return checkWaterPoolInDirectionZ(world, x + length * vector, y, z, 1) && checkWaterPoolInDirectionZ(world, x + length
-                                                                                                                          * vector, y, z, -1);
-    }
-
-    /**
-     * Checks if all blocks in direction Z are water and if yes from the middle to both sides in direction X all blocks are also water.
-     *
-     * @param world  World.
-     * @param x      posX.
-     * @param y      posY.
-     * @param z      posZ.
-     * @param vector direction.
-     * @param width  which has to be water.
-     * @param length length has to be water.
-     * @return true if all blocks are water, else false.
-     */
-    private static boolean checkWaterPoolInDirectionZThenX(
-      @NotNull final LevelReader world,
-      final int x,
-      final int y,
-      final int z,
-      final int vector,
-      final int width,
-      final int length)
-    {
-        //Check 6 blocks in direction +/- z
-        for (int dz = z + width * vector; dz <= z + width * vector; dz++)
+        final int center = Math.min(width, length);
+        for (int i = 1; i <= length; ++i)
         {
-            if (world.getBlockState(new BlockPos(x, y, dz)).getBlock() != Blocks.WATER)
-            {
-                return false;
-            }
-        }
-        //Takes the middle z block and searches 3 water blocks to both sides
-        return checkWaterPoolInDirectionX(world, x, y, z + length * vector, 1) && checkWaterPoolInDirectionX(world, x, y, z + length
-                                                                                                                                * vector, -1);
-    }
-
-    /**
-     * Checks if all blocks in direction Z are Pond.
-     *
-     * @param world  World.
-     * @param x      posX.
-     * @param y      posY.
-     * @param z      posZ.
-     * @param vector direction.
-     * @return true if all blocks are water, else false.
-     */
-    private static boolean checkWaterPoolInDirectionZ(@NotNull final LevelReader world, final int x, final int y, final int z, final int vector)
-    {
-        //Check 3 blocks in direction +/- z
-        for (int dz = z + WATER_POOL_LENGTH_REQUIREMENT * vector; dz <= z + WATER_POOL_LENGTH_REQUIREMENT * vector; dz++)
-        {
-            if (world.getBlockState(new BlockPos(x, y, dz)).getBlock() != Blocks.WATER)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Checks if all blocks in direction X are Pond.
-     *
-     * @param world  World.
-     * @param x      posX.
-     * @param y      posY.
-     * @param z      posZ.
-     * @param vector direction.
-     * @return true if all blocks are water, else false.
-     */
-    private static boolean checkWaterPoolInDirectionX(@NotNull final LevelReader world, final int x, final int y, final int z, final int vector)
-    {
-        //Check 3 blocks in direction +/- x
-        for (int dx = x + WATER_POOL_LENGTH_REQUIREMENT * vector; dx <= x + WATER_POOL_LENGTH_REQUIREMENT * vector; dx++)
-        {
-            if (world.getBlockState(new BlockPos(dx, y, z)).getBlock() != Blocks.WATER)
-            {
-                return false;
-            }
+            if (!world.getBlockState(cursor.setWithOffset(start, dx * center + dz * i, 0, dz * center + dx * i)).is(Blocks.WATER)
+                  || !world.getBlockState(cursor.setWithOffset(start, dx * center - dz * i, 0, dz * center - dx * i)).is(Blocks.WATER)) return false;
         }
         return true;
     }

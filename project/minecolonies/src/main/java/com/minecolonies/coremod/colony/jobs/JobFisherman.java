@@ -67,11 +67,10 @@ public class JobFisherman extends AbstractJob<EntityAIWorkFisherman, JobFisherma
     {
         final CompoundTag compound = super.serializeNBT();
 
-        @NotNull final CompoundTag waterTag = new CompoundTag();
         if (water != null)
         {
-            BlockPosUtil.write(waterTag, TAG_WATER_POND, water.getA());
-            BlockPosUtil.write(waterTag, TAG_PARENT_POND, water.getB());
+            BlockPosUtil.write(compound, TAG_WATER_POND, water.getA());
+            BlockPosUtil.write(compound, TAG_PARENT_POND, water.getB());
         }
 
         @NotNull final ListTag lakes = new ListTag();
@@ -92,7 +91,8 @@ public class JobFisherman extends AbstractJob<EntityAIWorkFisherman, JobFisherma
     {
         super.deserializeNBT(compound);
 
-        if (compound.contains(TAG_WATER_POND))
+        water = null;
+        if (compound.contains(TAG_WATER_POND) && compound.contains(TAG_PARENT_POND))
         {
             water = new Tuple<>(BlockPosUtil.read(compound, TAG_WATER_POND), BlockPosUtil.read(compound, TAG_PARENT_POND));
         }
@@ -104,7 +104,11 @@ public class JobFisherman extends AbstractJob<EntityAIWorkFisherman, JobFisherma
             final ListTag listOfPonds = compound.getList(TAG_PONDS, Tag.TAG_COMPOUND);
             for (int i = 0; i < listOfPonds.size(); i++)
             {
-                ponds.add(new Tuple<>(BlockPosUtil.read(listOfPonds.getCompound(i), TAG_WATER_POND), BlockPosUtil.read(listOfPonds.getCompound(i), TAG_PARENT_POND)));
+                final CompoundTag saved = listOfPonds.getCompound(i);
+                if (saved.contains(TAG_WATER_POND) && saved.contains(TAG_PARENT_POND))
+                {
+                    addToPonds(BlockPosUtil.read(saved, TAG_WATER_POND), BlockPosUtil.read(saved, TAG_PARENT_POND));
+                }
             }
         }
     }
@@ -144,7 +148,7 @@ public class JobFisherman extends AbstractJob<EntityAIWorkFisherman, JobFisherma
      */
     public void setWater(final Tuple<BlockPos, BlockPos> water)
     {
-        this.water = water;
+        this.water = water == null ? null : new Tuple<>(water.getA().immutable(), water.getB().immutable());
     }
 
     /**
@@ -158,6 +162,16 @@ public class JobFisherman extends AbstractJob<EntityAIWorkFisherman, JobFisherma
         return new ArrayList<>(ponds);
     }
 
+    public int getPondCount()
+    {
+        return ponds.size();
+    }
+
+    public Tuple<BlockPos, BlockPos> getPond(final int index)
+    {
+        return ponds.get(index);
+    }
+
     /**
      * Add one pond to our list of ponds.
      *
@@ -166,7 +180,8 @@ public class JobFisherman extends AbstractJob<EntityAIWorkFisherman, JobFisherma
      */
     public void addToPonds(final BlockPos pond, final BlockPos parent)
     {
-        this.ponds.add(new Tuple<>(pond, parent));
+        final Tuple<BlockPos, BlockPos> spot = new Tuple<>(pond.immutable(), parent.immutable());
+        if (!ponds.contains(spot)) ponds.add(spot);
     }
 
     /**

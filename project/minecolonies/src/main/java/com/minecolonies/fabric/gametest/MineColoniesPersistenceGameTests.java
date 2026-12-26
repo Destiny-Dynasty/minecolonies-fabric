@@ -1,6 +1,11 @@
 package com.minecolonies.fabric.gametest;
 
 import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.jobs.ModJobs;
+import com.minecolonies.api.util.Tuple;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.coremod.colony.jobs.JobFisherman;
+import com.minecolonies.coremod.entity.pathfinding.ChunkCache;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.IChunkmanagerCapability;
@@ -114,6 +119,60 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
             action.accept(helper);
             LoggerFactory.getLogger(MineColoniesPersistenceGameTests.class).info("Persistence phase {} passed all assertions", name);
         });
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_snapshot", timeoutTicks = 120)
+    public void workerClaimsAreStableUntilTheNextOrder(final GameTestHelper helper)
+    {
+        final ServerLevel world = helper.getLevel();
+        final BlockPos at = helper.absolutePos(new BlockPos(1, 1, 1));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(world, at), "Waiting for the origin"))
+          .thenExecute(() ->
+          {
+              final LevelChunk chunk = world.getChunkAt(at);
+              final CompoundTag original = CapabilityHooks.writeChunkData(chunk);
+              final IColonyTagCapability live = claims(chunk);
+              try
+              {
+                  live.reset(chunk);
+                  live.setOwningColony(71, chunk);
+                  live.getAllClaimingBuildings().put(71, java.util.Set.of(at));
+                  final ChunkCache captured = new ChunkCache(world, at, at, 0, world.dimensionType());
+                  captured.captureClaims(71);
+                  live.reset(chunk);
+                  live.setOwningColony(72, chunk);
+                  final ChunkCache later = new ChunkCache(world, at, at, 0, world.dimensionType());
+                  later.captureClaims(71);
+                  helper.assertTrue(captured.claimWeight(at) == 2 && later.claimWeight(at) == 0
+                    && captured.claimWeight(at.east(1000)) == 0, "An in-flight job read new or unloaded claims");
+              }
+              finally
+              {
+                  live.reset(chunk);
+                  if (original != null) CapabilityHooks.readChunkData(chunk, original);
+              }
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void fisherKeepsOneSpotAndItsBankAcrossSaveAndLoad(final GameTestHelper helper)
+    {
+        final JobFisherman job = new JobFisherman(null);
+        job.setRegistryEntry(ModJobs.fisherman.get());
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos(3, -10, 7);
+        final BlockPos pond = cursor.immutable();
+        final BlockPos bank = pond.east().above();
+        job.setWater(new Tuple<>(cursor, bank));
+        job.addToPonds(cursor, bank);
+        cursor.move(1, 0, 0);
+        job.addToPonds(pond, bank);
+        final JobFisherman loaded = new JobFisherman(null);
+        loaded.deserializeNBT(job.serializeNBT());
+        helper.assertTrue(loaded.getPondCount() == 1 && new Tuple<>(pond, bank).equals(loaded.getWater())
+          && loaded.getPond(0).equals(loaded.getWater()), "Duplicate bank or lost fishing spot after save");
+        loaded.deserializeNBT(new CompoundTag());
+        helper.assertTrue(loaded.getWater() == null && loaded.getPondCount() == 0, "Legacy job retained a stale fishing spot");
+        helper.succeed();
     }
 
     private static IColonyTagCapability claims(final LevelChunk chunk)
