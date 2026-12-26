@@ -3,6 +3,7 @@ package com.minecolonies.fabric.gametest;
 import com.ldtteam.domumornamentum.block.decorative.TimberFrameBlock;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.coremod.entity.pathfinding.CachingBlockLookup;
 import com.minecolonies.coremod.entity.pathfinding.ChunkCache;
 import com.minecolonies.coremod.entity.pathfinding.MNode;
 import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
@@ -103,6 +104,28 @@ public final class MineColoniesPathStartGameTests implements FabricGameTest
                     "Both nearby and distant routes must retain the loaded starting terrain");
                   helper.assertTrue(!snapshot.hasChunk(far.getX() >> 4, far.getZ() >> 4) && snapshot.getBlockState(far).isAir(),
                     "Missing route chunks must stay absent");
+                  helper.assertTrue(!snapshot.isEmpty() && snapshot.getWorldBorder() == level.getWorldBorder()
+                    && snapshot.getSeaLevel() == level.getSeaLevel() && snapshot.getBiome(near).is(level.getBiome(near).unwrapKey().orElseThrow()),
+                    "Path cache lost dimension or biome information");
+                  final var height = net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE;
+                  helper.assertTrue(snapshot.getHeightmapPos(height, near).equals(level.getHeightmapPos(height, near))
+                    && snapshot.getHeight(height, far.getX(), far.getZ()) == level.getMinBuildHeight(),
+                    "Path cache must use the captured heightmaps without loading the destination");
+                  final CachingBlockLookup lookup = new CachingBlockLookup(near, snapshot);
+                  for (int dx = -3; dx <= 3; ++dx)
+                  {
+                      for (int dy = -3; dy <= 3; ++dy)
+                      {
+                          for (int dz = -3; dz <= 3; ++dz)
+                          {
+                              final BlockPos pos = near.offset(dx, dy, dz);
+                              helper.assertTrue(lookup.getBlockState(pos) == snapshot.getBlockState(pos)
+                                && lookup.getBlockState(pos.getX(), pos.getY(), pos.getZ()) == snapshot.getBlockState(pos), "Block lookup alias at " + pos);
+                          }
+                      }
+                  }
+                  lookup.resetToNextPos(far);
+                  helper.assertTrue(lookup.getBlockState(far).isAir(), "Moving the cache leaked the old center block");
               }
               helper.assertTrue(level.getChunkSource().getLoadedChunksCount() == loaded, "Building a route snapshot must not load additional chunks");
           }).thenSucceed();

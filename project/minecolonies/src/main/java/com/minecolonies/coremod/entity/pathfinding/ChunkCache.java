@@ -1,8 +1,12 @@
 package com.minecolonies.coremod.entity.pathfinding;
 
-import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.fabric.compat.FabricVanillaCompat;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -36,7 +40,6 @@ import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
 import java.util.List;
-import java.util.Set;
 
 public class ChunkCache implements LevelReader
 {
@@ -46,12 +49,12 @@ public class ChunkCache implements LevelReader
     private final DimensionType  dimType;
     protected     int            chunkX;
     protected     int            chunkZ;
-    protected     LevelChunk[][] chunkArray = new LevelChunk[0][];
+    private LevelChunk[] chunkArray;
+    private int width;
+    private int depth;
     private Long2ObjectOpenHashMap<LevelChunk> sparseChunks;
-    /**
-     * set by !chunk.getAreLevelsEmpty
-     */
-    protected     boolean        empty;
+    /** True when no entity-ticking chunk was available in the search rectangle. */
+    protected boolean empty;
     /**
      * Reference to the World object.
      */
@@ -60,6 +63,7 @@ public class ChunkCache implements LevelReader
     /**
      * Dimension limits
      */
+    private final int skyDarken;
     private final int minBuildHeight;
     private final int maxBuildHeight;
 
@@ -71,39 +75,40 @@ public class ChunkCache implements LevelReader
         final int maxX = posToIn.getX() + subIn >> 4;
         final int maxZ = posToIn.getZ() + subIn >> 4;
         this.empty = true;
+        this.skyDarken = worldIn.getSkyDarken();
 
         if (worldIn.getChunkSource() instanceof ServerChunkCache source)
         {
-            final Set<Long> visible = FabricVanillaCompat.getVisibleChunkKeys(source);
-            final int width = maxX - chunkX + 1;
-            final int depth = maxZ - chunkZ + 1;
-            // Keep nearby lookups dense. For distant goals, the intervening
-            // rectangle can be orders of magnitude larger than the loaded world.
-            if ((long) width * depth <= visible.size())
+            final LongSet visible = FabricVanillaCompat.visibleChunkKeys(source);
+            width = maxX - chunkX + 1;
+            depth = maxZ - chunkZ + 1;
+            final BlockPos.MutableBlockPos origin = new BlockPos.MutableBlockPos();
+            // Dense for short movements, sparse for routes across unloaded terrain.
+            // Never allocate or scan a rectangle larger than the visible chunk set.
+            if (width > 0 && depth > 0 && (long) width * depth <= visible.size())
             {
-                chunkArray = new LevelChunk[width][depth];
+                chunkArray = new LevelChunk[width * depth];
+                int offset = 0;
                 for (int x = chunkX; x <= maxX; x++)
                 {
                     for (int z = chunkZ; z <= maxZ; z++)
                     {
-                        chunkArray[x - chunkX][z - chunkZ] = captureChunk(source, x, z);
+                        chunkArray[offset++] = captureChunk(source, ChunkPos.asLong(x, z), origin);
                     }
                 }
             }
             else
             {
                 sparseChunks = new Long2ObjectOpenHashMap<>();
-                for (final long key : visible)
+                for (final LongIterator it = visible.iterator(); it.hasNext(); )
                 {
+                    final long key = it.nextLong();
                     final int x = ChunkPos.getX(key);
                     final int z = ChunkPos.getZ(key);
                     if (x >= chunkX && x <= maxX && z >= chunkZ && z <= maxZ)
                     {
-                        final LevelChunk chunk = captureChunk(source, x, z);
-                        if (chunk != null)
-                        {
-                            sparseChunks.put(key, chunk);
-                        }
+                        final LevelChunk chunk = captureChunk(source, key, origin);
+                        if (chunk != null) sparseChunks.put(key, chunk);
                     }
                 }
             }
@@ -115,14 +120,20 @@ public class ChunkCache implements LevelReader
     }
 
     @Nullable
-    private LevelChunk captureChunk(final ServerChunkCache source, final int x, final int z)
+    private LevelChunk captureChunk(final ServerChunkCache source, final long key, final BlockPos.MutableBlockPos origin)
     {
-        if (!WorldUtil.isEntityChunkLoaded(world, new ChunkPos(x, z)))
+        // The old pre-check used getChunkNow, then read the same holder again.
+        // A full visible holder was always required. Never load or wait for a chunk.
+        final ChunkHolder holder = FabricVanillaCompat.getVisibleChunk(source, key);
+        if (holder == null) return null;
+        final LevelChunk chunk = holder.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().orElse(null);
+        if (chunk == null || world instanceof ServerLevel server
+              && !server.isPositionEntityTicking(origin.set(ChunkPos.getX(key) << 4, 0, ChunkPos.getZ(key) << 4)))
         {
             return null;
         }
-        final ChunkHolder holder = FabricVanillaCompat.getVisibleChunk(source, ChunkPos.asLong(x, z));
-        return holder == null ? null : holder.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().orElse(null);
+        empty = false;
+        return chunk;
     }
 
     @Nullable
@@ -134,14 +145,10 @@ public class ChunkCache implements LevelReader
         }
         final int i = x - chunkX;
         final int j = z - chunkZ;
-        return i >= 0 && i < chunkArray.length && j >= 0 && j < chunkArray[i].length ? chunkArray[i][j] : null;
+        return i >= 0 && i < width && j >= 0 && j < depth ? chunkArray[i * depth + j] : null;
     }
 
-    /**
-     * set by !chunk.getAreLevelsEmpty
-     *
-     * @return if so.
-     */
+    /** Whether this capture contains no usable chunks. */
     @OnlyIn(Dist.CLIENT)
     public boolean isEmpty()
     {
@@ -159,7 +166,9 @@ public class ChunkCache implements LevelReader
     public BlockEntity getTileEntity(BlockPos pos, LevelChunk.EntityCreationType createType)
     {
         final LevelChunk chunk = getCachedChunk(pos.getX() >> 4, pos.getZ() >> 4);
-        return chunk == null ? null : chunk.getBlockEntity(pos, createType);
+        // CHECK in LevelChunk can still promote a pending block entity. Never
+        // create, remove or deserialize live block entities on a path worker.
+        return chunk == null ? null : chunk.getBlockEntities().get(pos);
     }
 
     @Override
@@ -208,7 +217,9 @@ public class ChunkCache implements LevelReader
     @Override
     public Holder<Biome> getUncachedNoiseBiome(final int x, final int y, final int z)
     {
-        return null;
+        final LevelChunk chunk = getCachedChunk(x >> 2, z >> 2);
+        return chunk == null ? registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.PLAINS)
+                             : chunk.getNoiseBiome(x, y, z);
     }
 
     /**
@@ -238,43 +249,47 @@ public class ChunkCache implements LevelReader
     @Override
     public BlockPos getHeightmapPos(final Heightmap.Types heightmapType, final BlockPos pos)
     {
-        return null;
+        return new BlockPos(pos.getX(), getHeight(heightmapType, pos.getX(), pos.getZ()), pos.getZ());
     }
 
     @Override
     public int getHeight(final Heightmap.Types heightmapType, final int x, final int z)
     {
-        return 0;
+        final LevelChunk chunk = getCachedChunk(x >> 4, z >> 4);
+        // Avoid the lazy heightmap initialization in ChunkAccess on a worker.
+        return chunk != null && chunk.hasPrimedHeightmap(heightmapType)
+                 ? chunk.getHeight(heightmapType, x & 15, z & 15) + 1 : minBuildHeight;
     }
 
     @Override
     public int getSkyDarken()
     {
-        return 0;
+        return skyDarken;
     }
 
     @Override
     public BiomeManager getBiomeManager()
     {
-        return null;
+        return world.getBiomeManager().withDifferentSource(this);
     }
 
     @Override
     public WorldBorder getWorldBorder()
     {
-        return null;
+        return world.getWorldBorder();
     }
 
     @Override
     public boolean isUnobstructed(@Nullable final Entity entityIn, final VoxelShape shape)
     {
-        return false;
+        // This block-only view has no dynamic entity collision list.
+        return true;
     }
 
     @Override
     public List<VoxelShape> getEntityCollisions(@org.jetbrains.annotations.Nullable final Entity p_186427_, final AABB p_186428_)
     {
-        return null;
+        return List.of();
     }
 
     @Override
@@ -286,13 +301,13 @@ public class ChunkCache implements LevelReader
     @Override
     public RegistryAccess registryAccess()
     {
-        return RegistryAccess.EMPTY;
+        return world.registryAccess();
     }
 
     @Override
     public FeatureFlagSet enabledFeatures()
     {
-        return FeatureFlagSet.of();
+        return world.enabledFeatures();
     }
 
     @Override
@@ -304,7 +319,7 @@ public class ChunkCache implements LevelReader
     @Override
     public int getSeaLevel()
     {
-        return 0;
+        return world.getSeaLevel();
     }
 
     @Override
@@ -316,12 +331,12 @@ public class ChunkCache implements LevelReader
     @Override
     public float getShade(final Direction direction, final boolean b)
     {
-        return 0;
+        return world.getShade(direction, b);
     }
 
     @Override
     public LevelLightEngine getLightEngine()
     {
-        return null;
+        return world.getLightEngine();
     }
 }

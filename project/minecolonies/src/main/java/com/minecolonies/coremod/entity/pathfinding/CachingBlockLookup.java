@@ -4,6 +4,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.util.Arrays;
+
 /**
  * Small block lookup cache, to avoid repeated lookups
  */
@@ -29,7 +31,7 @@ public class CachingBlockLookup
     /**
      * States array
      */
-    private final BlockState[][][]         states = new BlockState[5][5][5];
+    private final BlockState[]             states = new BlockState[5 * 5 * 5];
 
     public CachingBlockLookup(final BlockPos center, final LevelReader world)
     {
@@ -56,11 +58,12 @@ public class CachingBlockLookup
         }
         else
         {
-            BlockState state = states[xPos][yPos][zPos];
+            final int index = (xPos * 5 + yPos) * 5 + zPos;
+            BlockState state = states[index];
             if (state == null)
             {
                 state = world.getBlockState(pos);
-                states[xPos][yPos][zPos] = state;
+                states[index] = state;
             }
             return state;
         }
@@ -85,11 +88,12 @@ public class CachingBlockLookup
         }
         else
         {
-            BlockState state = states[xPos][yPos][zPos];
+            final int index = (xPos * 5 + yPos) * 5 + zPos;
+            BlockState state = states[index];
             if (state == null)
             {
                 state = world.getBlockState(temp.set(x, y, z));
-                states[xPos][yPos][zPos] = state;
+                states[index] = state;
             }
 
             return state;
@@ -102,16 +106,7 @@ public class CachingBlockLookup
      */
     public void resetToNextPos(final BlockPos next)
     {
-        for (int i = 0; i < 5; i++)
-        {
-            for (int j = 0; j < 5; j++)
-            {
-                for (int k = 0; k < 5; k++)
-                {
-                    states[i][j][k] = null;
-                }
-            }
-        }
+        Arrays.fill(states, null);
 
         centerX = next.getX() + 2;
         centerY = next.getY() + 2;

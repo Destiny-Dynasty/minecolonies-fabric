@@ -27,6 +27,7 @@ import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
 import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.EntityType;
@@ -108,6 +109,12 @@ public final class FabricVanillaCompat
     }
 
     public static Set<Long> getVisibleChunkKeys(final ServerChunkCache source)
+    {
+        return visibleChunkKeys(source);
+    }
+
+    /** Server thread only. Iterate this live view during capture, never retain it in a job. */
+    public static LongSet visibleChunkKeys(final ServerChunkCache source)
     {
         return source.chunkMap.visibleChunkMap.keySet();
     }

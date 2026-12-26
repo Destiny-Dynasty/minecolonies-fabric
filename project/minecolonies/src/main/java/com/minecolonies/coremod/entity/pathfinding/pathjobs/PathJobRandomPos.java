@@ -139,7 +139,7 @@ public class PathJobRandomPos extends AbstractPathJob
     @Override
     protected double computeHeuristic(@NotNull final BlockPos pos)
     {
-        return Math.sqrt(destination.distSqr(new BlockPos(pos.getX(), pos.getY(), pos.getZ())));
+        return Math.sqrt(destination.distSqr(pos));
     }
 
     @Override

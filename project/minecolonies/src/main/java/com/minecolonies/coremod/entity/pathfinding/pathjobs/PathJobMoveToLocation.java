@@ -39,7 +39,7 @@ public class PathJobMoveToLocation extends AbstractPathJob
     {
         super(world, start, end, range, entity);
 
-        this.destination = new BlockPos(end);
+        this.destination = this.end;
     }
 
     /**

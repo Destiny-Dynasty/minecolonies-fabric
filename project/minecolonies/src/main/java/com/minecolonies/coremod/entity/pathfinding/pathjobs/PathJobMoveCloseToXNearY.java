@@ -42,8 +42,8 @@ public class PathJobMoveCloseToXNearY extends AbstractPathJob
                                     final boolean verticalConstructionReach)
     {
         super(world, start, desiredPosition, searchRange, new PathResult<PathJobMoveCloseToXNearY>(), entity);
-        this.desiredPosition = desiredPosition;
-        this.nearbyPosition = nearbyPosition;
+        this.desiredPosition = desiredPosition.immutable();
+        this.nearbyPosition = nearbyPosition.immutable();
         this.distanceToDesired = distanceToDesired;
         this.eyeHeight = entity.getEyeHeight();
         this.initialFeetPosition = entity.position();

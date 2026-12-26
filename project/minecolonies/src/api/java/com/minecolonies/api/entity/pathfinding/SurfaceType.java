@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -95,7 +96,10 @@ public enum SurfaceType
         }
 
         final VoxelShape shape = blockState.getShape(world, pos);
-        if (shape.max(Direction.Axis.Y) > 1.0)
+        // The canonical full cube already has unit extents. Querying each
+        // axis separately can build five temporary coordinate lists per step.
+        final boolean fullBlock = shape == Shapes.block();
+        if (!fullBlock && shape.max(Direction.Axis.Y) > 1.0)
         {
             return SurfaceType.NOT_PASSABLE;
         }
@@ -116,8 +120,8 @@ public enum SurfaceType
             return SurfaceType.DROPABLE;
         }
 
-        if ((BlockUtils.isAnySolid(blockState) && (shape.max(Direction.Axis.X) - shape.min(Direction.Axis.X)) > 0.75
-               && (shape.max(Direction.Axis.Z) - shape.min(Direction.Axis.Z)) > 0.75)
+        if ((BlockUtils.isAnySolid(blockState) && (fullBlock || (shape.max(Direction.Axis.X) - shape.min(Direction.Axis.X)) > 0.75
+               && (shape.max(Direction.Axis.Z) - shape.min(Direction.Axis.Z)) > 0.75))
               || (blockState.getBlock() == Blocks.SNOW && blockState.getValue(SnowLayerBlock.LAYERS) > 1)
               || block instanceof FloatingCarpetBlock
               || block instanceof CarpetBlock)
