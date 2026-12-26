@@ -138,12 +138,9 @@ public class ColonyBorderMapping
         final int id = getOwningColonyForChunk(chunk);
         if (id == 0)
         {
-            for (final Map<Integer, ColonyBorderOverlay> overlayMap : overlays.values())
+            for (final ColonyBorderOverlay overlay : dimensionOverlays.values())
             {
-                for (final ColonyBorderOverlay overlay : overlayMap.values())
-                {
-                    changed |= overlay.updateChunks(Collections.emptySet(), Collections.singleton(chunk.getPos()));
-                }
+                changed |= overlay.updateChunks(Collections.emptySet(), Collections.singleton(chunk.getPos()));
             }
         }
         else

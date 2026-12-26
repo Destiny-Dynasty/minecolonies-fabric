@@ -112,7 +112,7 @@ public interface IColonyTagCapability
         /**
          * The set of all close colonies. Only relevant in non dynamic claiming.
          */
-        private Set<Integer> colonies = new HashSet<>();
+        private final Set<Integer> colonies = new HashSet<>();
 
         /**
          * The colony owning the chunk. NO_COLONY_ID If none.
@@ -169,7 +169,11 @@ public interface IColonyTagCapability
         @Override
         public void setCloseColonies(final List<Integer> colonies)
         {
-            this.colonies = new HashSet<>(colonies);
+            if (this.colonies.size() != colonies.size() || !this.colonies.containsAll(colonies))
+            {
+                this.colonies.clear();
+                this.colonies.addAll(colonies);
+            }
         }
 
         @Override
@@ -298,7 +302,7 @@ public interface IColonyTagCapability
         @Override
         public List<Integer> getStaticClaimColonies()
         {
-            return new ArrayList<>(colonies);
+            return colonies.isEmpty() ? List.of() : new ArrayList<>(colonies);
         }
 
         @NotNull

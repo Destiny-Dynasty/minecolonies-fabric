@@ -620,17 +620,8 @@ public class Colony implements IColony
      */
     public void updateAttackingPlayers()
     {
-        final List<Player> visitors = new ArrayList<>(visitingPlayers);
-
-        //Clean up visiting player.
-        for (final Player player : visitors)
-        {
-            if (!packageManager.getCloseSubscribers().contains(player))
-            {
-                visitingPlayers.remove(player);
-                attackingPlayers.remove(new AttackingPlayer(player));
-            }
-        }
+        visitingPlayers.removeIf(player -> !packageManager.getCloseSubscribers().contains(player));
+        attackingPlayers.removeIf(attacker -> !packageManager.getCloseSubscribers().contains(attacker.getPlayer()));
 
         for (final AttackingPlayer player : attackingPlayers)
         {
@@ -1044,6 +1035,7 @@ public class Colony implements IColony
         if (eventHandler != null)
         {
             MinecraftForge.EVENT_BUS.unregister(eventHandler);
+            eventHandler = null;
         }
         world = null;
     }
@@ -1685,12 +1677,18 @@ public class Colony implements IColony
         }
     }
 
+    /** A disconnect must also release PvP references without sending a message to the closed connection. */
+    public boolean forgetVisitor(final Player player)
+    {
+        if (!attackingPlayers.isEmpty()) attackingPlayers.removeIf(attacker -> attacker.getPlayer() == player);
+        return visitingPlayers.remove(player);
+    }
+
     @Override
     public void removeVisitingPlayer(final Player player)
     {
-        if (visitingPlayers.contains(player) && MineColonies.getConfig().getServer().sendEnteringLeavingMessages.get())
+        if (forgetVisitor(player) && MineColonies.getConfig().getServer().sendEnteringLeavingMessages.get())
         {
-            visitingPlayers.remove(player);
             if (!this.getImportantMessageEntityPlayers().contains(player))
             {
                 MessageUtils.format(LEAVING_COLONY_MESSAGE, this.getName()).sendTo(player);

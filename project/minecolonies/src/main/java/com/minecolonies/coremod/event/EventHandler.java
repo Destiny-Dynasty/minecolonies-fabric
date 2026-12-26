@@ -99,7 +99,7 @@ public class EventHandler
     /**
      * Player position map for watching chunk entries
      */
-    private static Map<UUID, ChunkPos> playerPositions = new HashMap<>();
+    private static final Map<UUID, ChunkPos> playerPositions = new HashMap<>();
 
     @SubscribeEvent
     public static void onCommandsRegister(final RegisterCommandsEvent event)
@@ -227,6 +227,7 @@ public class EventHandler
         {
             final ServerPlayer player = (ServerPlayer) event.getEntity();
 
+            playerPositions.remove(player.getUUID());
             final LevelChunk newChunk = player.level().getChunk(player.chunkPosition().x, player.chunkPosition().z);
             final IColonyTagCapability closeColonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(newChunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
             if (closeColonyCap != null)
@@ -262,8 +263,6 @@ public class EventHandler
             return;
         }
 
-        playerPositions.put(event.player.getUUID(), chunkPos);
-
         final LevelChunk chunk = world.getChunk(chunkPos.x, chunkPos.z);
 
         if (chunk.isEmpty())
@@ -272,6 +271,7 @@ public class EventHandler
         }
 
         ChunkDataHelper.loadChunk(chunk, world);
+        playerPositions.put(event.player.getUUID(), chunkPos);
 
         Network.getNetwork()
           .sendToPlayer(new UpdateChunkRangeCapabilityMessage(world,
@@ -405,11 +405,12 @@ public class EventHandler
         if (event.getEntity() instanceof ServerPlayer)
         {
             final ServerPlayer player = (ServerPlayer) event.getEntity();
+            playerPositions.remove(player.getUUID());
+            com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob.trackingMap.remove(player);
             for (final IColony colony : IColonyManager.getInstance().getAllColonies())
             {
                 colony.getPackageManager().removeCloseSubscriber(player);
                 colony.getPackageManager().removeImportantColonyPlayer(player);
-                playerPositions.remove(player.getUUID());
             }
         }
     }

@@ -12,6 +12,7 @@ import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.coremod.event.ClientRegistryHandler;
 import com.minecolonies.coremod.event.TextureReloadListener;
 import com.minecolonies.fabric.event.TickEvent;
+import com.minecolonies.fabric.event.level.ChunkEvent;
 import com.minecolonies.fabric.client.event.ClientPlayerNetworkEvent;
 import com.minecolonies.fabric.event.entity.player.ItemTooltipEvent;
 import com.minecolonies.fabric.client.event.RenderLevelStageEvent;
@@ -19,6 +20,7 @@ import com.minecolonies.coremod.client.render.SpearItemTileEntityRenderer;
 import com.minecolonies.api.util.constant.Constants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
@@ -80,6 +82,8 @@ public final class MineColoniesClientFabric implements ClientModInitializer
         registerParticles();
         registerReloadListeners();
 
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) ->
+          MinecraftForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, level)));
         ClientTickEvents.START_CLIENT_TICK.register(client ->
           MinecraftForge.EVENT_BUS.post(new TickEvent.ClientTickEvent(TickEvent.Phase.START)));
         ClientTickEvents.END_CLIENT_TICK.register(client ->

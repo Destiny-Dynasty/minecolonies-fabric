@@ -1,13 +1,11 @@
 package com.minecolonies.fabric.client.network;
 
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.api.colony.permissions.Action;
 import com.minecolonies.api.colony.workorders.WorkOrderType;
 import com.minecolonies.api.entity.citizen.AbstractCivilianEntity;
 import com.minecolonies.api.util.Log;
-import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.apiimp.initializer.ModParticleTypesInitializer;
 import com.minecolonies.coremod.client.render.worldevent.PathfindingDebugRenderer;
 import com.minecolonies.coremod.client.gui.WindowBuildDecoration;
@@ -46,11 +44,9 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.UseAnim;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Rotation;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Random;
@@ -219,24 +215,7 @@ public final class ClientNetworkHooks extends ClientMessageBridge
     public void handleUpdateChunkCapabilityMessage(final ChunkCapData chunkCapData)
     {
         final ClientLevel world = Minecraft.getInstance().level;
-        if (world == null)
-        {
-            return;
-        }
-
-        if (!WorldUtil.isChunkLoaded(world, new ChunkPos(chunkCapData.x, chunkCapData.z)))
-        {
-            ChunkClientDataHelper.addCapData(chunkCapData);
-            return;
-        }
-
-        final LevelChunk chunk = world.getChunk(chunkCapData.x, chunkCapData.z);
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks
-          .getCapability(chunk, com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP, null).orElse(null);
-        if (cap != null && cap.getOwningColony() != chunkCapData.owningColony)
-        {
-            ChunkClientDataHelper.applyCap(chunkCapData, chunk);
-        }
+        if (world != null) ChunkClientDataHelper.receive(world, chunkCapData);
     }
 
     /** Apply a server-sent range of chunk capability updates on the client. */
@@ -244,21 +223,10 @@ public final class ClientNetworkHooks extends ClientMessageBridge
     public void handleUpdateChunkRangeCapabilityMessage(final List<ChunkCapData> caps)
     {
         final ClientLevel world = Minecraft.getInstance().level;
-        if (world == null)
-        {
-            return;
-        }
-
+        if (world == null) return;
         for (final ChunkCapData data : caps)
         {
-            if (!WorldUtil.isChunkLoaded(world, new ChunkPos(data.x, data.z)))
-            {
-                ChunkClientDataHelper.addCapData(data);
-                continue;
-            }
-
-            final LevelChunk chunk = world.getChunk(data.x, data.z);
-            ChunkClientDataHelper.applyCap(data, chunk);
+            ChunkClientDataHelper.receive(world, data);
         }
     }
 

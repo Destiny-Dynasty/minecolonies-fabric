@@ -284,6 +284,7 @@ public class ColonyPackageManager implements IColonyPackageManager
     {
         newSubscribers.remove(player);
         closeSubscribers.remove(player);
+        colony.forgetVisitor(player);
     }
 
     /**

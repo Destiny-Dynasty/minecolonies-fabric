@@ -58,7 +58,11 @@ public class ChunkCapData
         int owning = buffer.readInt();
         int size = buffer.readInt();
 
-        List<Integer> closeColonies = new ArrayList<>();
+        if (size < 0 || size > buffer.readableBytes() / Integer.BYTES)
+        {
+            throw new IllegalArgumentException("Invalid colony count " + size);
+        }
+        final List<Integer> closeColonies = size == 0 ? List.of() : new ArrayList<>(size);
         for (int i = 0; i < size; i++)
         {
             closeColonies.add(buffer.readInt());

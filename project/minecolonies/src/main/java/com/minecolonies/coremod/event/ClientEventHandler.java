@@ -20,6 +20,7 @@ import com.minecolonies.coremod.client.render.worldevent.ColonyBorderRenderer;
 import com.minecolonies.coremod.client.render.worldevent.WorldEventContext;
 import com.minecolonies.coremod.colony.crafting.CustomRecipe;
 import com.minecolonies.coremod.colony.crafting.CustomRecipeManager;
+import com.minecolonies.coremod.util.ChunkClientDataHelper;
 import com.minecolonies.coremod.util.DomumOrnamentumUtils;
 import com.minecolonies.coremod.util.SchemAnalyzerUtil;
 import net.minecraft.ChatFormatting;
@@ -82,6 +83,8 @@ public class ClientEventHandler
     @SubscribeEvent
     public static void onPlayerLogout(@NotNull final ClientPlayerNetworkEvent.LoggingOut event)
     {
+        ChunkClientDataHelper.clear();
+        IColonyManager.getInstance().resetColonyViews();
         ColonyBorderRenderer.cleanup();
         WindowBuildingBrowser.clearCache();
     }
