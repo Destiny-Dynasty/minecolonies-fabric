@@ -1,7 +1,6 @@
 package com.minecolonies.coremod.network;
 
 import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
 import com.google.common.collect.Maps;
 import com.minecolonies.api.network.IMessage;
 import com.minecolonies.api.util.Log;
@@ -44,9 +43,8 @@ import com.minecolonies.fabric.network.NetworkRegistry;
 import com.minecolonies.fabric.network.PacketDistributor;
 import com.minecolonies.fabric.network.simple.SimpleChannel;
 
-import java.util.Arrays;
+import java.util.Collection;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -72,13 +70,7 @@ public class NetworkChannel
      */
     private final Map<Class<? extends IMessage>, Integer> messageTypeToIdMap = Maps.newHashMap();
 
-    /**
-     * Cache of partially received messages, this holds the data untill it is processed.
-     */
-    private final Cache<Integer, Map<Integer, byte[]>> messageCache = CacheBuilder.newBuilder()
-                                                                        .expireAfterAccess(1, TimeUnit.MINUTES)
-                                                                        .concurrencyLevel(8)
-                                                                        .build();
+    private final PacketFragments fragments = new PacketFragments();
 
     /**
      * An atomic counter which keeps track of the split messages that have been send to somewhere from this network node.
@@ -305,7 +297,7 @@ public class NetworkChannel
      */
     public void sendToServer(final IMessage msg)
     {
-        handleSplitting(msg, rawChannel::sendToServer);
+        handleSplitting(msg, PacketFragments.TO_SERVER, rawChannel::sendToServer);
     }
 
     /**
@@ -316,7 +308,7 @@ public class NetworkChannel
      */
     public void sendToPlayer(final IMessage msg, final ServerPlayer player)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.PLAYER.with(() -> player), s));
+        sendToTarget(msg, PacketDistributor.PLAYER.with(() -> player));
     }
 
     /**
@@ -346,7 +338,7 @@ public class NetworkChannel
      */
     public void sendToDimension(final IMessage msg, final ResourceLocation dim)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.DIMENSION.with(() -> ResourceKey.create(Registries.DIMENSION, dim)), s));
+        sendToTarget(msg, PacketDistributor.DIMENSION.with(() -> ResourceKey.create(Registries.DIMENSION, dim)));
     }
 
     /**
@@ -358,7 +350,7 @@ public class NetworkChannel
      */
     public void sendToPosition(final IMessage msg, final com.minecolonies.fabric.network.PacketDistributor.TargetPoint pos)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.NEAR.with(() -> pos), s));
+        sendToTarget(msg, PacketDistributor.NEAR.with(() -> pos));
     }
 
     /**
@@ -368,7 +360,7 @@ public class NetworkChannel
      */
     public void sendToEveryone(final IMessage msg)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.ALL.noArg(), s));
+        sendToTarget(msg, PacketDistributor.ALL.noArg());
     }
 
     /**
@@ -385,7 +377,7 @@ public class NetworkChannel
      */
     public void sendToTrackingEntity(final IMessage msg, final Entity entity)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.TRACKING_ENTITY.with(() -> entity), s));
+        sendToTarget(msg, PacketDistributor.TRACKING_ENTITY.with(() -> entity));
     }
 
     /**
@@ -402,7 +394,7 @@ public class NetworkChannel
      */
     public void sendToTrackingEntityAndSelf(final IMessage msg, final Entity entity)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> entity), s));
+        sendToTarget(msg, PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> entity));
     }
 
     /**
@@ -413,79 +405,73 @@ public class NetworkChannel
      */
     public void sendToTrackingChunk(final IMessage msg, final LevelChunk chunk)
     {
-        handleSplitting(msg, s -> rawChannel.send(PacketDistributor.TRACKING_CHUNK.with(() -> chunk), s));
+        sendToTarget(msg, PacketDistributor.TRACKING_CHUNK.with(() -> chunk));
     }
 
-    /**
-     * Method that handles the splitting of the message into chunks if need be.
-     *
-     * @param msg                  The message to split in question.
-     * @param splitMessageConsumer The consumer that sends away the split parts of the message.
-     */
-    private void handleSplitting(final IMessage msg, final Consumer<IMessage> splitMessageConsumer)
+    private void sendToTarget(final IMessage msg, final PacketDistributor.PacketTarget target)
     {
-        //Get the inner message id and check if it is known.
-        final int messageId = this.messageTypeToIdMap.getOrDefault(msg.getClass(), -1);
+        sendToRecipients(msg, rawChannel.recipients(target));
+    }
+
+    /** Encode identical updates once for the entire audience, including all fragments. */
+    public void sendToPlayers(final IMessage msg, final Collection<ServerPlayer> players)
+    {
+        sendToRecipients(msg, rawChannel.subscribed(players));
+    }
+
+    private void sendToRecipients(final IMessage msg, final Collection<ServerPlayer> recipients)
+    {
+        if (!recipients.isEmpty())
+        {
+            handleSplitting(msg, PacketFragments.TO_CLIENT, part -> rawChannel.sendEncoded(recipients, part));
+        }
+    }
+
+    private void handleSplitting(final IMessage msg, final int limit, final Consumer<IMessage> send)
+    {
+        final int messageId = messageTypeToIdMap.getOrDefault(msg.getClass(), -1);
         if (messageId == -1)
         {
             throw new IllegalArgumentException("The message is unknown to this channel!");
         }
 
-        //Write the message into a buffer and copy that buffer into a byte array for processing.
         final ByteBuf buffer = Unpooled.buffer();
-        final FriendlyByteBuf innerFriendlyByteBuf = new FriendlyByteBuf(buffer);
-        msg.toBytes(innerFriendlyByteBuf);
-        final byte[] data = new byte[buffer.readableBytes()];
-        buffer.getBytes(buffer.readerIndex(), data);
-        buffer.release();
-
-        //Some tracking variables.
-        //Max packet size: 90% of maximum.
-        final int max_packet_size = 943718; //This is 90% of max packet size.
-        //The current index in the data array.
-        int currentIndex = 0;
-        //The current index for the split packets.
-        int packetIndex = 0;
-        //The communication id.
-        final int comId = messageCounter.getAndIncrement();
-
-        // Even an empty message needs an envelope so the receiver can finish
-        // the reassembly transaction and invoke its handler.
-        if (data.length == 0)
+        try
         {
-            splitMessageConsumer.accept(new SplitPacketMessage(comId, 0, true, messageId, new byte[0]));
-            return;
+            msg.toBytes(new FriendlyByteBuf(buffer));
+            final int id = messageCounter.getAndIncrement();
+            int index = 0;
+            // An empty inner message still has one envelope. Copy only the current
+            // fragment, never the full serialized message followed by its slices.
+            do
+            {
+                if (index == 1) messagesTypes.get(messageId).onSplitting(index);
+                final byte[] bytes = new byte[Math.min(limit, buffer.readableBytes())];
+                buffer.readBytes(bytes);
+                send.accept(new SplitPacketMessage(id, index++, !buffer.isReadable(), messageId, bytes));
+            } while (buffer.isReadable());
         }
-
-        //Loop while data is available.
-        while (currentIndex < data.length)
+        finally
         {
-            //Tell the network message entry that we are splitting a packet.
-            this.getMessagesTypes().get(messageId).onSplitting(packetIndex);
-
-            final int extra = Math.min(max_packet_size, data.length - currentIndex);
-            //Extract the sub data array.
-            final byte[] subPacketData = Arrays.copyOfRange(data, currentIndex, currentIndex + extra);
-
-            //Construct the wrapping packet.
-            final SplitPacketMessage splitPacketMessage = new SplitPacketMessage(comId, packetIndex++, (currentIndex + extra) >= data.length, messageId, subPacketData);
-
-            //Send the wrapping packet.
-            splitMessageConsumer.accept(splitPacketMessage);
-
-            //Move our working index.
-            currentIndex += extra;
+            buffer.release();
         }
     }
 
-    /**
-     * Gives access to the cache of messages that are being received.
-     *
-     * @return The message cache.
-     */
+    public PacketFragments fragments()
+    {
+        return fragments;
+    }
+
+    /** Compatibility inspector for clientbound split packets. */
     public Cache<Integer, Map<Integer, byte[]>> getMessageCache()
     {
-        return messageCache;
+        return fragments.clientCache();
+    }
+
+    /** Include every sender when checking that a completed message was released. */
+    public boolean hasPendingMessage(final int id)
+    {
+        return fragments.pending(id);
     }
 
     /**

@@ -1,7 +1,5 @@
 package com.minecolonies.coremod.network.messages.splitting;
 
-import com.google.common.collect.Maps;
-import com.google.common.primitives.Bytes;
 import com.minecolonies.api.network.IMessage;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.Network;
@@ -11,9 +9,6 @@ import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
 import com.minecolonies.fabric.LogicalSide;
 import com.minecolonies.fabric.network.NetworkEvent;
-
-import java.util.Map;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Represents a class that wrappers other messages in byte form and is used to split the wrapped messages data into several chunks.
@@ -84,84 +79,52 @@ public class SplitPacketMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
+        final NetworkChannel channel = Network.getNetwork();
+        final NetworkChannel.NetworkingMessageEntry<?> entry = channel.getMessagesTypes().get(innerMessageId);
+        if (entry == null)
+        {
+            Log.getLogger().error("Unknown MineColonies inner packet id {}", innerMessageId);
+            return;
+        }
+
+        final LogicalSide origin = ctxIn.getDirection().getOriginationSide();
+        final boolean toServer = origin == LogicalSide.CLIENT;
+        final byte[] data = channel.fragments().accept(toServer, ctxIn.getSender() == null ? null : ctxIn.getSender().getUUID(),
+          communicationId, innerMessageId, packetIndex, terminator, payload);
+        if (data == null) return;
+
+        final IMessage message = entry.getCreator().get();
+        if (origin == message.getExecutionSide())
+        {
+            Log.getLogger().warn("Receiving {} at wrong side!", message.getClass().getName());
+            return;
+        }
+
+        final ByteBuf buffer = Unpooled.wrappedBuffer(data);
         try
         {
-            //Sync on the message cache since this is still on the Netty thread.
-            synchronized (Network.getNetwork().getMessageCache())
-            {
-                Network.getNetwork().getMessageCache().get(this.communicationId, Maps::newConcurrentMap).put(this.packetIndex, this.payload);
-            }
+            message.fromBytes(new FriendlyByteBuf(buffer));
+        }
+        catch (final Exception e)
+        {
+            Log.getLogger().error("Failed to decode {}", message.getClass().getName(), e);
+            return;
+        }
+        finally
+        {
+            buffer.release();
+        }
 
-            if (!this.terminator)
-            {
-                //We are not the last message stop executing.
-                return;
-            }
-
-            // Copy and remove the completed transaction while synchronized.
-            // Keeping completed envelopes in the cache would leak one entry
-            // for every packet sequence sent during the server lifetime.
-            final byte[] packetData;
-            synchronized (Network.getNetwork().getMessageCache())
-            {
-                final Map<Integer, byte[]> chunks = Network.getNetwork().getMessageCache().get(this.communicationId, Maps::newConcurrentMap);
-                packetData = chunks.entrySet()
-                                   .stream()
-                                   .sorted(Map.Entry.comparingByKey())
-                                   .map(Map.Entry::getValue)
-                                   .reduce(new byte[0], Bytes::concat);
-                Network.getNetwork().getMessageCache().invalidate(this.communicationId);
-            }
-
-            //Grab the entry from the inner message id.
-            final NetworkChannel.NetworkingMessageEntry<?> messageEntry = Network.getNetwork().getMessagesTypes().get(this.innerMessageId);
-            if (messageEntry == null)
-            {
-                Log.getLogger().error("Unknown MineColonies inner packet id {}", this.innerMessageId);
-                return;
-            }
-
-            //Create a message.
-            final IMessage message = messageEntry.getCreator().get();
-
-            //Create a new buffer that reads from the packet data and then deserialize the inner message.
-            final ByteBuf buffer = Unpooled.wrappedBuffer(packetData);
+        ctxIn.enqueueWork(() ->
+        {
             try
             {
-                message.fromBytes(new FriendlyByteBuf(buffer));
+                message.onExecute(ctxIn, toServer);
             }
-            catch (Exception e)
+            catch (final Exception e)
             {
-                Log.getLogger().error("Packet error:", e);
-                buffer.release();
-                return;
+                Log.getLogger().error("Failed to handle {}", message.getClass().getName(), e);
             }
-
-            buffer.release();
-
-            //Execute the message.
-            final LogicalSide packetOrigin = ctxIn.getDirection().getOriginationSide();
-            if (message.getExecutionSide() != null && packetOrigin.equals(message.getExecutionSide()))
-            {
-                Log.getLogger().warn("Receving {} at wrong side!", message.getClass().getName());
-                return;
-            }
-            // boolean param MUST equals true if packet arrived at logical server
-            ctxIn.enqueueWork(() ->
-            {
-                try
-                {
-                    message.onExecute(ctxIn, packetOrigin.equals(LogicalSide.CLIENT));
-                }
-                catch (Exception e)
-                {
-                    Log.getLogger().error("Packet error:" ,e);
-                }
-            });
-        }
-        catch (ExecutionException e)
-        {
-            Log.getLogger().error("Failed to handle split packet.", e);
-        }
+        });
     }
 }

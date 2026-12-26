@@ -20,7 +20,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.server.ServerLifecycleHooks;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -151,25 +151,43 @@ public final class SimpleChannel
     /** Send a message to a Forge-shaped Fabric target descriptor. */
     public void send(final PacketDistributor.PacketTarget target, final Object message)
     {
-        if (target == null)
-        {
-            throw new IllegalArgumentException("Packet target cannot be null");
-        }
+        sendEncoded(recipients(target), message);
+    }
 
+    /** Snapshot the interested recipients once, before serializing the inner message. */
+    public Collection<ServerPlayer> recipients(final PacketDistributor.PacketTarget target)
+    {
+        Objects.requireNonNull(target, "target");
         final MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
-        if (server == null)
+        if (server == null) return List.of();
+        if (target.kind() == PacketDistributor.TargetKind.PLAYER)
         {
-            Log.getLogger().debug("Skipping MineColonies packet {} because no server is active", id);
-            return;
+            return target.value() instanceof ServerPlayer player && ServerPlayNetworking.canSend(player, id) ? List.of(player) : List.of();
         }
+        if (server.getPlayerCount() == 0) return List.of();
+        return subscribed(playersFor(server, target));
+    }
 
-        final byte[] payload = encode(message);
-        for (final ServerPlayer player : playersFor(server, target))
+    public Collection<ServerPlayer> subscribed(final Collection<ServerPlayer> players)
+    {
+        if (players.isEmpty()) return List.of();
+        final List<ServerPlayer> result = new ArrayList<>(players.size());
+        for (final ServerPlayer player : players)
         {
-            if (player != null && ServerPlayNetworking.canSend(player, id))
-            {
-                ServerPlayNetworking.send(player, id, new FriendlyByteBuf(Unpooled.wrappedBuffer(Arrays.copyOf(payload, payload.length))));
-            }
+            if (player != null && ServerPlayNetworking.canSend(player, id)) result.add(player);
+        }
+        return result;
+    }
+
+    public void sendEncoded(final Collection<ServerPlayer> recipients, final Object message)
+    {
+        if (recipients.isEmpty()) return;
+        final byte[] payload = encode(message);
+        for (final ServerPlayer player : recipients)
+        {
+            // Each connection owns an independent reader index and ref count.
+            // No code writes to the encoded bytes after this point.
+            ServerPlayNetworking.send(player, id, new FriendlyByteBuf(Unpooled.wrappedBuffer(payload)));
         }
     }
 

@@ -2648,7 +2648,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "AssignUnassign message did not assign the residence citizen");
             helper.assertTrue(citizen.getHomeBuilding() == residence,
               "AssignUnassign message did not update the citizen home building");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(assignCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(assignCommunicationId),
               "AssignUnassign assignment envelope remained in the split-packet cache");
             final int unassignCommunicationId = 0x41534855;
             dispatchServerMessage(channel, server, owner, messageId, unassignCommunicationId,
@@ -2660,7 +2660,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "AssignUnassign message did not remove the residence citizen");
                 helper.assertTrue(citizen.getHomeBuilding() == null,
                   "AssignUnassign message did not clear the citizen home building");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(unassignCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(unassignCommunicationId),
                   "AssignUnassign removal envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -7301,7 +7301,7 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         helper.assertTrue(pathClientWork.size() == 1,
           "Completed S2C path-debug message did not enqueue exactly one client handler");
-        helper.assertTrue(channel.getMessageCache().getIfPresent(pathCommunicationId) == null,
+        helper.assertTrue(!channel.hasPendingMessage(pathCommunicationId),
           "Completed S2C path-debug packet was not removed from the cache");
         pathClientWork.remove(0).run();
         helper.assertTrue(pathClientWork.isEmpty(),
@@ -7324,7 +7324,7 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         helper.assertTrue(pathClientWork.size() == 1,
           "Completed S2C reached-path message did not enqueue exactly one client handler");
-        helper.assertTrue(channel.getMessageCache().getIfPresent(reachedCommunicationId) == null,
+        helper.assertTrue(!channel.hasPendingMessage(reachedCommunicationId),
           "Completed S2C reached-path packet was not removed from the cache");
         pathClientWork.remove(0).run();
         helper.assertTrue(pathClientWork.isEmpty(),
@@ -7373,7 +7373,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             secondEnvelope.release();
         }
         helper.assertTrue(clientWork.isEmpty(), "A non-final S2C split chunk scheduled the inner handler");
-        helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) != null,
+        helper.assertTrue(channel.hasPendingMessage(communicationId),
           "Out-of-order S2C split chunk was not retained for reassembly");
 
         final FriendlyByteBuf firstEnvelope = new FriendlyByteBuf(Unpooled.wrappedBuffer(
@@ -7391,7 +7391,7 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Completed S2C split message did not enqueue exactly one client-side handler");
         helper.assertTrue(IColonyManager.getInstance().getServerUUID().equals(previousServerUuid),
           "S2C handler ran before the client executor drained its queue");
-        helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+        helper.assertTrue(!channel.hasPendingMessage(communicationId),
           "Completed S2C split packet was not removed from the cache");
         clientWork.remove(0).run();
         helper.assertTrue(IColonyManager.getInstance().getServerUUID().equals(expectedServerUuid),
@@ -7484,7 +7484,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C colony-view removal did not enqueue exactly one client handler");
             helper.assertTrue(manager.getColonyView(colonyId, level.dimension()) != null,
               "S2C colony-view removal ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C colony-view removal remained in the split-packet cache");
             clientWork.remove(0).run();
             helper.assertTrue(manager.getColonyView(colonyId, level.dimension()) == null,
@@ -7517,7 +7517,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "Completed S2C colony-view subscription did not enqueue exactly one client handler");
                 helper.assertTrue(manager.getColonyView(colonyId, level.dimension()) == null,
                   "S2C colony-view subscription ran before the client executor drained its queue");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(subscriptionCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(subscriptionCommunicationId),
                   "Completed S2C colony-view subscription remained in the split-packet cache");
                 clientWork.clear();
             }
@@ -7594,7 +7594,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C building-view update did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getBuilding(townHall) == null,
               "S2C building-view update ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(addCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(addCommunicationId),
               "Completed S2C building-view update remained in the split-packet cache");
             clientWork.remove(0).run();
             helper.assertTrue(colonyView.getBuilding(townHall) != null,
@@ -7619,7 +7619,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C building removal did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getBuilding(townHall) != null,
               "S2C building removal ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C building removal remained in the split-packet cache");
 
             helper.assertTrue(colonyView.getBuilding(townHall) != null,
@@ -7701,7 +7701,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C work-order update did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getWorkOrders().isEmpty(),
               "S2C work-order update ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C work-order update remained in the split-packet cache");
 
             clientWork.remove(0).run();
@@ -7728,7 +7728,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C work-order removal did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getWorkOrders().size() == 1,
               "S2C work-order removal ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
               "Completed S2C work-order removal remained in the split-packet cache");
         }
         finally
@@ -7812,7 +7812,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C citizen-view update did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getCitizen(citizenId) == null,
               "S2C citizen-view update ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C citizen-view update remained in the split-packet cache");
 
             clientWork.remove(0).run();
@@ -7838,7 +7838,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C citizen removal did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getCitizen(citizenId) == citizenView,
               "S2C citizen removal ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
               "Completed S2C citizen removal remained in the split-packet cache");
         }
         finally
@@ -7926,7 +7926,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C visitor-view update did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getVisitor(visitorId) == null,
               "S2C visitor-view update ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C visitor-view update remained in the split-packet cache");
 
             clientWork.remove(0).run();
@@ -7953,7 +7953,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C visitor refresh did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getVisitor(visitorId) == visitorView,
               "S2C visitor refresh ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(refreshCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(refreshCommunicationId),
               "Completed S2C visitor refresh remained in the split-packet cache");
             clientWork.remove(0).run();
             helper.assertTrue(colonyView.getVisitor(visitorId) == null,
@@ -8036,7 +8036,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Completed S2C research-manager update did not enqueue exactly one client handler");
             helper.assertTrue(colonyView.getResearchManager().getResearchTree().getResearch(branch, researchId) == null,
               "S2C research-manager update ran before the client executor drained its queue");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C research-manager update remained in the split-packet cache");
 
             clientWork.remove(0).run();
@@ -8137,7 +8137,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   && farmField.getFieldStage() == FarmField.Stage.HOED
                   && farmField.getRadius(Direction.EAST) == 2),
               "S2C farm-field update changed the client view before executor dispatch");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "Completed S2C farm-field update remained in the split-packet cache");
 
             clientWork.remove(0).run();
@@ -8200,7 +8200,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue("C2S Routed Colony".equals(colony.getName()),
               "C2S envelope did not execute the Town Hall rename handler: " + colony.getName());
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "C2S envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -8258,7 +8258,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               && "C2S Renamed Town Hall".equals(renamedTownHall.getCustomName()),
               "HutRename message did not rename the resolved building: "
                 + (renamedTownHall == null ? null : renamedTownHall.getCustomName()));
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "HutRename envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -8305,11 +8305,11 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ColonyStructureStyle message did not update the structure pack: " + colony.getStructurePack());
             helper.assertTrue("c2s_texture_style".equals(colony.getTextureStyleId()),
               "ColonyTextureStyle message did not update the texture style: " + colony.getTextureStyleId());
-            helper.assertTrue(channel.getMessageCache().getIfPresent(nameCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(nameCommunicationId),
               "ColonyNameStyle envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(structureCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(structureCommunicationId),
               "ColonyStructureStyle envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(textureCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(textureCommunicationId),
               "ColonyTextureStyle envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -8365,11 +8365,11 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(colony.getColonyFlag().equals(patterns),
               "ColonyFlagChange message did not preserve the selected banner patterns: "
                 + colony.getColonyFlag());
-            helper.assertTrue(channel.getMessageCache().getIfPresent(housingCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(housingCommunicationId),
               "ToggleHousing envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(jobCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(jobCommunicationId),
               "ToggleJob envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(flagCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(flagCommunicationId),
               "ColonyFlagChange envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -8426,7 +8426,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(permissions.hasPermission(targetRank, targetAction) == expectedPermission,
                   "Permission envelope did not change ACCESS_HUTS for the selected rank");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(communicationId),
                   "Permission envelope remained in the split-packet cache");
 
                 final int viewMessageId = findMessageId(channel, PermissionsMessage.View.class);
@@ -8449,7 +8449,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "Completed S2C permissions update did not enqueue exactly one client handler");
                 helper.assertTrue(colonyView.getPermissions().getRanks().isEmpty(),
                   "S2C permissions update ran before the client executor drained its queue");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(viewCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(viewCommunicationId),
                   "Completed S2C permissions update remained in the split-packet cache");
                 clientWork.remove(0).run();
                 final var clientNeutralRank = colonyView.getPermissions().getRankNeutral();
@@ -8521,7 +8521,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(permissions.getRanks().values().stream().noneMatch(rank -> rank.getName().equals(deniedRankName)),
               "Unauthorized AddRank envelope created a colony rank");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(deniedRankCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(deniedRankCommunicationId),
               "Denied AddRank envelope remained in the split-packet cache");
 
             final String rankName = "Automated C2S Rank";
@@ -8534,7 +8534,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 final var testRank = permissions.getRanks().values().stream()
                   .filter(rank -> rank.getName().equals(rankName)).findFirst().orElse(null);
                 helper.assertTrue(testRank != null, "Authorized AddRank envelope did not create the requested rank");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(addRankCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(addRankCommunicationId),
                   "AddRank envelope remained in the split-packet cache");
 
                 final UUID fakePlayerId = UUID.randomUUID();
@@ -8553,9 +8553,9 @@ public final class MineColoniesGameTests implements FabricGameTest
                       "Authorized AddPlayerOrFakePlayer envelope did not add the fake player");
                     helper.assertTrue(permissions.getRank(invitee).getId() == permissions.getRankNeutral().getId(),
                       "New AddPlayer entry did not start at the neutral rank");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(addPlayerCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(addPlayerCommunicationId),
                       "AddPlayer envelope remained in the split-packet cache");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(addFakePlayerCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(addFakePlayerCommunicationId),
                       "AddPlayerOrFakePlayer envelope remained in the split-packet cache");
 
                     final int changeRankCommunicationId = 0x504D1005;
@@ -8566,7 +8566,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                     {
                         helper.assertTrue(permissions.getRank(invitee).getId() == testRank.getId(),
                           "ChangePlayerRank envelope did not assign the requested rank");
-                        helper.assertTrue(channel.getMessageCache().getIfPresent(changeRankCommunicationId) == null,
+                        helper.assertTrue(!channel.hasPendingMessage(changeRankCommunicationId),
                           "ChangePlayerRank envelope remained in the split-packet cache");
 
                         final boolean subscriber = !testRank.isSubscriber();
@@ -8583,9 +8583,9 @@ public final class MineColoniesGameTests implements FabricGameTest
                               "SetSubscriber envelope did not update the rank subscription state");
                             helper.assertTrue(testRank.isHostile() && !testRank.isColonyManager(),
                               "EditRankType envelope did not convert the rank to hostile");
-                            helper.assertTrue(channel.getMessageCache().getIfPresent(setSubscriberCommunicationId) == null,
+                            helper.assertTrue(!channel.hasPendingMessage(setSubscriberCommunicationId),
                               "SetSubscriber envelope remained in the split-packet cache");
-                            helper.assertTrue(channel.getMessageCache().getIfPresent(editRankTypeCommunicationId) == null,
+                            helper.assertTrue(!channel.hasPendingMessage(editRankTypeCommunicationId),
                               "EditRankType envelope remained in the split-packet cache");
 
                             final Colony reloaded = Colony.loadColony(colony.getColonyTag().copy(), level);
@@ -8614,9 +8614,9 @@ public final class MineColoniesGameTests implements FabricGameTest
                                   "RemovePlayer envelope did not remove the hostile-ranked online player");
                                 helper.assertTrue(!permissions.getPlayers().containsKey(fakePlayerId),
                                   "RemovePlayer envelope did not remove the neutral fake player");
-                                helper.assertTrue(channel.getMessageCache().getIfPresent(removeInviteeCommunicationId) == null,
+                                helper.assertTrue(!channel.hasPendingMessage(removeInviteeCommunicationId),
                                   "RemovePlayer envelope for the online player remained in the split-packet cache");
-                                helper.assertTrue(channel.getMessageCache().getIfPresent(removeFakePlayerCommunicationId) == null,
+                                helper.assertTrue(!channel.hasPendingMessage(removeFakePlayerCommunicationId),
                                   "RemovePlayer envelope for the fake player remained in the split-packet cache");
 
                                 final int removeRankCommunicationId = 0x504D1010;
@@ -8627,7 +8627,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                                 {
                                     helper.assertTrue(!permissions.getRanks().containsKey(testRank.getId()),
                                       "RemoveRank envelope did not remove the non-initial rank");
-                                    helper.assertTrue(channel.getMessageCache().getIfPresent(removeRankCommunicationId) == null,
+                                    helper.assertTrue(!channel.hasPendingMessage(removeRankCommunicationId),
                                       "RemoveRank envelope remained in the split-packet cache");
                                     helper.succeed();
                                 });
@@ -8685,11 +8685,11 @@ public final class MineColoniesGameTests implements FabricGameTest
               "HireSpies message did not enable colony spies");
             helper.assertTrue(owner.getInventory().countItem(Items.GOLD_INGOT) == 0,
               "HireSpies message did not consume the gold cost");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(helpCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(helpCommunicationId),
               "ToggleHelp envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(colorCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(colorCommunicationId),
               "TeamColonyColorChange envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(spiesCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(spiesCommunicationId),
               "HireSpies envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -8732,9 +8732,9 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ChangeFreeToInteractBlock message did not add the free block");
             helper.assertTrue(colonyData.getFreePositions().contains(freePosition),
               "ChangeFreeToInteractBlock message did not add the free position");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(addBlockCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(addBlockCommunicationId),
               "ChangeFreeToInteractBlock block-add envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(addPositionCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(addPositionCommunicationId),
               "ChangeFreeToInteractBlock position-add envelope remained in the split-packet cache");
             final int removeBlockCommunicationId = 0x46524952;
             final int removePositionCommunicationId = 0x46524953;
@@ -8750,9 +8750,9 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "ChangeFreeToInteractBlock message did not remove the free block");
                 helper.assertTrue(!colonyData.getFreePositions().contains(freePosition),
                   "ChangeFreeToInteractBlock message did not remove the free position");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeBlockCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeBlockCommunicationId),
                   "ChangeFreeToInteractBlock block-remove envelope remained in the split-packet cache");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removePositionCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removePositionCommunicationId),
                   "ChangeFreeToInteractBlock position-remove envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -8815,7 +8815,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(builder.getPickUpPriority() == initialPriority + 1,
               "ChangeDeliveryPriority message did not increase the Builder priority: "
                 + builder.getPickUpPriority());
-            helper.assertTrue(channel.getMessageCache().getIfPresent(increaseCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(increaseCommunicationId),
               "ChangeDeliveryPriority increase envelope remained in the split-packet cache");
             dispatchServerMessage(channel, server, owner, messageId, decreaseCommunicationId,
               new ChangeDeliveryPriorityMessage(colony.getDimension(), colony.getID(), builderPos, false));
@@ -8824,7 +8824,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 helper.assertTrue(builder.getPickUpPriority() == initialPriority,
                   "ChangeDeliveryPriority message did not decrease the Builder priority: "
                     + builder.getPickUpPriority());
-                helper.assertTrue(channel.getMessageCache().getIfPresent(decreaseCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(decreaseCommunicationId),
                   "ChangeDeliveryPriority decrease envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -8906,7 +8906,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 + storedCount);
             helper.assertTrue(owner.getInventory().countItem(Items.COBBLESTONE) == 0,
               "TransferItemsRequest message did not remove the transferred items from the owner");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "TransferItemsRequest envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -8970,7 +8970,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(stockModule.isStocked(stockStack),
               "AddMinimumStock message did not register the Builder minimum-stock item");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(addCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(addCommunicationId),
               "AddMinimumStock envelope remained in the split-packet cache");
             final int removeCommunicationId = 0x4D535452;
             dispatchServerMessage(channel, server, owner, removeMessageId, removeCommunicationId,
@@ -8980,7 +8980,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(!stockModule.isStocked(stockStack),
                   "RemoveMinimumStock message did not remove the Builder minimum-stock item");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                   "RemoveMinimumStock envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -9032,7 +9032,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "WorkOrderChange priority update removed the work order");
             helper.assertTrue(order.getPriority() == 7,
               "WorkOrderChange message did not update the work-order priority");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(priorityCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(priorityCommunicationId),
               "WorkOrderChange priority envelope remained in the split-packet cache");
             final int removeCommunicationId = 0x574F524D;
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId,
@@ -9041,7 +9041,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(colony.getWorkManager().getWorkOrder(order.getID()) == null,
                   "WorkOrderChange remove message did not remove the work order");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                   "WorkOrderChange remove envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -9087,7 +9087,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue("Urban Savanna".equals(building.getStructurePack()),
               "BuildingSetStyle message did not update the deconstructed building style: "
                 + building.getStructurePack());
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "BuildingSetStyle envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9139,11 +9139,11 @@ public final class MineColoniesGameTests implements FabricGameTest
               "FarmFieldUpdateSeed message did not update the seed: " + field.getSeed());
             helper.assertTrue(field.getRadius(Direction.EAST) == 3,
               "FarmFieldPlotResize message did not update the east radius: " + field.getRadius(Direction.EAST));
-            helper.assertTrue(channel.getMessageCache().getIfPresent(registrationCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(registrationCommunicationId),
               "FarmFieldRegistration envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(seedCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(seedCommunicationId),
               "FarmFieldUpdateSeed envelope remained in the split-packet cache");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(resizeCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(resizeCommunicationId),
               "FarmFieldPlotResize envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9231,7 +9231,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(fields.assignManually(),
               "AssignmentMode message did not enable manual Farmer field assignment");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(modeCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(modeCommunicationId),
               "AssignmentMode envelope remained in the split-packet cache");
             dispatchServerMessage(channel, server, owner, assignId, assignCommunicationId,
               new AssignFieldMessage(colony.getDimension(), colony.getID(), farmerPos, field, true, moduleId));
@@ -9242,7 +9242,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "AssignField message did not assign the FarmField to the Farmer");
                 helper.assertTrue(farmer.getID().equals(field.getBuildingId()),
                   "AssignField message stored the wrong Farmer owner: " + field.getBuildingId());
-                helper.assertTrue(channel.getMessageCache().getIfPresent(assignCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(assignCommunicationId),
                   "AssignField envelope remained in the split-packet cache");
                 dispatchServerMessage(channel, server, owner, assignId, freeCommunicationId,
                   new AssignFieldMessage(colony.getDimension(), colony.getID(), farmerPos, field, false, moduleId));
@@ -9251,7 +9251,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 {
                     helper.assertTrue(fields.getOwnedFields().isEmpty() && !field.isTaken(),
                       "AssignField message did not free the FarmField");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(freeCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(freeCommunicationId),
                       "AssignField free envelope remained in the split-packet cache");
                     helper.succeed();
                 });
@@ -9323,7 +9323,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(!farmer.requestFertilizer(),
               "TriggerSetting message did not disable Farmer fertilizer requests");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "TriggerSetting envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9387,7 +9387,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(!builderHut.getPositionedTags().getOrDefault(BlockPos.ZERO, java.util.List.of())
                 .contains("deactivated"),
               "ReactivateBuilding message left the hut marked as deactivated");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "ReactivateBuilding envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9458,7 +9458,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(entityList.isEntityInList(entity),
               "AssignFilterableEntity message did not add the guard entity filter");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(assignCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(assignCommunicationId),
               "AssignFilterableEntity add envelope remained in the split-packet cache");
             final int removeCommunicationId = 0x45464C52;
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId,
@@ -9468,7 +9468,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(!entityList.isEntityInList(entity),
                   "AssignFilterableEntity message did not remove the guard entity filter");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                   "AssignFilterableEntity remove envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -9540,7 +9540,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(oreList.isItemInList(ore),
               "AssignFilterableItem message did not add the smeltery ore filter");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(addCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(addCommunicationId),
               "AssignFilterableItem add envelope remained in the split-packet cache");
             final int removeCommunicationId = 0x49464C52;
             dispatchServerMessage(channel, server, owner, assignMessageId, removeCommunicationId,
@@ -9550,7 +9550,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(!oreList.isItemInList(ore),
                   "AssignFilterableItem message did not remove the smeltery ore filter");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                   "AssignFilterableItem remove envelope remained in the split-packet cache");
                 final int readdCommunicationId = 0x49464C53;
                 dispatchServerMessage(channel, server, owner, assignMessageId, readdCommunicationId,
@@ -9560,7 +9560,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 {
                     helper.assertTrue(oreList.isItemInList(ore),
                       "AssignFilterableItem message did not restore the smeltery ore filter before reset");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(readdCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(readdCommunicationId),
                       "AssignFilterableItem re-add envelope remained in the split-packet cache");
                     final int resetCommunicationId = 0x49464C5A;
                     dispatchServerMessage(channel, server, owner, resetMessageId, resetCommunicationId,
@@ -9570,7 +9570,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                     {
                         helper.assertTrue(!oreList.isItemInList(ore),
                           "ResetFilterableItem message did not restore the smeltery ore-list defaults");
-                        helper.assertTrue(channel.getMessageCache().getIfPresent(resetCommunicationId) == null,
+                        helper.assertTrue(!channel.hasPendingMessage(resetCommunicationId),
                           "ResetFilterableItem envelope remained in the split-packet cache");
                         helper.succeed();
                     });
@@ -9658,7 +9658,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(craftingModule.getRecipes().size() == initialRecipeCount + 1,
               "AddRemoveRecipe message did not add the first Smeltery recipe");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(firstAddCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(firstAddCommunicationId),
               "AddRemoveRecipe first envelope remained in the split-packet cache");
             final int secondAddCommunicationId = 0x43524132;
             dispatchServerMessage(channel, server, owner, addRecipeMessageId, secondAddCommunicationId,
@@ -9667,7 +9667,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(craftingModule.getRecipes().size() == initialRecipeCount + 2,
                   "AddRemoveRecipe message did not add the second Smeltery recipe");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(secondAddCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(secondAddCommunicationId),
                   "AddRemoveRecipe second envelope remained in the split-packet cache");
                 final IToken<?> secondStoredToken = craftingModule.getRecipes().get(initialRecipeCount + 1);
                 final int priorityCommunicationId = 0x43525031;
@@ -9678,7 +9678,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 {
                     helper.assertTrue(craftingModule.getRecipes().get(initialRecipeCount).equals(secondStoredToken),
                       "ChangeRecipePriority message did not move the second Smeltery recipe up");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(priorityCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(priorityCommunicationId),
                       "ChangeRecipePriority envelope remained in the split-packet cache");
                     final int toggleCommunicationId = 0x43525431;
                     dispatchServerMessage(channel, server, owner, toggleRecipeMessageId, toggleCommunicationId,
@@ -9688,7 +9688,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                         final IToken<?> toggledToken = craftingModule.getRecipes().get(initialRecipeCount);
                         helper.assertTrue(craftingModule.isDisabled(toggledToken),
                           "ToggleRecipe message did not disable the selected Smeltery recipe");
-                        helper.assertTrue(channel.getMessageCache().getIfPresent(toggleCommunicationId) == null,
+                        helper.assertTrue(!channel.hasPendingMessage(toggleCommunicationId),
                           "ToggleRecipe disable envelope remained in the split-packet cache");
                         final int untoggleCommunicationId = 0x43525432;
                         dispatchServerMessage(channel, server, owner, toggleRecipeMessageId, untoggleCommunicationId,
@@ -9697,7 +9697,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                         {
                             helper.assertTrue(!craftingModule.isDisabled(toggledToken),
                               "ToggleRecipe message did not re-enable the selected Smeltery recipe");
-                            helper.assertTrue(channel.getMessageCache().getIfPresent(untoggleCommunicationId) == null,
+                            helper.assertTrue(!channel.hasPendingMessage(untoggleCommunicationId),
                               "ToggleRecipe enable envelope remained in the split-packet cache");
                             final int openCommunicationId = 0x43524731;
                             dispatchServerMessage(channel, server, owner, openCraftingMessageId, openCommunicationId,
@@ -9706,7 +9706,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                             {
                                 helper.assertTrue(owner.containerMenu instanceof ContainerCraftingFurnace,
                                   "OpenCraftingGUI message did not open the Fabric furnace crafting menu");
-                                helper.assertTrue(channel.getMessageCache().getIfPresent(openCommunicationId) == null,
+                                helper.assertTrue(!channel.hasPendingMessage(openCommunicationId),
                                   "OpenCraftingGUI envelope remained in the split-packet cache");
                                 owner.closeContainer();
                                 helper.succeed();
@@ -9763,7 +9763,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "GiveTool message stored the wrong building position");
             helper.assertTrue(toolTag.getInt("id") == colony.getID(),
               "GiveTool message stored the wrong colony id");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "GiveTool envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9809,7 +9809,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(owner.containerMenu instanceof ContainerCitizenInventory,
               "OpenInventory message did not open the citizen inventory menu");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "OpenInventory envelope remained in the split-packet cache");
             owner.closeContainer();
             helper.succeed();
@@ -9861,7 +9861,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(colony.getRequestManager().getRequestForToken(requestToken).getState() == RequestState.IN_PROGRESS,
               "UpdateRequestState message did not update the request state");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "UpdateRequestState envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9925,7 +9925,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "BuildPickUp message returned an item without the colony binding");
             helper.assertTrue(pickedUp.getTag().getInt("otherLevel") == building.getBuildingLevel(),
               "BuildPickUp message returned an item without the building level");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "BuildPickUp envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -9969,7 +9969,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ForcePickup message did not register a pickup request type");
             helper.assertTrue(!building.getOpenRequestsByRequestableType().get(TypeConstants.PICKUP).isEmpty(),
               "ForcePickup message did not create an open pickup request");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "ForcePickup envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10040,7 +10040,7 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         helper.runAfterDelay(2, () ->
         {
-            helper.assertTrue(channel.getMessageCache().getIfPresent(sortCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(sortCommunicationId),
               "SortWarehouse envelope remained in the split-packet cache");
             final int upgradeCommunicationId = 0x57555047;
             dispatchServerMessage(channel, server, owner, upgradeMessageId, upgradeCommunicationId,
@@ -10051,7 +10051,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "UpgradeWarehouse message did not increment the storage upgrade");
                 helper.assertTrue(owner.getInventory().countItem(Blocks.EMERALD_BLOCK.asItem()) == 0,
                   "UpgradeWarehouse message did not consume the emerald block");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(upgradeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(upgradeCommunicationId),
                   "UpgradeWarehouse envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -10119,7 +10119,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(stations.getBuildingsToGatherFrom().contains(townHall),
               "EnchanterWorkerSet add message did not register the target building");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(addCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(addCommunicationId),
               "EnchanterWorkerSet add envelope remained in the split-packet cache");
             final int removeCommunicationId = 0x454E4132;
             dispatchServerMessage(channel, server, owner, messageId, removeCommunicationId,
@@ -10128,7 +10128,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(!stations.getBuildingsToGatherFrom().contains(townHall),
                   "EnchanterWorkerSet remove message did not clear the target building");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                   "EnchanterWorkerSet remove envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -10197,7 +10197,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final Stack request = (Stack) postBox.getOpenRequests(-1).iterator().next().getRequest();
             helper.assertTrue(request.getCount() == 3 && request.getMinimumCount() == 3,
               "PostBoxRequest message created the wrong Stack request quantities");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "PostBoxRequest envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10246,7 +10246,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(citizen.shouldRestart(),
               "RestartCitizen message did not schedule the citizen restart");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "RestartCitizen envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10285,7 +10285,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ResourceScrollSaveWarehouseSnapshot message wrote incorrect resource quantities");
             helper.assertTrue("wo-test-hash".equals(tag.getString(NbtTagConstants.TAG_WAREHOUSE_SNAPSHOT_WO_HASH)),
               "ResourceScrollSaveWarehouseSnapshot message did not preserve the work-order hash");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "ResourceScrollSaveWarehouseSnapshot envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10319,7 +10319,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(owner.getInventory().getItem(9).getItem() == Items.COBBLESTONE
                 && owner.getInventory().getItem(9).getCount() == stackCount,
               "SwitchBuildingWithTool message did not move the selected stack to the build-tool slot");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "SwitchBuildingWithTool envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10402,7 +10402,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "PlantationFieldBuildRequest message stored the wrong pack or blueprint path");
             helper.assertTrue(order.getRotation() == Rotation.CLOCKWISE_90.ordinal() && order.isMirrored(),
               "PlantationFieldBuildRequest message lost rotation or mirror state");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "PlantationFieldBuildRequest envelope remained in the split-packet cache");
 
             final int removeCommunicationId = 0x504C4132;
@@ -10412,7 +10412,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 helper.assertTrue(colony.getWorkManager().getWorkOrdersOfType(WorkOrderPlantationField.class)
                     .stream().noneMatch(candidate -> candidate.getLocation().equals(fieldPos)),
                   "PlantationFieldBuildRequest message did not remove the existing field work order");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                   "PlantationFieldBuildRequest removal envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -10522,7 +10522,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ToggleBannerRallyGuards message did not retain the registered guard tower in the active banner");
             helper.assertTrue(guardTower.getRallyLocation() != null,
               "ToggleBannerRallyGuards message did not assign the guard rally location");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(activateCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(activateCommunicationId),
               "ToggleBannerRallyGuards activation envelope remained in the split-packet cache");
 
             final int deactivateCommunicationId = 0x52414C32;
@@ -10534,7 +10534,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "ToggleBannerRallyGuards message did not deactivate the banner");
                 helper.assertTrue(guardTower.getRallyLocation() == null,
                   "ToggleBannerRallyGuards message did not clear the guard rally location");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(deactivateCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(deactivateCommunicationId),
                   "ToggleBannerRallyGuards deactivation envelope remained in the split-packet cache");
 
                 final int removeCommunicationId = 0x52414C33;
@@ -10545,7 +10545,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 {
                     helper.assertTrue(ItemBannerRallyGuards.getGuardTowerLocations(owner.getInventory().getItem(0)).isEmpty(),
                       "RemoveFromRallyingList message did not remove the guard tower");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(removeCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(removeCommunicationId),
                       "RemoveFromRallyingList envelope remained in the split-packet cache");
                     helper.succeed();
                 });
@@ -10615,7 +10615,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 + storedCount);
             helper.assertTrue(owner.getInventory().countItem(Items.COBBLESTONE) == 0,
               "TransferItemsToCitizenRequest message did not remove the transferred items from the owner");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "TransferItemsToCitizenRequest envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10680,7 +10680,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(citizenEntity.blockPosition().equals(expectedSpawn),
               "RecallSingleCitizen message did not teleport the citizen to the Town Hall spawn point: "
                 + citizenEntity.blockPosition() + " expected " + expectedSpawn);
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "RecallSingleCitizen envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10774,7 +10774,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                   "RecallCitizen message did not teleport the assigned citizen to the Builder spawn point: "
                     + (firstRecalledCitizen == null ? "entity missing" : firstRecalledCitizen.blockPosition())
                     + " expected " + expectedSpawn);
-                helper.assertTrue(channel.getMessageCache().getIfPresent(recallCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(recallCommunicationId),
                   "RecallCitizen envelope remained in the split-packet cache");
                 helper.assertTrue(builder.getAllAssignedCitizen().contains(citizen),
                   "RecallCitizen message unexpectedly removed the citizen from the Builder assignment");
@@ -10797,7 +10797,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                       "RecallCitizenHut message did not teleport the assigned citizen to the Builder spawn point: "
                         + (recalledCitizen == null ? "entity missing" : recalledCitizen.blockPosition()) + " expected " + hutExpectedSpawn
                         + " assigned=" + builder.getAllAssignedCitizen().size());
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(hutRecallCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(hutRecallCommunicationId),
                       "RecallCitizenHut envelope remained in the split-packet cache");
                     helper.succeed();
                 });
@@ -10872,7 +10872,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             levels.serializeNBT(after);
             helper.assertTrue(after.getInt("currentLevel") == 2,
               "MinerSetLevel message did not persist the selected level");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "MinerSetLevel envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -10952,7 +10952,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "MinerRepairLevel message did not create a shaft repair work order");
             helper.assertTrue(workOrders.stream().anyMatch(order -> minerPos.equals(order.getMinerBuilding())),
               "MinerRepairLevel repair order was not associated with the Miner");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "MinerRepairLevel envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -11033,7 +11033,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(minerPos.equals(guardTower.getMinePos()),
               "GuardSetMinePos message did not assign the Miner as patrol target");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(setCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(setCommunicationId),
               "GuardSetMinePos assignment envelope remained in the split-packet cache");
             final int clearCommunicationId = 0x474D434C;
             dispatchServerMessage(channel, server, owner, messageId, clearCommunicationId,
@@ -11042,7 +11042,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(guardTower.getMinePos() == null,
                   "GuardSetMinePos clear message did not remove the patrol target");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(clearCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(clearCommunicationId),
                   "GuardSetMinePos clear envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11088,7 +11088,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(registered.isDirty(),
               "MarkBuildingDirty message did not mark the Town Hall dirty");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "MarkBuildingDirty envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -11121,7 +11121,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.runAfterDelay(1, () ->
         {
             helper.assertTrue(!colony.canMoveIn(), "ToggleMoveIn message did not disable move-in");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(disableCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(disableCommunicationId),
               "ToggleMoveIn disable envelope remained in the split-packet cache");
             final int enableCommunicationId = 0x4D4F4E;
             dispatchServerMessage(channel, server, owner, messageId, enableCommunicationId,
@@ -11129,7 +11129,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(colony.canMoveIn(), "ToggleMoveIn message did not re-enable move-in");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(enableCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(enableCommunicationId),
                   "ToggleMoveIn enable envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11176,7 +11176,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.runAfterDelay(1, () ->
         {
             helper.assertTrue(citizen.isPaused(), "PauseCitizen message did not pause the citizen");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(pauseCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(pauseCommunicationId),
               "PauseCitizen pause envelope remained in the split-packet cache");
             final int resumeCommunicationId = 0x50415552;
             dispatchServerMessage(channel, server, owner, messageId, resumeCommunicationId,
@@ -11184,7 +11184,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.startSequence().thenExecuteAfter(1, () ->
             {
                 helper.assertTrue(!citizen.isPaused(), "PauseCitizen message did not resume the citizen");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(resumeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(resumeCommunicationId),
                   "PauseCitizen resume envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11261,7 +11261,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "HireFire message did not assign the Farmer citizen");
             helper.assertTrue(citizen.getJob() instanceof JobFarmer,
               "HireFire message did not create the Farmer job");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(hireCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(hireCommunicationId),
               "HireFire hire envelope remained in the split-packet cache");
             final int fireCommunicationId = 0x46495245;
             dispatchServerMessage(channel, server, owner, messageId, fireCommunicationId,
@@ -11271,7 +11271,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(!workerModule.hasAssignedCitizen(citizen),
                   "HireFire message did not remove the Farmer citizen");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(fireCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(fireCommunicationId),
                   "HireFire fire envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11343,7 +11343,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(workerModule.getHiringMode() == HiringMode.AUTO,
               "BuildingHiringMode message did not enable AUTO mode");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(autoCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(autoCommunicationId),
               "BuildingHiringMode AUTO envelope remained in the split-packet cache");
             final int defaultCommunicationId = 0x484D4445;
             dispatchServerMessage(channel, server, owner, messageId, defaultCommunicationId,
@@ -11353,7 +11353,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(workerModule.getHiringMode() == HiringMode.DEFAULT,
                   "BuildingHiringMode message did not restore DEFAULT mode");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(defaultCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(defaultCommunicationId),
                   "BuildingHiringMode DEFAULT envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11426,7 +11426,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(courierModule.getHiringMode() == HiringMode.AUTO,
               "CourierHiringMode message did not enable AUTO mode");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(autoCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(autoCommunicationId),
               "CourierHiringMode AUTO envelope remained in the split-packet cache");
             final int defaultCommunicationId = 0x43484144;
             dispatchServerMessage(channel, server, owner, messageId, defaultCommunicationId,
@@ -11436,7 +11436,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(courierModule.getHiringMode() == HiringMode.DEFAULT,
                   "CourierHiringMode message did not restore DEFAULT mode");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(defaultCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(defaultCommunicationId),
                   "CourierHiringMode DEFAULT envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11510,7 +11510,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(quarryModule.getHiringMode() == HiringMode.AUTO,
               "QuarryHiringMode message did not enable AUTO mode");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(autoCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(autoCommunicationId),
               "QuarryHiringMode AUTO envelope remained in the split-packet cache");
             final int defaultCommunicationId = 0x51484144;
             dispatchServerMessage(channel, server, owner, messageId, defaultCommunicationId,
@@ -11520,7 +11520,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(quarryModule.getHiringMode() == HiringMode.DEFAULT,
                   "QuarryHiringMode message did not restore DEFAULT mode");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(defaultCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(defaultCommunicationId),
                   "QuarryHiringMode DEFAULT envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11585,7 +11585,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(citizen.getCitizenSkillHandler().getLevel(Skill.Strength) == before + 2,
               "AdjustSkillCitizen message did not increment the Strength skill");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "AdjustSkillCitizen envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -11677,7 +11677,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "C2S research message did not consume the research cost");
             helper.assertTrue(colony.getResearchManager().getResearchTree().getResearchInProgress().size() == 1,
               "C2S research message did not register the selected research as in progress");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "C2S research envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -11752,7 +11752,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "CreateColony message did not select the requested structure pack");
             helper.assertTrue("fundamentals/townhall1.blueprint".equals(hut.getBlueprintPath()),
               "CreateColony message did not preserve the requested blueprint path");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "CreateColony envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -11798,7 +11798,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "ColonyDeleteOwn message did not remove the owner colony");
             helper.assertTrue(IColonyManager.getInstance().getColonyByDimension(colony.getID(), colony.getDimension()) != colony,
               "ColonyDeleteOwn message left the deleted colony instance in the dimension manager");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "ColonyDeleteOwn envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -11845,7 +11845,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             helper.assertTrue(traveler.blockPosition().distManhattan(beforeTeleport) <= 2,
               "Neutral player was teleported to a colony without friendship permission");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(deniedCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(deniedCommunicationId),
               "Denied TeleportToColony envelope remained in the split-packet cache");
             helper.assertTrue(colony.getPermissions().addPlayer(
                 traveler.getGameProfile(), colony.getPermissions().getRankFriend()),
@@ -11858,7 +11858,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(traveler.blockPosition().distManhattan(townHall) <= 12,
                   "Friend TeleportToColony route did not move the player near the Town Hall");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(allowedCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(allowedCommunicationId),
                   "Allowed TeleportToColony envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -11924,7 +11924,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               .count();
             helper.assertTrue(colonyMercenaries >= 4,
               "HireMercenary message did not spawn the expected colony mercenaries: " + colonyMercenaries);
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "HireMercenary envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -12001,7 +12001,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(interaction.responseTriggered,
                   "InteractionResponse message did not reach the citizen handler");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(responseCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(responseCommunicationId),
                   "InteractionResponse envelope remained in the split-packet cache");
                 final int closeCommunicationId = 0x49525443;
                 dispatchServerMessage(channel, server, owner, closeMessageId, closeCommunicationId,
@@ -12010,7 +12010,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                 {
                     helper.assertTrue(interaction.closed,
                       "InteractionClose message did not close the citizen handler");
-                    helper.assertTrue(channel.getMessageCache().getIfPresent(closeCommunicationId) == null,
+                    helper.assertTrue(!channel.hasPendingMessage(closeCommunicationId),
                       "InteractionClose envelope remained in the split-packet cache");
                     level.setChunkForced(townHallChunkX, townHallChunkZ, false);
                     helper.succeed();
@@ -12045,7 +12045,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final AdvancementProgress progress = owner.getAdvancements().getOrStartProgress(advancement);
             helper.assertTrue(progress.isDone(),
               "ClickGuiButtonTrigger message did not complete the matching advancement criterion");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "ClickGuiButtonTrigger envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -12089,7 +12089,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             final AdvancementProgress progress = owner.getAdvancements().getOrStartProgress(advancement);
             helper.assertTrue(progress.isDone(),
               "OpenGuiWindowTrigger message did not complete the matching criterion");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "OpenGuiWindowTrigger envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -12124,7 +12124,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "TransferRecipeCraftingTeaching message did not update the furnace input slot");
             helper.assertTrue(menu.getSlot(0).getItem().getCount() == 1,
               "TransferRecipeCraftingTeaching message did not normalize the furnace input count");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "TransferRecipeCraftingTeaching envelope remained in the split-packet cache");
             owner.closeContainer();
             helper.succeed();
@@ -12164,7 +12164,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Incomplete recipe transfer did not map compact slot 2");
             helper.assertTrue(compactMenu.getSlot(4).getItem().is(Items.POTATO),
               "Incomplete recipe transfer did not map compact slot 3");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(compactCommunicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(compactCommunicationId),
               "Incomplete recipe-transfer envelope remained in the split-packet cache");
 
             final ContainerCrafting completeMenu = new ContainerCrafting(2, owner.getInventory(), true, buildingPos, 0);
@@ -12193,7 +12193,7 @@ public final class MineColoniesGameTests implements FabricGameTest
                     helper.assertTrue(completeMenu.getSlot(slot + 1).getItem().is(expected[slot]),
                       "Complete recipe transfer did not populate crafting slot " + slot);
                 }
-                helper.assertTrue(channel.getMessageCache().getIfPresent(completeCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(completeCommunicationId),
                   "Complete recipe-transfer envelope remained in the split-packet cache");
                 owner.closeContainer();
                 helper.succeed();
@@ -12317,7 +12317,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "BuildRequest message created the wrong work-order type: " + order.getWorkOrderType());
             helper.assertTrue(builderPos.equals(order.getClaimedBy()),
               "BuildRequest message did not assign the requested Builder position");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "BuildRequest envelope remained in the split-packet cache");
 
             final int selectMessageId = findMessageId(channel, BuilderSelectWorkOrderMessage.class);
@@ -12344,7 +12344,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             {
                 helper.assertTrue(job.hasWorkOrder() && job.getWorkOrder() == order,
                   "BuilderSelectWorkOrder message did not assign the selected work order to the citizen");
-                helper.assertTrue(channel.getMessageCache().getIfPresent(selectCommunicationId) == null,
+                helper.assertTrue(!channel.hasPendingMessage(selectCommunicationId),
                   "BuilderSelectWorkOrder envelope remained in the split-packet cache");
                 helper.succeed();
             });
@@ -12418,7 +12418,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "DirectPlace message did not resolve the Town Hall blueprint path: " + hut.getBlueprintPath());
             helper.assertTrue(owner.getInventory().countItem(ModBlocks.blockHutTownHall.asItem()) == 0,
               "DirectPlace message did not consume the Town Hall item");
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "DirectPlace envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -12508,7 +12508,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(order.isMirrored(), "DecorationBuildRequest message lost the mirror flag");
             helper.assertTrue(order.getTargetLevel() == 1,
               "DecorationBuildRequest message created the wrong target level: " + order.getTargetLevel());
-            helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+            helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "DecorationBuildRequest envelope remained in the split-packet cache");
             helper.succeed();
         });
@@ -12677,7 +12677,7 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         helper.assertTrue(clientWork.size() == 1,
           message.getClass().getSimpleName() + " did not enqueue exactly one client handler");
-        helper.assertTrue(channel.getMessageCache().getIfPresent(communicationId) == null,
+        helper.assertTrue(!channel.hasPendingMessage(communicationId),
           message.getClass().getSimpleName() + " remained in the split-packet cache after dispatch");
         // The callback is deliberately not invoked: these fixtures cover headless transport, not client behavior.
         clientWork.clear();

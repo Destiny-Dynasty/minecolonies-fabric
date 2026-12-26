@@ -177,6 +177,7 @@ public final class MineColoniesFabric implements ModInitializer
             {
                 com.minecolonies.fabric.capability.CapabilityHooks.releaseLevel(level);
             }
+            Network.getNetwork().fragments().clearServer();
             STARTED_SERVERS.remove(server);
             ServerLifecycleHooks.setCurrentServer(null);
         });
@@ -242,7 +243,10 @@ public final class MineColoniesFabric implements ModInitializer
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> com.minecolonies.fabric.config.FabricConfiguration.serverStopped());
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-            MinecraftForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedOutEvent(handler.getPlayer())));
+        {
+            Network.getNetwork().fragments().disconnect(handler.getPlayer().getUUID());
+            MinecraftForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedOutEvent(handler.getPlayer()));
+        });
     }
 
     /** Register the portable JSON listeners with Fabric's server data reload pipeline. */
