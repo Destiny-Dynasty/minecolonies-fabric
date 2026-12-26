@@ -4,7 +4,6 @@ import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.ITickRat
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.entity.pathfinding.PathResult;
-import com.minecolonies.api.entity.pathfinding.PathingOptions;
 import com.minecolonies.api.util.*;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.api.util.constant.ToolType;
@@ -17,11 +16,6 @@ import com.minecolonies.coremod.entity.ai.combat.AttackMoveAI;
 import com.minecolonies.coremod.entity.ai.combat.CombatUtils;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
-import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
-import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobCanSee;
-import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobMoveAwayFromLocation;
-import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobMoveToLocation;
-import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.entity.LivingEntity;
@@ -76,8 +70,6 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
      */
     private static final int FLEE_CHANCE = 3;
 
-    private final PathingOptions combatPathingOptions;
-
     public RangerCombatAI(
       final EntityCitizen owner,
       final ITickRateStateMachine stateMachine,
@@ -86,13 +78,6 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
         super(owner, stateMachine);
 
         this.parentAI = parentAI;
-        combatPathingOptions = new PathingOptions();
-        combatPathingOptions.setEnterDoors(true);
-        combatPathingOptions.setCanOpenDoors(true);
-        combatPathingOptions.setCanSwim(true);
-        combatPathingOptions.withOnPathCost(0.8);
-        combatPathingOptions.withJumpCost(0.01);
-        combatPathingOptions.withDropCost(1.5);
     }
 
     @Override
@@ -268,29 +253,9 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     @Override
     protected PathResult moveInAttackPosition(final LivingEntity target)
     {
-        if (BlockPosUtil.getDistanceSquared(target.blockPosition(), user.blockPosition()) <= 4.0)
-        {
-            final PathJobMoveAwayFromLocation job = new PathJobMoveAwayFromLocation(user.level(),
-            AbstractPathJob.prepareStart(target),
-              target.blockPosition(),
-              (int) 7.0,
-              (int) user.getAttribute(Attributes.FOLLOW_RANGE).getValue(),
-              user);
-            final PathResult pathResult = ((MinecoloniesAdvancedPathNavigate) user.getNavigation()).setPathJob(job, null, getCombatMovementSpeed(), true);
-            job.setPathingOptions(combatPathingOptions);
-            return pathResult;
-        }
-        else if (BlockPosUtil.getDistance2D(target.blockPosition(), user.blockPosition()) >= 20)
-        {
-            final PathJobMoveToLocation job = new PathJobMoveToLocation(user.level(), AbstractPathJob.prepareStart(user), target.blockPosition(), 200, user);
-            final PathResult pathResult = ((MinecoloniesAdvancedPathNavigate) user.getNavigation()).setPathJob(job, null, getCombatMovementSpeed(), true);
-            job.setPathingOptions(combatPathingOptions);
-            return pathResult;
-        }
-        final PathJobCanSee job = new PathJobCanSee(user, target, user.level(), ((AbstractBuildingGuards) user.getCitizenData().getWorkBuilding()).getGuardPos(), 40);
-        final PathResult pathResult = ((MinecoloniesAdvancedPathNavigate) user.getNavigation()).setPathJob(job, null, getCombatMovementSpeed(), true);
-        job.setPathingOptions(combatPathingOptions);
-        return pathResult;
+        if (!(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards building)) return null;
+        return RangedGuardPathing.move((MinecoloniesAdvancedPathNavigate) user.getNavigation(), target,
+          building.getGuardPos(), 7, getCombatMovementSpeed());
     }
 
     /**

@@ -64,6 +64,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     private int diagnosticJobs;
     private int diagnosticDeferred;
     private int diagnosticFailures;
+    private boolean cacheableMove;
 
     /**
      * The world time when a path was added.
@@ -150,8 +151,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             return pathResult;
         }
 
-        desiredPos = BlockPos.ZERO;
-        final int theRange = (int) (mob.getRandom().nextInt((int) range) + range / 2);
+        final int theRange = Math.max(1, (int) (mob.getRandom().nextInt(Math.max(1, (int) range)) + range / 2));
         @NotNull final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
 
         return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
@@ -171,7 +171,6 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             return pathResult;
         }
 
-        desiredPos = BlockPos.ZERO;
         return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
           AbstractPathJob.prepareStart(ourEntity),
           3,
@@ -189,8 +188,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             return pathResult;
         }
 
-        desiredPos = BlockPos.ZERO;
-        final int theRange = (mob.getRandom().nextInt(range) + range / 2);
+        final int theRange = Math.max(1, mob.getRandom().nextInt(Math.max(1, range)) + range / 2);
         @NotNull final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
 
         return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
@@ -230,42 +228,30 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
       final boolean safeDestination,
       @Nullable final Consumer<PathingOptions> configureOptions)
     {
-        if (job instanceof PathJobMoveToLocation && reuseFailedPath(dest, speedFactor, safeDestination, job.getClass()))
+        if (!validSpeed(speedFactor)) return null;
+        // A custom predicate or cost policy may find a route an ordinary move
+        // could not. Never key those searches by coordinates alone.
+        final boolean regularMove = job.getClass() == PathJobMoveToLocation.class && configureOptions == null && dest != null;
+        if (regularMove && reuseFailedPath(dest, speedFactor, safeDestination, job.getClass()))
         {
             return failedPathResult;
         }
-        if (!(job instanceof PathJobMoveToLocation) || !java.util.Objects.equals(failedDestination, dest))
+        if (!regularMove || !java.util.Objects.equals(failedDestination, dest))
         {
             clearFailedPath();
         }
         final boolean repath = pathResult != null && pathResult.isInProgress();
         stop();
 
-        this.destination = dest;
-        this.originalDestination = dest;
-        if (safeDestination)
+        cacheableMove = regularMove;
+        destination = dest == null ? null : dest.immutable();
+        originalDestination = destination;
+        if (safeDestination || dest != null)
         {
-            desiredPos = dest;
-            if (dest != null)
-            {
-                desiredPosTimeout = 50 * 20;
-            }
+            desiredPos = safeDestination ? destination : null;
+            desiredPosTimeout = desiredPos == null ? 0 : 50 * 20;
         }
-        else if (dest != null && dest.equals(desiredPos))
-        {
-            // This job explicitly marks the active destination unsafe. Do not let
-            // a previous safe goal accidentally enable full stuck recovery here.
-            desiredPos = null;
-            desiredPosTimeout = 0;
-        }
-
-        this.walkSpeedFactor = speedFactor;
-
-        if (speedFactor > MAX_SPEED_ALLOWED || speedFactor < MIN_SPEED_ALLOWED)
-        {
-            Log.getLogger().error("Tried to set a bad speed:" + speedFactor + " for entity:" + ourEntity, new Exception());
-            return null;
-        }
+        walkSpeedFactor = speedFactor;
 
         job.setPathingOptions(getPathingOptions());
         if (configureOptions != null)
@@ -301,11 +287,11 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         if (level.getGameTime() >= retryAfterTick || (pathResult != null && pathResult.isInProgress())) return false;
         // Keep the goal visible to stuck recovery throughout the cooldown, without
         // pretending a failed result is an active or successful path.
-        destination = goal;
-        originalDestination = goal;
+        destination = failedDestination;
+        originalDestination = failedDestination;
         if (safe)
         {
-            desiredPos = goal;
+            desiredPos = failedDestination;
             desiredPosTimeout = 50 * 20;
         }
         else if (goal.equals(desiredPos))
@@ -329,8 +315,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     {
         if (failedPathResult != null && level.getGameTime() >= retryAfterTick)
         {
-            // The completed job owns its chunk snapshot. Only the lightweight
-            // failure history is needed after the cooldown expires.
+            // Keep only the failure count and goal after the cooldown.
             failedPathResult = null;
         }
         if (desiredPosTimeout > 0)
@@ -389,7 +374,6 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         // The moveHelper won't move up if standing in a block with an empty bounding box (put grass, 1 layer snow, mushroom in front of a solid block and have them try jump up).
         if (!this.isDone())
         {
-            final int currentPathIndex = path.getNextNodeIndex();
             if (this.canUpdatePath())
             {
                 this.followThePath();
@@ -453,40 +437,30 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     @Nullable
     public PathResult<AbstractPathJob> moveToXYZ(final double x, final double y, final double z, final double speedFactor)
     {
-        final int newX = Mth.floor(x);
-        final int newY = Mth.floor(y);
-        final int newZ = Mth.floor(z);
+        if (!validSpeed(speedFactor) || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return null;
+        final BlockPos goal = BlockPos.containing(x, y, z);
+        if (reuseFailedPath(goal, speedFactor, true, PathJobMoveToLocation.class)) return failedPathResult;
 
-        if (reuseFailedPath(new BlockPos(newX, newY, newZ), speedFactor, true, PathJobMoveToLocation.class)) return failedPathResult;
-
-        if (pathResult != null && pathResult.getJob() instanceof PathJobMoveToLocation &&
-              (
-                pathResult.isComputing()
-                  || (destination != null && BlockPosUtil.isEqual(destination, newX, newY, newZ))
-                  || (originalDestination != null && BlockPosUtil.isEqual(originalDestination, newX, newY, newZ))
-              )
-        )
+        // An in-flight computation belongs to a specific destination. An
+        // unrelated order must supersede it, even before the first tick.
+        if (cacheableMove && pathResult != null && !pathResult.isCancelled()
+              && (goal.equals(destination) || goal.equals(originalDestination)))
         {
+            walkSpeedFactor = speedFactor;
+            desiredPos = goal;
+            desiredPosTimeout = 50 * 20;
             return pathResult;
         }
 
-        @NotNull final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
-        desiredPos = new BlockPos(newX, newY, newZ);
-
-        return setPathJob(
-          new PathJobMoveToLocation(CompatibilityUtils.getWorldFromEntity(ourEntity),
-            start,
-            desiredPos,
-            (int) ourEntity.getAttribute(Attributes.FOLLOW_RANGE).getValue(),
-            ourEntity),
-          desiredPos, speedFactor, true);
+        return setPathJob(new PathJobMoveToLocation(ourEntity.level(), AbstractPathJob.prepareStart(ourEntity),
+          goal, (int) ourEntity.getAttributeValue(Attributes.FOLLOW_RANGE), ourEntity), goal, speedFactor, true);
     }
 
     @Override
     public boolean tryMoveToBlockPos(final BlockPos pos, final double speedFactor)
     {
-        moveToXYZ(pos.getX(), pos.getY(), pos.getZ(), speedFactor);
-        return true;
+        final PathResult<AbstractPathJob> result = moveToXYZ(pos.getX(), pos.getY(), pos.getZ(), speedFactor);
+        return result != null && !result.isCancelled();
     }
 
     @Override
@@ -498,38 +472,19 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     @Override
     protected boolean canUpdatePath()
     {
-        // Auto dismount when trying to path.
-        if (ourEntity.getVehicle() != null)
+        final Entity vehicle = ourEntity.getVehicle();
+        if (vehicle == null || path == null || path.isDone()) return true;
+        final Node node = path.getNextNode();
+        final boolean onRails = node instanceof PathPointExtended point && point.isOnRails();
+        final boolean leaving = node instanceof PathPointExtended point && point.isRailsExit();
+        if (leaving || (onRails && (Math.abs(node.x - mob.getX()) > 7 || Math.abs(node.z - mob.getZ()) > 7))
+              || (!onRails && (vehicle instanceof MinecoloniesMinecart || destination == null
+                   || mob.distanceToSqr(destination.getX(), destination.getY(), destination.getZ()) > 2)))
         {
-            @NotNull final PathPointExtended pEx = (PathPointExtended) this.getPath().getNode(this.getPath().getNextNodeIndex());
-            if (pEx.isRailsExit())
-            {
-                final Entity entity = ourEntity.getVehicle();
-                ourEntity.stopRiding();
-                entity.remove(Entity.RemovalReason.DISCARDED);
-            }
-            else if (!pEx.isOnRails())
-            {
-                if (ourEntity.getVehicle() instanceof MinecoloniesMinecart)
-                {
-                    final Entity entity = ourEntity.getVehicle();
-                    ourEntity.stopRiding();
-                    entity.remove(Entity.RemovalReason.DISCARDED);
-                }
-                else
-                {
-                    if (destination == null || mob.distanceToSqr(destination.getX(), destination.getY(), destination.getZ()) > 2)
-                    {
-                        ourEntity.stopRiding();
-                    }
-                }
-            }
-            else if ((Math.abs(pEx.x - mob.getX()) > 7 || Math.abs(pEx.z - mob.getZ()) > 7) && ourEntity.getVehicle() != null)
-            {
-                final Entity entity = ourEntity.getVehicle();
-                ourEntity.stopRiding();
-                entity.remove(Entity.RemovalReason.DISCARDED);
-            }
+            ourEntity.stopRiding();
+            // Only the cart created for this route is disposable. A boat,
+            // mount or vanilla minecart can belong to a player.
+            if (vehicle instanceof MinecoloniesMinecart) vehicle.discard();
         }
         return true;
     }
@@ -568,15 +523,17 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         return walkSpeedFactor;
     }
 
+    private boolean validSpeed(final double speed)
+    {
+        if (speed >= MIN_SPEED_ALLOWED && speed <= MAX_SPEED_ALLOWED) return true;
+        Log.getLogger().warn("Ignoring invalid speed {} for {}", speed, ourEntity);
+        return false;
+    }
+
     @Override
     public void setSpeedModifier(final double speedFactor)
     {
-        if (speedFactor > MAX_SPEED_ALLOWED || speedFactor < MIN_SPEED_ALLOWED)
-        {
-            Log.getLogger().error("Tried to set a bad speed:" + speedFactor + " for entity:" + ourEntity, new Exception());
-            return;
-        }
-        walkSpeedFactor = speedFactor;
+        if (validSpeed(speedFactor)) walkSpeedFactor = speedFactor;
     }
 
     /**
@@ -590,8 +547,8 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             return false;
         }
 
-        moveToXYZ(x, y, z, speedFactor);
-        return true;
+        final PathResult<AbstractPathJob> result = moveToXYZ(x, y, z, speedFactor);
+        return result != null && !result.isCancelled();
     }
 
     @Override
@@ -659,7 +616,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         final Path calculatedPath = pathResult.getPath();
         final boolean noProgress = job instanceof PathJobMoveToLocation
           && (calculatedPath == null || !calculatedPath.canReach() && calculatedPath.getNodeCount() <= 1);
-        if (noProgress && destination != null)
+        if (noProgress && cacheableMove && destination != null)
         {
             if (!java.util.Objects.equals(failedDestination, destination) || failedJobType != job.getClass()
                   || ourEntity.position().distanceToSqr(failedAt) > 0.25D)
@@ -697,14 +654,18 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             pathResult.setStatus(PathFindingStatus.CANCELLED);
             // Jobs without an explicit navigation goal include combat searches.
             // Do not cache unrelated moving combat targets under a null key.
-            if (destination != null) failedPathResult = pathResult;
+            if (cacheableMove && destination != null) failedPathResult = pathResult;
             pathResult = null;
             super.stop();
             // Retain destination/desiredPos so the existing recovery timer can
             // advance even while no useful route is available.
             return false;
         }
-        moveTo(pathResult.getPath(), getSpeedFactor());
+        if (!moveTo(calculatedPath, getSpeedFactor()))
+        {
+            if (pathResult != null) stop();
+            return false;
+        }
         if (pathResult != null)
         {
             pathResult.setStatus(PathFindingStatus.IN_PROGRESS_FOLLOWING);
@@ -1009,77 +970,44 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         }
 
         this.maxDistanceToWaypoint = 0.5F;
-        boolean wentAhead = false;
-        boolean isTracking = AbstractPathJob.trackingMap.containsValue(ourEntity.getUUID());
-
-        final HashSet<BlockPos> reached = new HashSet<>();
-        // Look at multiple points, incase we're too fast
-        for (int i = this.path.getNextNodeIndex(); i < Math.min(this.path.getNodeCount(), this.path.getNextNodeIndex() + 4); i++)
+        // The mob may have passed several nodes in one tick. Never extend the
+        // window while advancing, or skip a rail/ladder transition.
+        final int limit = Math.min(path.getNodeCount(), curNode + 4);
+        for (int i = curNode; i < limit; i++)
         {
-            Vec3 next = this.path.getEntityPosAtNode(this.mob, i);
-            if (Math.abs(this.mob.getX() - next.x) < (double) this.maxDistanceToWaypoint - Math.abs(this.mob.getY() - (next.y)) * 0.1
-                  && Math.abs(this.mob.getZ() - next.z) < (double) this.maxDistanceToWaypoint - Math.abs(this.mob.getY() - (next.y)) * 0.1 &&
-                  Math.abs(this.mob.getY() - next.y) <= 1.0D)
+            final Vec3 next = path.getEntityPosAtNode(mob, i);
+            final double dy = Math.abs(mob.getY() - next.y);
+            final double tolerance = maxDistanceToWaypoint - dy * 0.1;
+            if (dy <= 1.0D && Math.abs(mob.getX() - next.x) < tolerance && Math.abs(mob.getZ() - next.z) < tolerance)
             {
-                this.path.advance();
-                wentAhead = true;
-
-                if (isTracking)
+                path.setNextNodeIndex(i + 1);
+                if (!AbstractPathJob.trackingMap.isEmpty() && AbstractPathJob.trackingMap.containsValue(ourEntity.getUUID()))
                 {
-                    final Node point = path.getNode(i);
-                    reached.add(new BlockPos(point.x, point.y, point.z));
+                    final HashSet<BlockPos> reached = new HashSet<>();
+                    for (int j = curNode; j <= i; j++) reached.add(path.getNode(j).asBlockPos());
+                    AbstractPathJob.synchToClient(reached, ourEntity);
                 }
+                if (path.isDone()) stop();
+                return;
             }
+            if (path.getNode(i) instanceof PathPointExtended point
+                  && (point.isOnLadder() || point.isOnRails() || point.isRailsExit() || point.isRailsEntry())) break;
         }
 
-        if (isTracking)
-        {
-            AbstractPathJob.synchToClient(reached, ourEntity);
-            reached.clear();
-        }
+        if (curNode <= 1 || curNode >= path.getNodeCount()) return;
+        final Vec3 feet = mob.position();
+        if (feet.distanceToSqr(path.getEntityPosAtNode(mob, curNode - 1)) < 4.0D
+              || feet.distanceToSqr(path.getEntityPosAtNode(mob, curNode)) < 4.0D) return;
 
-        if (path.isDone())
+        // Recover the most recent matching waypoint, not an earlier crossing
+        // of the same route. Unreached nodes must not be reported as reached.
+        for (int i = curNode - 2; i >= 0; --i)
         {
-            stop();
-            return;
-        }
-
-        if (wentAhead)
-        {
-            return;
-        }
-
-        if (curNode >= path.getNodeCount() || curNode <= 1)
-        {
-            return;
-        }
-
-        // Check some past nodes case we fell behind.
-        final Vec3 curr = this.path.getEntityPosAtNode(this.mob, curNode - 1);
-        final Vec3 next = this.path.getEntityPosAtNode(this.mob, curNode);
-
-        if (mob.position().distanceTo(curr) >= 2.0 && mob.position().distanceTo(next) >= 2.0)
-        {
-            int currentIndex = curNode - 1;
-            while (currentIndex > 0)
+            if (feet.distanceToSqr(path.getEntityPosAtNode(mob, i)) <= 1.0D)
             {
-                final Vec3 tempoPos = this.path.getEntityPosAtNode(this.mob, currentIndex);
-                if (mob.position().distanceTo(tempoPos) <= 1.0)
-                {
-                    this.path.setNextNodeIndex(currentIndex);
-                }
-                else if (isTracking)
-                {
-                    reached.add(BlockPos.containing(tempoPos.x, tempoPos.y, tempoPos.z));
-                }
-                currentIndex--;
+                path.setNextNodeIndex(i);
+                break;
             }
-        }
-
-        if (isTracking)
-        {
-            AbstractPathJob.synchToClient(reached, ourEntity);
-            reached.clear();
         }
     }
 
@@ -1114,6 +1042,8 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         }
 
         destination = null;
+        originalDestination = null;
+        cacheableMove = false;
         super.stop();
     }
 

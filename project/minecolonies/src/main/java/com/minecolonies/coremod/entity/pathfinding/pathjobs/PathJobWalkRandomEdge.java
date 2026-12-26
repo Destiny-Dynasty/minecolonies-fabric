@@ -34,7 +34,7 @@ public class PathJobWalkRandomEdge extends AbstractPathJob
     @Override
     protected double computeHeuristic(final BlockPos pos)
     {
-        return entity.get().blockPosition().distManhattan(pos);
+        return start.distManhattan(pos);
     }
 
     @Override

@@ -7,6 +7,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.pathfinder.Path;
 import org.jetbrains.annotations.NotNull;
 
 /**
@@ -14,15 +15,26 @@ import org.jetbrains.annotations.NotNull;
  */
 public class PathJobCanSee extends AbstractPathJob
 {
-    /**
-     * The entity to see
-     */
-    private final LivingEntity lookTarget;
+    private final double eyeHeight;
+    private SightLine sightLine;
 
-    /**
-     * The entity to move
-     */
-    private final LivingEntity searchingEntity;
+    /** Construct the entity collision context on the server thread only. */
+    private static final class SightLine extends ClipContext
+    {
+        private Vec3 origin;
+
+        private SightLine(final LivingEntity guard, final LivingEntity target)
+        {
+            super(guard.getEyePosition(), target.getEyePosition(), Block.COLLIDER, Fluid.NONE, guard);
+            origin = super.getFrom();
+        }
+
+        @Override
+        public Vec3 getFrom()
+        {
+            return origin;
+        }
+    }
 
     public PathJobCanSee(
       final LivingEntity searchingEntity,
@@ -30,16 +42,28 @@ public class PathJobCanSee extends AbstractPathJob
       final Level world,
       @NotNull final BlockPos pos, final int range)
     {
-        super(world, searchingEntity.blockPosition(), pos, range, searchingEntity);
+        super(world, prepareStart(searchingEntity), pos, range, searchingEntity);
+        eyeHeight = searchingEntity.getEyeHeight();
+        sightLine = new SightLine(searchingEntity, lookTarget);
+    }
 
-        this.searchingEntity = searchingEntity;
-        this.lookTarget = lookTarget;
+    @Override
+    protected Path search()
+    {
+        try
+        {
+            return super.search();
+        }
+        finally
+        {
+            sightLine = null;
+        }
     }
 
     @Override
     protected double computeHeuristic(final BlockPos pos)
     {
-        return searchingEntity.blockPosition().distManhattan(pos);
+        return start.distManhattan(pos);
     }
 
     @Override
@@ -68,8 +92,7 @@ public class PathJobCanSee extends AbstractPathJob
 
     private boolean canSeeTargetFromPos(final BlockPos pos)
     {
-        Vec3 vec3d = new Vec3(pos.getX(), pos.getY() + entity.get().getEyeHeight(), pos.getZ());
-        Vec3 vec3d1 = new Vec3(lookTarget.getX(), lookTarget.getEyeY(), lookTarget.getZ());
-        return this.world.clip(new ClipContext(vec3d, vec3d1, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, entity.get())).getType() == HitResult.Type.MISS;
+        sightLine.origin = new Vec3(pos.getX() + 0.5, pos.getY() + eyeHeight, pos.getZ() + 0.5);
+        return world.clip(sightLine).getType() == HitResult.Type.MISS;
     }
 }

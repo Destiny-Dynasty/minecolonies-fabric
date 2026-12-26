@@ -92,7 +92,7 @@ public class PathJobRandomPos extends AbstractPathJob
         super(world, start, dest, searchRange, new PathResult<PathJobRandomPos>(), entity);
         this.minDistFromStart = minDistFromStart;
         this.maxDistToDest = maxDistToDest;
-        this.destination = dest;
+        this.destination = dest.immutable();
     }
 
     /**
@@ -145,11 +145,12 @@ public class PathJobRandomPos extends AbstractPathJob
     @Override
     protected boolean isAtDestination(@NotNull final MNode n)
     {
-        if (random.nextInt(minDistFromStart*minDistFromStart) == 0
+        final long minDistanceSquared = (long) minDistFromStart * minDistFromStart;
+        if (random.nextInt((int) Math.max(1L, Math.min(Integer.MAX_VALUE, minDistanceSquared))) == 0
               && isInRestrictedArea(n.pos)
-              && (start.distSqr(n.pos) > minDistFromStart * minDistFromStart)
+              && (start.distSqr(n.pos) > minDistanceSquared)
               && SurfaceType.getSurfaceType(world, world.getBlockState(n.pos.below()), n.pos.below()) == SurfaceType.WALKABLE
-              && (maxDistToDest == -1 || destination.distSqr(n.pos) < this.maxDistToDest * this.maxDistToDest)
+              && (maxDistToDest == -1 || destination.distSqr(n.pos) < (long) maxDistToDest * maxDistToDest)
               && !SurfaceType.isWater(world, n.pos.below()))
         {
             return true;

@@ -3,7 +3,10 @@ package com.minecolonies.fabric.gametest;
 import com.ldtteam.domumornamentum.block.decorative.TimberFrameBlock;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.coremod.entity.ai.citizen.guard.RangedGuardPathing;
 import com.minecolonies.coremod.entity.pathfinding.CachingBlockLookup;
+import com.minecolonies.coremod.entity.pathfinding.PathPointExtended;
+import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobMoveAwayFromLocation;
 import com.minecolonies.coremod.entity.pathfinding.ChunkCache;
 import com.minecolonies.coremod.entity.pathfinding.MNode;
 import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
@@ -37,6 +40,88 @@ import java.util.function.Consumer;
 /** Regression probes for path origins above lower, independently walkable floors. */
 public final class MineColoniesPathStartGameTests implements FabricGameTest
 {
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void changedOrderSupersedesPendingRoute(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        for (int x = 0; x < 4; ++x) helper.setBlock(new BlockPos(x, 0, 1), Blocks.STONE);
+        final Villager mob = mobAt(helper, 1.5D, 1.0D, 1.5D);
+        final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(mob, level);
+        final BlockPos start = mob.blockPosition();
+        final BlockPos end = start.west();
+        final AtomicReference<PathResult<AbstractPathJob>> replacement = new AtomicReference<>();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, start), "Waiting for route terrain"))
+          .thenExecute(() ->
+          {
+              final PathResult<AbstractPathJob> first = nav.moveToXYZ(start.getX() + 2, start.getY(), start.getZ(), 1.0D);
+              final PathResult<AbstractPathJob> same = nav.moveToXYZ(start.getX() + 2, start.getY(), start.getZ(), 1.3D);
+              helper.assertTrue(first != null && first == same && nav.getSpeedFactor() == 1.3D, "Same goal must update speed without requeueing");
+              replacement.set(nav.moveToXYZ(end.getX(), end.getY(), end.getZ(), 1.0D));
+              helper.assertTrue(replacement.get() != first && first.isCancelled() && end.equals(nav.getDestination()),
+                "A changed goal must supersede an in-flight order");
+          }).thenWaitUntil(() -> helper.assertTrue(replacement.get().isPathReachingDestination(), "New order did not reach the new target"))
+          .thenExecute(() ->
+          {
+              helper.assertTrue(replacement.get().getPath().getTarget().equals(end), "Path belongs to the superseded target");
+              nav.stop();
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation")
+    public void fastMovementAndRailExitRespectTheActualWaypoint(final GameTestHelper helper)
+    {
+        final Villager mob = mobAt(helper, 2.5D, 1.0D, 1.5D);
+        final BlockPos at = mob.blockPosition();
+        final PathPointExtended last = new PathPointExtended(at.east());
+        final Path test = new Path(List.of(new PathPointExtended(at.west(2)), new PathPointExtended(at.west()),
+          new PathPointExtended(at), last), at.east(), true);
+        class Navigation extends MinecoloniesAdvancedPathNavigate
+        {
+            Navigation(final Villager entity) { super(entity, entity.level()); }
+            void follow(final Path route) { path = route; followThePath(); }
+            void checkVehicle() { canUpdatePath(); }
+        }
+        final Navigation nav = new Navigation(mob);
+        nav.follow(test);
+        helper.assertTrue(test.getNextNodeIndex() == 3, "Fast citizen was steered back to a point it already passed");
+        test.setNextNodeIndex(0);
+        ((PathPointExtended) test.getNode(0)).setOnRails(true);
+        nav.follow(test);
+        helper.assertTrue(test.getNextNodeIndex() == 0, "Lookahead skipped a rail transition");
+        last.setRailsExit();
+        test.setNextNodeIndex(3);
+        final var vehicle = EntityType.MINECART.create(helper.getLevel());
+        helper.assertTrue(vehicle != null && mob.startRiding(vehicle, true), "Cannot mount vanilla test cart");
+        nav.checkVehicle();
+        helper.assertTrue(!mob.isPassenger() && !vehicle.isRemoved(), "Rail exit must not delete a player's cart");
+        nav.stop();
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void rangedRetreatStartsAtTheGuardWithIsolatedCosts(final GameTestHelper helper)
+    {
+        for (int x = 0; x < 4; ++x) helper.setBlock(new BlockPos(x, 0, 1), Blocks.STONE);
+        final Villager guard = mobAt(helper, 1.5, 1.0, 1.5);
+        final Villager enemy = mobAt(helper, 2.5, 1.0, 1.5);
+        final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(guard, guard.level());
+        final double original = nav.getPathingOptions().jumpCost;
+        final BlockPos origin = guard.blockPosition();
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(helper.getLevel(), origin), "Waiting for combat terrain"))
+          .thenExecute(() ->
+          {
+              for (final int distance : new int[] {7, 12})
+              {
+                  final PathResult<AbstractPathJob> result = RangedGuardPathing.move(nav, enemy, origin, distance, 1.0);
+                  helper.assertTrue(result != null && result.getJob() instanceof PathJobMoveAwayFromLocation
+                    && result.getJob().getStart().equals(origin), "Ranged retreat started at the enemy");
+                  helper.assertTrue(result.getJob().getPathingOptions().jumpCost == 0.01 && nav.getPathingOptions().jumpCost == original,
+                    "Combat movement settings leaked to civilian navigation");
+                  nav.stop();
+              }
+          }).thenSucceed();
+    }
+
     @GameTestGenerator
     public Collection<TestFunction> pathStartTests()
     {
