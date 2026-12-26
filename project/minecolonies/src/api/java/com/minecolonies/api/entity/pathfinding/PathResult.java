@@ -18,7 +18,7 @@ public class PathResult<T extends Callable<Path>>
     /**
      * The pathfinding status
      */
-    protected PathFindingStatus status = PathFindingStatus.IN_PROGRESS_COMPUTING;
+    protected volatile PathFindingStatus status = PathFindingStatus.IN_PROGRESS_COMPUTING;
 
     /**
      * Whether the pathfinding job reached its destination
@@ -33,7 +33,7 @@ public class PathResult<T extends Callable<Path>>
     /**
      * The calculation future for this result and job
      */
-    private Future<Path> pathCalculation = null;
+    private volatile Future<Path> pathCalculation = null;
 
     /**
      * The job to execute for this result
@@ -43,7 +43,7 @@ public class PathResult<T extends Callable<Path>>
     /**
      * Whether the pathing calc is done and processed
      */
-    private boolean pathingDoneAndProcessed = false;
+    private volatile boolean pathingDoneAndProcessed = false;
 
     /**
      * Get Status of the Path.
@@ -83,7 +83,7 @@ public class PathResult<T extends Callable<Path>>
      */
     public boolean failedToReachDestination()
     {
-        return isDone() && !pathReachesDestination;
+        return isDone() && (isCancelled() || path == null || !pathReachesDestination);
     }
 
     /**
@@ -91,7 +91,7 @@ public class PathResult<T extends Callable<Path>>
      */
     public boolean isPathReachingDestination()
     {
-        return isDone() && path != null && pathReachesDestination;
+        return isDone() && !isCancelled() && path != null && pathReachesDestination;
     }
 
     /**
@@ -117,7 +117,7 @@ public class PathResult<T extends Callable<Path>>
      */
     public int getPathLength()
     {
-        return path.getNodeCount();
+        return path == null ? 0 : path.getNodeCount();
     }
 
     /**
@@ -164,11 +164,18 @@ public class PathResult<T extends Callable<Path>>
      *
      * @param executorService executor
      */
-    public void startJob(final ExecutorService executorService)
+    public synchronized void startJob(final ExecutorService executorService)
     {
-        if (job != null)
+        // A path job owns one terrain capture and can only be run once.
+        if (job == null || pathCalculation != null || pathingDoneAndProcessed) return;
+        try
         {
             pathCalculation = executorService.submit(job);
+        }
+        catch (final java.util.concurrent.RejectedExecutionException e)
+        {
+            cancel();
+            if (!executorService.isShutdown()) throw e;
         }
     }
 
@@ -177,15 +184,15 @@ public class PathResult<T extends Callable<Path>>
      */
     public void processCalculationResults()
     {
-        if (pathingDoneAndProcessed || pathCalculation == null)
-        {
-            return;
-        }
+        final Future<Path> future = pathCalculation;
+        if (pathingDoneAndProcessed || future == null) return;
 
         try
         {
-            path = pathCalculation.get();
-            setStatus(PathFindingStatus.CALCULATION_COMPLETE);
+            // Do not hold a lock while waiting. A concurrent cancel must still
+            // be able to interrupt the worker and supersede this result.
+            final Path completed = future.get();
+            finish(future, completed, PathFindingStatus.CALCULATION_COMPLETE);
         }
         catch (final InterruptedException e)
         {
@@ -195,13 +202,20 @@ public class PathResult<T extends Callable<Path>>
         }
         catch (final CancellationException e)
         {
-            setStatus(PathFindingStatus.CANCELLED);
+            finish(future, null, PathFindingStatus.CANCELLED);
         }
         catch (final ExecutionException e)
         {
             Log.getLogger().catching(e);
-            setStatus(PathFindingStatus.CANCELLED);
+            finish(future, null, PathFindingStatus.CANCELLED);
         }
+    }
+
+    private synchronized void finish(final Future<Path> future, @Nullable final Path completed, final PathFindingStatus finalStatus)
+    {
+        if (pathCalculation != future) return;
+        path = completed;
+        setStatus(finalStatus);
         pathCalculation = null;
         pathingDoneAndProcessed = true;
     }
@@ -213,7 +227,8 @@ public class PathResult<T extends Callable<Path>>
      */
     public boolean isCalculatingPath()
     {
-        return pathCalculation != null && !pathCalculation.isDone();
+        final Future<Path> future = pathCalculation;
+        return future != null && !future.isDone();
     }
 
     /**
@@ -225,7 +240,8 @@ public class PathResult<T extends Callable<Path>>
     {
         if (!pathingDoneAndProcessed)
         {
-            if (pathCalculation != null && pathCalculation.isDone())
+            final Future<Path> future = pathCalculation;
+            if (future != null && future.isDone())
             {
                 processCalculationResults();
             }
@@ -237,7 +253,7 @@ public class PathResult<T extends Callable<Path>>
     /**
      * Cancels the path calculation
      */
-    public void cancel()
+    public synchronized void cancel()
     {
         if (pathCalculation != null)
         {
@@ -245,7 +261,7 @@ public class PathResult<T extends Callable<Path>>
             pathCalculation = null;
         }
 
-        pathingDoneAndProcessed = true;
         setStatus(PathFindingStatus.CANCELLED);
+        pathingDoneAndProcessed = true;
     }
 }
