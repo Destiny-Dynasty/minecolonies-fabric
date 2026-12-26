@@ -31,7 +31,7 @@ public class PathJobRaiderPathing extends AbstractPathJob
     /**
      * Buildings to avoid
      */
-    private final List<IBuilding> buildings;
+    private final RaidManager.SpawnExclusion[] buildings;
 
     /**
      * Targeted position
@@ -49,8 +49,8 @@ public class PathJobRaiderPathing extends AbstractPathJob
       @NotNull final BlockPos start, final BlockPos targetSpawnPoint, final int range)
     {
         super(world, start, targetSpawnPoint, range, null);
-        this.buildings = buildings;
-        direction = targetSpawnPoint;
+        this.buildings = RaidManager.captureSpawnExclusions(buildings);
+        direction = this.end;
         setPathingOptions(new PathingOptions().withJumpCost(1).withStartSwimCost(1).withSwimCost(1).withCanSwim(true).withCanEnterDoors(true));
     }
 
@@ -120,6 +120,8 @@ public class PathJobRaiderPathing extends AbstractPathJob
     @Override
     protected int getGroundHeight(final MNode parent, @NotNull final BlockPos pos)
     {
+        // Some candidates are rejected before computeCost is called.
+        addCost = 1.0;
         final int height = super.getGroundHeight(parent, pos);
         if (height != pos.getY())
         {
@@ -127,7 +129,7 @@ public class PathJobRaiderPathing extends AbstractPathJob
         }
 
         if ((parent.pos.getX() - pos.getX() == 0 && parent.pos.getZ() - pos.getZ() == 0)
-              || (Math.abs(height - pos.getY()) > 1) && SurfaceType.getSurfaceType(world, world.getBlockState(pos.below()), pos.below()) == SurfaceType.WALKABLE)
+              || (Math.abs((long) height - pos.getY()) > 1) && SurfaceType.getSurfaceType(world, world.getBlockState(pos.below()), pos.below()) == SurfaceType.WALKABLE)
         {
             addCost = 3.5;
             return pos.getY();

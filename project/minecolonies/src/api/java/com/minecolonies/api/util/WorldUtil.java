@@ -118,7 +118,9 @@ public class WorldUtil
      */
     public static boolean isEntityBlockLoaded(final LevelAccessor world, final BlockPos pos)
     {
-        return isEntityChunkLoaded(world, pos.getX() >> 4, pos.getZ() >> 4);
+        // Both vanilla ticking checks use only ChunkPos.asLong(pos).
+        return isChunkLoaded(world, pos.getX() >> 4, pos.getZ() >> 4)
+                 && (!(world instanceof ServerLevel server) || server.isPositionEntityTicking(pos));
     }
 
     /**

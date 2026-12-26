@@ -3,7 +3,7 @@ package com.minecolonies.coremod.colony.managers;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyTagCapability;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.colonyEvents.EventStatus;
 import com.minecolonies.api.colony.colonyEvents.IColonyEvent;
@@ -53,7 +53,6 @@ import org.jetbrains.annotations.NotNull;
 import java.util.*;
 import java.util.stream.Collectors;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.BlockPosUtil.DOUBLE_AIR_POS_SELECTOR;
 import static com.minecolonies.api.util.BlockPosUtil.SOLID_AIR_POS_SELECTOR;
 import static com.minecolonies.api.util.constant.ColonyConstants.BIG_HORDE_SIZE;
@@ -494,7 +493,7 @@ public class RaidManager implements IRaiderManager
     {
         BlockPos spawnPos = new BlockPos(start);
         BlockPos tempPos = new BlockPos(spawnPos.getX(), spawnPos.getY(), spawnPos.getZ());
-        final Collection<IBuilding> buildings = colony.getBuildingManager().getBuildings().values();
+        final SpawnExclusion[] buildings = captureSpawnExclusions(colony.getBuildingManager().getBuildings().values());
 
         final int xDiff = Math.abs(start.getX() - advancePos.getX());
         final int zDiff = Math.abs(start.getZ() - advancePos.getZ());
@@ -550,51 +549,57 @@ public class RaidManager implements IRaiderManager
      */
     private boolean isOtherColony(final int x, final int z)
     {
-        final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(colony.getWorld().getChunk(x >> 4, z >> 4), CLOSE_COLONY_CAP, null).orElseGet(null);
-        return cap != null && cap.getOwningColony() != 0 && cap.getOwningColony() != colony.getID();
+        // The caller already checked the entity-ticking chunk.
+        final int owner = CapabilityHooks.getOwningColony(colony.getWorld().getChunk(x >> 4, z >> 4));
+        return owner != 0 && owner != colony.getID();
     }
 
-    /**
-     * Determines whether the given spawn point is allowed.
-     *
-     * @param spawnPos the spawn point to check
-     * @return true if valid
-     */
+    /** Worker jobs must not inspect live building levels or module maps. */
+    public record SpawnExclusion(BlockPos center, int radius)
+    {
+        public SpawnExclusion
+        {
+            center = center.immutable();
+        }
+    }
+
+    private static int spawnDistance(final IBuilding building)
+    {
+        final int level = building.getBuildingLevel();
+        if (level == 0) return 0;
+        final int perLevel = building instanceof BuildingGuardTower ? 7
+                             : building.hasModule(LivingBuildingModule.class) ? 4
+                             : building instanceof BuildingTownHall ? 8 : 2;
+        return MIN_BUILDING_SPAWN_DIST + level * perLevel;
+    }
+
+    public static SpawnExclusion[] captureSpawnExclusions(final Collection<IBuilding> buildings)
+    {
+        final List<SpawnExclusion> result = new ArrayList<>(buildings.size());
+        for (final IBuilding building : buildings)
+        {
+            final int radius = spawnDistance(building);
+            if (radius > 0) result.add(new SpawnExclusion(building.getPosition(), radius));
+        }
+        return result.toArray(SpawnExclusion[]::new);
+    }
+
+    public static boolean isValidSpawnPoint(final SpawnExclusion[] buildings, final BlockPos spawnPos)
+    {
+        for (final SpawnExclusion building : buildings)
+        {
+            if (BlockPosUtil.getDistance2D(building.center(), spawnPos) < building.radius()) return false;
+        }
+        return true;
+    }
+
     public static boolean isValidSpawnPoint(final Collection<IBuilding> buildings, final BlockPos spawnPos)
     {
         for (final IBuilding building : buildings)
         {
-            if (building.getBuildingLevel() == 0)
-            {
-                continue;
-            }
-
-            int minDist = MIN_BUILDING_SPAWN_DIST;
-
-            // Additional raid protection for certain buildings, towers can be used now to deal with unlucky - inwall spawns
-            if (building instanceof BuildingGuardTower)
-            {
-                minDist += building.getBuildingLevel() * 7;
-            }
-            else if (building.hasModule(LivingBuildingModule.class))
-            {
-                minDist += building.getBuildingLevel() * 4;
-            }
-            else if (building instanceof BuildingTownHall)
-            {
-                minDist += building.getBuildingLevel() * 8;
-            }
-            else
-            {
-                minDist += building.getBuildingLevel() * 2;
-            }
-
-            if (BlockPosUtil.getDistance2D(building.getPosition(), spawnPos) < minDist)
-            {
-                return false;
-            }
+            final int radius = spawnDistance(building);
+            if (radius > 0 && BlockPosUtil.getDistance2D(building.getPosition(), spawnPos) < radius) return false;
         }
-
         return true;
     }
 

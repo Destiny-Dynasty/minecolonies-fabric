@@ -60,6 +60,9 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     @NotNull
     protected final BlockPos start;
 
+    // A fixed world coordinate such as -100 can be valid in custom dimensions.
+    private static final int INVALID_HEIGHT = Integer.MIN_VALUE;
+
     /**
      * End position trying to reach.
      */
@@ -728,7 +731,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
             final BlockPos floor = scratch.floor.setWithOffset(currentNode.pos, Direction.DOWN);
             final boolean isViablePosition = isInRestrictedArea(currentNode.pos)
-                                               && SurfaceType.getSurfaceType(world, world.getBlockState(floor), floor) == SurfaceType.WALKABLE;
+                                               && SurfaceType.getSurfaceType(world, world.getBlockState(floor), floor, pathingOptions) == SurfaceType.WALKABLE;
             if (isViablePosition && isAtDestination(currentNode))
             {
                 bestNode = currentNode;
@@ -1064,7 +1067,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         //  Can we traverse into this node?  Fix the y up
         final int newY = getGroundHeight(parent, pos);
 
-        if (newY < world.getMinBuildHeight())
+        if (newY < world.getMinBuildHeight() || newY >= world.getMaxBuildHeight())
         {
             return false;
         }
@@ -1272,11 +1275,17 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         final BlockState headState = cachedBlockLookup.getBlockState(head);
         if (isLiquid(headState))
         {
-            return -100;
+            return INVALID_HEIGHT;
         }
         //  Check (y+1) first, as it's always needed, either for the upper body (level),
         //  lower body (headroom drop) or lower body (jump up)
         final BlockState target = cachedBlockLookup.getBlockState(pos);
+        // A liquid with an empty collision shape can otherwise be accepted
+        // as ordinary air over a solid floor, including a single block of lava.
+        if (isLiquid(target) && (!pathingOptions.canSwim() || !SurfaceType.isWater(world, pos, target, target.getFluidState())))
+        {
+            return INVALID_HEIGHT;
+        }
         if (checkHeadBlock(parent, pos, target, head, headState))
         {
             return handleTargetNotPassable(parent, head, headState);
@@ -1291,7 +1300,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         //  Do we have something to stand on in the target space?
         final BlockPos floor = scratch.floor.setWithOffset(pos, Direction.DOWN);
         final BlockState below = cachedBlockLookup.getBlockState(floor);
-        final SurfaceType walkability = SurfaceType.getSurfaceType(world, below, floor);
+        final SurfaceType walkability = SurfaceType.getSurfaceType(world, below, floor, pathingOptions);
         if (walkability == SurfaceType.WALKABLE)
         {
             //  Level path
@@ -1299,7 +1308,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         }
         else if (walkability == SurfaceType.NOT_PASSABLE)
         {
-            return -100;
+            return INVALID_HEIGHT;
         }
 
         return handleNotStanding(parent, pos, below);
@@ -1307,73 +1316,59 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
     private int handleNotStanding(@Nullable final MNode parent, @NotNull final BlockPos pos, @NotNull final BlockState below)
     {
-        final boolean isSwimming = parent != null && parent.isSwimming();
-
+        final BlockPos floor = scratch.floor.setWithOffset(pos, Direction.DOWN);
         if (isLiquid(below))
         {
-            return handleInLiquid(pos, below, isSwimming);
+            return pathingOptions.canSwim() && SurfaceType.isWater(world, floor, below, below.getFluidState()) ? pos.getY() : INVALID_HEIGHT;
         }
 
-        if (isLadder(below.getBlock(), pos.below()))
+        if (isLadder(below.getBlock(), floor))
         {
             return pos.getY();
         }
 
-        return checkDrop(parent, pos, isSwimming);
+        return checkDrop(parent, pos);
     }
 
-    private int checkDrop(@Nullable final MNode parent, @NotNull final BlockPos pos, final boolean isSwimming)
+    private int checkDrop(@Nullable final MNode parent, @NotNull final BlockPos pos)
     {
-        final boolean canDrop = pathingOptions.canDrop() && parent != null && !parent.isLadder();
-        //  Nothing to stand on
-        if (!canDrop || ((parent.pos.getX() != pos.getX() || parent.pos.getZ() != pos.getZ()) && isPassable(parent.pos.below(), false, parent)
-                           && SurfaceType.getSurfaceType(world, cachedBlockLookup.getBlockState(parent.pos.below()), parent.pos.below()) == SurfaceType.DROPABLE))
+        if (!pathingOptions.canDrop() || parent == null || parent.isLadder()) return INVALID_HEIGHT;
+        final BlockPos.MutableBlockPos floor = scratch.floor;
+        if ((parent.pos.getX() != pos.getX() || parent.pos.getZ() != pos.getZ())
+              && isPassable(floor.setWithOffset(parent.pos, Direction.DOWN), false, parent)
+              && SurfaceType.getSurfaceType(world, cachedBlockLookup.getBlockState(floor), floor, pathingOptions) == SurfaceType.DROPABLE)
         {
-            return -100;
+            return INVALID_HEIGHT;
         }
 
         for (int i = 2; i <= 10; i++)
         {
-            final BlockState below = cachedBlockLookup.getBlockState(pos.below(i));
-            if (SurfaceType.getSurfaceType(world, below, pos.below(i)) == SurfaceType.WALKABLE && i <= 3 || isLiquid(below))
+            floor.set(pos.getX(), pos.getY() - i, pos.getZ());
+            if (floor.getY() < world.getMinBuildHeight()) break;
+            final BlockState below = cachedBlockLookup.getBlockState(floor);
+            if (below.isAir()) continue;
+
+            // The longer drop is only safe into water. In particular do not
+            // bypass NOT_PASSABLE just because the landing block is a fluid.
+            if (isLiquid(below))
             {
-                //  Level path
-                return pos.getY() - i + 1;
+                return pathingOptions.canSwim() && SurfaceType.isWater(world, floor, below, below.getFluidState())
+                         ? floor.getY() + 1 : INVALID_HEIGHT;
             }
-            else if (!below.isAir())
-            {
-                return -100;
-            }
+            return i <= 3 && SurfaceType.getSurfaceType(world, below, floor, pathingOptions) == SurfaceType.WALKABLE
+                     ? floor.getY() + 1 : INVALID_HEIGHT;
         }
 
-        return -100;
-    }
-
-    private int handleInLiquid(@NotNull final BlockPos pos, @NotNull final BlockState below, final boolean isSwimming)
-    {
-        if (isSwimming)
-        {
-            //  Already swimming in something, or allowed to swim and this is water
-            return pos.getY();
-        }
-
-        if (pathingOptions.canSwim() && SurfaceType.isWater(world, pos.below()))
-        {
-            //  This is water, and we are allowed to swim
-            return pos.getY();
-        }
-
-        //  Not allowed to swim or this isn't water, and we're on dry land
-        return -100;
+        return INVALID_HEIGHT;
     }
 
     private int handleTargetNotPassable(@Nullable final MNode parent, @NotNull final BlockPos pos, @NotNull final BlockState target)
     {
         final boolean canJump = parent != null && !parent.isLadder() && !parent.isSwimming();
         //  Need to try jumping up one, if we can
-        if (!canJump || SurfaceType.getSurfaceType(world, target, pos) != SurfaceType.WALKABLE)
+        if (!canJump || SurfaceType.getSurfaceType(world, target, pos, pathingOptions) != SurfaceType.WALKABLE)
         {
-            return -100;
+            return INVALID_HEIGHT;
         }
 
         //  Check for headroom in the target space
@@ -1383,13 +1378,13 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             final VoxelShape bb2 = cachedBlockLookup.getBlockState(pos.above(2)).getCollisionShape(world, pos.above(2));
             if ((pos.above(2).getY() + getStartY(bb2, 1)) - (pos.getY() + getEndY(bb1, 0)) < entityHeight)
             {
-                return -100;
+                return INVALID_HEIGHT;
             }
         }
 
         if (!canLeaveBlock(pos.above(2), parent, true))
         {
-            return -100;
+            return INVALID_HEIGHT;
         }
 
         //  Check for jump room from the origin space
@@ -1399,7 +1394,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             final VoxelShape bb2 = cachedBlockLookup.getBlockState(parent.pos.above(2)).getCollisionShape(world, parent.pos.above(2));
             if ((parent.pos.above(2).getY() + getStartY(bb2, 1)) - (pos.getY() + getEndY(bb1, 0)) < entityHeight)
             {
-                return -100;
+                return INVALID_HEIGHT;
             }
         }
 
@@ -1421,7 +1416,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         {
             return pos.getY() + 1;
         }
-        return -100;
+        return INVALID_HEIGHT;
     }
 
     private boolean checkHeadBlock(@Nullable final MNode parent, final BlockPos pos, final BlockState target,
@@ -1556,7 +1551,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
                              || block.getBlock() instanceof AbstractBannerBlock;
                 }
             }
-            else if (block.getBlock() instanceof FireBlock || block.getBlock() instanceof SweetBerryBushBlock || block.getBlock() instanceof PowderSnowBlock)
+            else if (block.getBlock() instanceof BaseFireBlock || block.getBlock() instanceof SweetBerryBushBlock || block.getBlock() instanceof PowderSnowBlock)
             {
                 return false;
             }

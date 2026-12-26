@@ -56,7 +56,7 @@ public enum SurfaceType
     {
         final Block block = blockState.getBlock();
 
-        if (block instanceof FireBlock)
+        if (block instanceof BaseFireBlock)
         {
             if (pathingOptions != null && pathingOptions.canPassDanger())
             {

@@ -1,6 +1,9 @@
 package com.minecolonies.coremod.entity.pathfinding;
 
+import com.minecolonies.api.colony.IColonyTagCapability;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.fabric.compat.FabricVanillaCompat;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongSet;
@@ -53,6 +56,7 @@ public class ChunkCache implements LevelReader
     private int width;
     private int depth;
     private Long2ObjectOpenHashMap<LevelChunk> sparseChunks;
+    private Long2IntOpenHashMap claimWeights;
     /** True when no entity-ticking chunk was available in the search rectangle. */
     protected boolean empty;
     /**
@@ -146,6 +150,41 @@ public class ChunkCache implements LevelReader
         final int i = x - chunkX;
         final int j = z - chunkZ;
         return i >= 0 && i < width && j >= 0 && j < depth ? chunkArray[i * depth + j] : null;
+    }
+
+    /**
+     * Optional server-thread capture for jobs needing colony boundaries. A
+     * positive value means owned, weighted as in the pathway heuristic.
+     * Ordinary movement doesn't inspect or allocate any claims.
+     */
+    public void captureClaims(final int colonyId)
+    {
+        claimWeights = new Long2IntOpenHashMap();
+        if (chunkArray != null)
+        {
+            for (final LevelChunk chunk : chunkArray)
+            {
+                if (chunk != null) captureClaims(chunk, colonyId);
+            }
+        }
+        else if (sparseChunks != null)
+        {
+            for (final LevelChunk chunk : sparseChunks.values()) captureClaims(chunk, colonyId);
+        }
+    }
+
+    private void captureClaims(final LevelChunk chunk, final int colonyId)
+    {
+        final IColonyTagCapability claims = CapabilityHooks.findClaims(chunk);
+        if (claims != null && claims.getOwningColony() == colonyId)
+        {
+            claimWeights.put(chunk.getPos().toLong(), 1 + claims.getAllClaimingBuildings().size());
+        }
+    }
+
+    public int claimWeight(final BlockPos pos)
+    {
+        return claimWeights == null ? 0 : claimWeights.get(ChunkPos.asLong(pos));
     }
 
     /** Whether this capture contains no usable chunks. */
