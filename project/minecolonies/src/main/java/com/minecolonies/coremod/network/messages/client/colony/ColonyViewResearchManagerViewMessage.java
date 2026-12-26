@@ -5,8 +5,6 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.network.IMessage;
 import com.minecolonies.api.research.IResearchManager;
-import io.netty.buffer.Unpooled;
-import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
@@ -25,6 +23,7 @@ public class ColonyViewResearchManagerViewMessage implements IMessage
 {
     private int             colonyId;
     private FriendlyByteBuf researchManagerData;
+    private IResearchManager source;
 
     /**
      * Dimension of the colony.
@@ -46,15 +45,9 @@ public class ColonyViewResearchManagerViewMessage implements IMessage
      */
     public ColonyViewResearchManagerViewMessage(final IColony colony, @NotNull final IResearchManager researchManager)
     {
-        super();
         this.colonyId = colony.getID();
         this.dimension = colony.getDimension();
-
-        this.researchManagerData = new FriendlyByteBuf(Unpooled.buffer());
-
-        final CompoundTag researchCompound = new CompoundTag();
-        researchManager.writeToNBT(researchCompound);
-        this.researchManagerData.writeNbt(researchCompound);
+        this.source = researchManager;
     }
 
     @Override
@@ -62,17 +55,22 @@ public class ColonyViewResearchManagerViewMessage implements IMessage
     {
         colonyId = buf.readInt();
         dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-        researchManagerData = new FriendlyByteBuf(Unpooled.buffer(buf.readableBytes()));
-        buf.readBytes(researchManagerData, buf.readableBytes());
+        researchManagerData = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
     }
 
     @Override
     public void toBytes(@NotNull final FriendlyByteBuf buf)
     {
-        researchManagerData.resetReaderIndex();
         buf.writeInt(colonyId);
         buf.writeUtf(dimension.location().toString());
-        buf.writeBytes(researchManagerData);
+        if (researchManagerData != null)
+        {
+            buf.writeBytes(researchManagerData, researchManagerData.readerIndex(), researchManagerData.readableBytes());
+            return;
+        }
+        final CompoundTag research = new CompoundTag();
+        source.writeToNBT(research);
+        buf.writeNbt(research);
     }
 
     @Nullable
@@ -85,10 +83,17 @@ public class ColonyViewResearchManagerViewMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        final IColonyView colonyView = IColonyManager.getInstance().getColonyView(colonyId, dimension);
-        if (colonyView != null)
+        try
         {
-            colonyView.handleColonyViewResearchManagerUpdate(researchManagerData.readNbt());
+            final IColonyView colonyView = IColonyManager.getInstance().getColonyView(colonyId, dimension);
+            if (colonyView != null)
+            {
+                colonyView.handleColonyViewResearchManagerUpdate(researchManagerData.readNbt());
+            }
+        }
+        finally
+        {
+            researchManagerData.release();
         }
     }
 }

@@ -87,10 +87,16 @@ public final class FieldDataManager
     public static FriendlyByteBuf fieldToBuffer(final @NotNull IField field)
     {
         final FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        writeField(buf, field);
+        return buf;
+    }
+
+    /** Write directly into a length-prefixed field in a colony packet. */
+    public static void writeField(final FriendlyByteBuf buf, final IField field)
+    {
         com.minecolonies.fabric.network.FabricBufUtils.writeRegistryId(buf, FieldRegistries.getFieldRegistry(), field.getFieldType());
         buf.writeBlockPos(field.getPosition());
         field.serialize(buf);
-        return buf;
     }
 
     /**

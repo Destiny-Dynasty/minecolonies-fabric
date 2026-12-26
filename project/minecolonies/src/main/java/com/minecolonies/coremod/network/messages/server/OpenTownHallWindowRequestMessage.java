@@ -8,7 +8,6 @@ import com.minecolonies.api.network.IMessage;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.Colony;
-import com.minecolonies.coremod.colony.ColonyView;
 import com.minecolonies.coremod.network.messages.PermissionsMessage;
 import com.minecolonies.coremod.network.messages.client.OpenTownHallWindowMessage;
 import com.minecolonies.coremod.network.messages.client.UpdateChunkCapabilityMessage;
@@ -16,7 +15,6 @@ import com.minecolonies.coremod.network.messages.client.colony.ColonyViewBuildin
 import com.minecolonies.coremod.network.messages.client.colony.ColonyViewMessage;
 import com.minecolonies.fabric.LogicalSide;
 import com.minecolonies.fabric.network.NetworkEvent;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
@@ -114,19 +112,7 @@ public class OpenTownHallWindowRequestMessage implements IMessage
         {
             if (colony instanceof Colony concreteColony)
             {
-                final FriendlyByteBuf viewData = new FriendlyByteBuf(Unpooled.buffer());
-                final ColonyViewMessage viewMessage;
-                try
-                {
-                    ColonyView.serializeNetworkData(concreteColony, viewData, false);
-                    viewMessage = new ColonyViewMessage(colony.getID(), colony.getDimension(), viewData);
-                }
-                finally
-                {
-                    viewData.release();
-                }
-                viewMessage.setIsNewSubscription(false);
-                Network.getNetwork().sendToPlayer(viewMessage, player);
+                Network.getNetwork().sendToPlayer(new ColonyViewMessage(concreteColony, false), player);
                 Network.getNetwork().sendToPlayer(new PermissionsMessage.View(concreteColony,
                   concreteColony.getPermissions().getRank(player)), player);
             }

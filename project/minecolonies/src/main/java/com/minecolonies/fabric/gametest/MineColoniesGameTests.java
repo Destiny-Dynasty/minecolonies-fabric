@@ -7225,6 +7225,33 @@ public final class MineColoniesGameTests implements FabricGameTest
         final IBuilding townHallBuilding = colony.getBuildingManager().addNewBuilding(townHallHut, level);
         helper.assertTrue(townHallBuilding != null, "S2C codec fixture Town Hall was not registered");
 
+        for (final boolean joining : new boolean[] {false, true})
+        {
+            final Colony source = (Colony) colony;
+            final FriendlyByteBuf snapshot = new FriendlyByteBuf(Unpooled.buffer());
+            final ColonyViewMessage legacy;
+            try
+            {
+                ColonyView.serializeNetworkData(source, snapshot, joining);
+                legacy = new ColonyViewMessage(source.getID(), source.getDimension(), snapshot);
+                legacy.setIsNewSubscription(joining);
+            }
+            finally
+            {
+                snapshot.release();
+            }
+            try
+            {
+                final ColonyViewMessage direct = new ColonyViewMessage(source, joining);
+                helper.assertTrue(Arrays.equals(encode(legacy), encode(direct)), "Direct and legacy colony payloads differ");
+                assertClientBoundBufferedRoundTrip(helper, direct, ColonyViewMessage::new, "colonyBuffer", "ColonyViewMessage");
+            }
+            finally
+            {
+                releaseMessageBuffer(legacy, "colonyBuffer");
+            }
+        }
+
         final var townHallChunkCapability = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(
           level.getChunkAt(townHall), IColony.CLOSE_COLONY_CAP, null).resolve().orElse(null);
         helper.assertTrue(townHallChunkCapability != null,
@@ -7236,15 +7263,15 @@ public final class MineColoniesGameTests implements FabricGameTest
           new UpdateChunkRangeCapabilityMessage(level, townHall.getX() >> 4, townHall.getZ() >> 4, 0, true),
           UpdateChunkRangeCapabilityMessage::new, "UpdateChunkRangeCapabilityMessage");
 
-        assertClientBoundRoundTrip(helper,
+        assertClientBoundBufferedRoundTrip(helper,
           new ColonyViewBuildingViewMessage(townHallBuilding), ColonyViewBuildingViewMessage::new,
-          "ColonyViewBuildingViewMessage");
+          "buildingData", "ColonyViewBuildingViewMessage");
 
         final ICitizenData viewCitizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, townHall.above());
         helper.assertTrue(viewCitizen != null, "S2C codec fixture could not create a citizen view");
-        assertClientBoundRoundTrip(helper,
+        assertClientBoundBufferedRoundTrip(helper,
           new ColonyViewCitizenViewMessage((Colony) colony, viewCitizen), ColonyViewCitizenViewMessage::new,
-          "ColonyViewCitizenViewMessage");
+          "citizenBuffer", "ColonyViewCitizenViewMessage");
         viewCitizen.getEntity().ifPresent(AbstractEntityCitizen::discard);
 
         final FarmField viewField = FarmField.create(new BlockPos(31, 68, -19));
@@ -7255,22 +7282,22 @@ public final class MineColoniesGameTests implements FabricGameTest
           new ColonyViewFieldsUpdateMessage(colony, Set.of(viewField)), ColonyViewFieldsUpdateMessage::new,
           "ColonyViewFieldsUpdateMessage");
 
-        assertClientBoundRoundTrip(helper,
+        assertClientBoundBufferedRoundTrip(helper,
           new PermissionsMessage.View((Colony) colony, colony.getPermissions().getRankOwner()),
-          PermissionsMessage.View::new, "PermissionsMessage.View");
+          PermissionsMessage.View::new, "data", "PermissionsMessage.View");
         final WorkOrderBuilding viewWorkOrder = WorkOrderBuilding.create(WorkOrderType.BUILD, townHallBuilding);
-        assertClientBoundRoundTrip(helper,
+        assertClientBoundBufferedRoundTrip(helper,
           new ColonyViewWorkOrderMessage((Colony) colony, List.of(viewWorkOrder)),
-          ColonyViewWorkOrderMessage::new, "ColonyViewWorkOrderMessage");
-        assertClientBoundRoundTrip(helper,
+          ColonyViewWorkOrderMessage::new, "workOrderBuffer", "ColonyViewWorkOrderMessage");
+        assertClientBoundBufferedRoundTrip(helper,
           new ColonyViewResearchManagerViewMessage(colony, colony.getResearchManager()),
-          ColonyViewResearchManagerViewMessage::new, "ColonyViewResearchManagerViewMessage");
+          ColonyViewResearchManagerViewMessage::new, "researchManagerData", "ColonyViewResearchManagerViewMessage");
         final IVisitorData viewVisitor = (IVisitorData) colony.getVisitorManager().createAndRegisterCivilianData();
         viewVisitor.setRecruitCosts(new ItemStack(Items.EMERALD, 2));
         viewVisitor.setSittingPosition(townHall.above());
-        assertClientBoundRoundTrip(helper,
+        assertClientBoundBufferedRoundTrip(helper,
           new ColonyVisitorViewDataMessage(colony, Set.of(viewVisitor), true),
-          ColonyVisitorViewDataMessage::new, "ColonyVisitorViewDataMessage");
+          ColonyVisitorViewDataMessage::new, "visitorBuf", "ColonyVisitorViewDataMessage");
         colony.getVisitorManager().removeCivilian(viewVisitor);
 
         assertClientBoundRoundTrip(helper,

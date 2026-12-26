@@ -3,7 +3,6 @@ package com.minecolonies.coremod.network.messages.client.colony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.network.IMessage;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
@@ -23,6 +22,7 @@ public class ColonyViewBuildingViewMessage implements IMessage
     private int          colonyId;
     private BlockPos     buildingId;
     private FriendlyByteBuf buildingData;
+    private IBuilding source;
 
     /**
      * Dimension of the colony.
@@ -44,12 +44,10 @@ public class ColonyViewBuildingViewMessage implements IMessage
      */
     public ColonyViewBuildingViewMessage(@NotNull final IBuilding building)
     {
-        super();
         this.colonyId = building.getColony().getID();
         this.buildingId = building.getID();
-        this.buildingData = new FriendlyByteBuf(Unpooled.buffer());
-        building.serializeToView(this.buildingData);
         this.dimension = building.getColony().getDimension();
+        this.source = building;
     }
 
     @Override
@@ -58,18 +56,21 @@ public class ColonyViewBuildingViewMessage implements IMessage
         colonyId = buf.readInt();
         buildingId = buf.readBlockPos();
         dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-        buildingData = new FriendlyByteBuf(Unpooled.buffer(buf.readableBytes()));
-        buf.readBytes(buildingData, buf.readableBytes());
+        buildingData = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
     }
 
     @Override
     public void toBytes(@NotNull final FriendlyByteBuf buf)
     {
-        buildingData.resetReaderIndex();
         buf.writeInt(colonyId);
         buf.writeBlockPos(buildingId);
         buf.writeUtf(dimension.location().toString());
-        buf.writeBytes(buildingData);
+        if (buildingData != null)
+        {
+            buf.writeBytes(buildingData, buildingData.readerIndex(), buildingData.readableBytes());
+            return;
+        }
+        source.serializeToView(buf);
     }
 
     @Nullable
@@ -82,6 +83,13 @@ public class ColonyViewBuildingViewMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        IColonyManager.getInstance().handleColonyBuildingViewMessage(colonyId, buildingId, buildingData, dimension);
+        try
+        {
+            IColonyManager.getInstance().handleColonyBuildingViewMessage(colonyId, buildingId, buildingData, dimension);
+        }
+        finally
+        {
+            buildingData.release();
+        }
     }
 }

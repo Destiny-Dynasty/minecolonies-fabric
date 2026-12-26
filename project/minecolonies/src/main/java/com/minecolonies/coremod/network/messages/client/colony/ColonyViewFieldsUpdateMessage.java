@@ -74,9 +74,10 @@ public class ColonyViewFieldsUpdateMessage implements IMessage
         buf.writeInt(fields.size());
         for (IField field : fields.keySet())
         {
-            FriendlyByteBuf fieldBuffer = FieldDataManager.fieldToBuffer(field);
-            buf.writeInt(fieldBuffer.readableBytes());
-            buf.writeBytes(fieldBuffer);
+            final int sizeIndex = buf.writerIndex();
+            buf.writeInt(0);
+            FieldDataManager.writeField(buf, field);
+            buf.setInt(sizeIndex, buf.writerIndex() - sizeIndex - Integer.BYTES);
         }
     }
 
@@ -90,8 +91,7 @@ public class ColonyViewFieldsUpdateMessage implements IMessage
         for (int i = 0; i < fieldCount; i++)
         {
             int readableBytes = buf.readInt();
-            FriendlyByteBuf fieldData = new FriendlyByteBuf(Unpooled.buffer(readableBytes));
-            buf.readBytes(fieldData, readableBytes);
+            final FriendlyByteBuf fieldData = new FriendlyByteBuf(buf.readSlice(readableBytes));
             IField parsedField = FieldDataManager.bufferToField(fieldData);
             fields.put(parsedField, parsedField);
         }
@@ -115,8 +115,15 @@ public class ColonyViewFieldsUpdateMessage implements IMessage
                 if (this.fields.containsKey(existingField))
                 {
                     final FriendlyByteBuf copyBuffer = new FriendlyByteBuf(Unpooled.buffer());
-                    this.fields.get(existingField).serialize(copyBuffer);
-                    existingField.deserialize(copyBuffer);
+                    try
+                    {
+                        this.fields.get(existingField).serialize(copyBuffer);
+                        existingField.deserialize(copyBuffer);
+                    }
+                    finally
+                    {
+                        copyBuffer.release();
+                    }
                     updatedFields.add(existingField);
                 }
             });

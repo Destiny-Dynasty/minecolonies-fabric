@@ -5,7 +5,6 @@ import com.minecolonies.api.colony.workorders.IWorkOrder;
 import com.minecolonies.api.network.IMessage;
 import com.minecolonies.coremod.colony.Colony;
 import com.minecolonies.coremod.colony.workorders.view.AbstractWorkOrderView;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
@@ -26,6 +25,7 @@ public class ColonyViewWorkOrderMessage implements IMessage
     private int                colonyId;
     private ResourceKey<Level> dimension;
     private FriendlyByteBuf       workOrderBuffer;
+    private List<IWorkOrder> source;
 
     /**
      * Empty constructor used when registering the
@@ -44,14 +44,8 @@ public class ColonyViewWorkOrderMessage implements IMessage
     public ColonyViewWorkOrderMessage(@NotNull final Colony colony, @NotNull final List<IWorkOrder> workOrderList)
     {
         this.colonyId = colony.getID();
-        this.workOrderBuffer = new FriendlyByteBuf(Unpooled.buffer());
         this.dimension = colony.getDimension();
-
-        workOrderBuffer.writeInt(workOrderList.size());
-        for (final IWorkOrder workOrder : workOrderList)
-        {
-            workOrder.serializeViewNetworkData(workOrderBuffer);
-        }
+        this.source = workOrderList;
     }
 
     @Override
@@ -59,18 +53,21 @@ public class ColonyViewWorkOrderMessage implements IMessage
     {
         colonyId = buf.readInt();
         dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-        final int readableBytes = buf.readableBytes();
-        workOrderBuffer = new FriendlyByteBuf(Unpooled.buffer(readableBytes));
-        buf.readBytes(workOrderBuffer, readableBytes);
+        workOrderBuffer = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
     }
 
     @Override
     public void toBytes(@NotNull final FriendlyByteBuf buf)
     {
-        workOrderBuffer.resetReaderIndex();
         buf.writeInt(colonyId);
         buf.writeUtf(dimension.location().toString());
-        buf.writeBytes(workOrderBuffer);
+        if (workOrderBuffer != null)
+        {
+            buf.writeBytes(workOrderBuffer, workOrderBuffer.readerIndex(), workOrderBuffer.readableBytes());
+            return;
+        }
+        buf.writeInt(source.size());
+        for (final IWorkOrder order : source) order.serializeViewNetworkData(buf);
     }
 
     @Nullable
@@ -83,8 +80,14 @@ public class ColonyViewWorkOrderMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        IColonyManager.getInstance().handleColonyViewWorkOrderMessage(colonyId, workOrderBuffer, dimension);
-        workOrderBuffer.release();
+        try
+        {
+            IColonyManager.getInstance().handleColonyViewWorkOrderMessage(colonyId, workOrderBuffer, dimension);
+        }
+        finally
+        {
+            workOrderBuffer.release();
+        }
     }
 }
 

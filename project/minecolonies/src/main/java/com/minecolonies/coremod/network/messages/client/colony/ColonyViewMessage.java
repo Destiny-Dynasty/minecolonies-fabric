@@ -1,6 +1,8 @@
 package com.minecolonies.coremod.network.messages.client.colony;
 
 import com.minecolonies.api.network.IMessage;
+import com.minecolonies.coremod.colony.Colony;
+import com.minecolonies.coremod.colony.ColonyView;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
@@ -33,6 +35,16 @@ public class ColonyViewMessage implements IMessage
      * The buffer with the data.
      */
     private FriendlyByteBuf colonyBuffer;
+    private Colony source;
+
+    /** Encoded synchronously by NetworkChannel, once per recipient group. */
+    public ColonyViewMessage(final Colony colony, final boolean joining)
+    {
+        colonyId = colony.getID();
+        dim = colony.getDimension();
+        isNewSubscription = joining;
+        source = colony;
+    }
 
     /**
      * The dimension of the colony.
@@ -77,17 +89,23 @@ public class ColonyViewMessage implements IMessage
         colonyId = buf.readInt();
         isNewSubscription = buf.readBoolean();
         dim = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-        colonyBuffer = new FriendlyByteBuf(buf.readBytes(buf.readableBytes()));
+        colonyBuffer = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
     }
 
     @Override
     public void toBytes(@NotNull final FriendlyByteBuf buf)
     {
-        colonyBuffer.resetReaderIndex();
         buf.writeInt(colonyId);
         buf.writeBoolean(isNewSubscription);
         buf.writeUtf(dim.location().toString());
-        buf.writeBytes(colonyBuffer);
+        if (colonyBuffer != null)
+        {
+            buf.writeBytes(colonyBuffer, colonyBuffer.readerIndex(), colonyBuffer.readableBytes());
+        }
+        else
+        {
+            ColonyView.serializeNetworkData(source, buf, isNewSubscription);
+        }
     }
 
     @Nullable

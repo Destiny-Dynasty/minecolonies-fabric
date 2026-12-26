@@ -6,7 +6,6 @@ import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.IVisitorData;
 import com.minecolonies.api.network.IMessage;
 import com.minecolonies.api.util.Log;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
@@ -38,6 +37,7 @@ public class ColonyVisitorViewDataMessage implements IMessage
      * Visitor buf to read on client side.
      */
     private FriendlyByteBuf visitorBuf;
+    private Set<IVisitorData> source;
 
     /**
      * If a general refresh is necessary,
@@ -59,18 +59,10 @@ public class ColonyVisitorViewDataMessage implements IMessage
      */
     public ColonyVisitorViewDataMessage(@NotNull final IColony colony, @NotNull final Set<IVisitorData> visitors, final boolean refresh)
     {
-        super();
         this.colonyId = colony.getID();
         this.dimension = colony.getDimension();
         this.refresh = refresh;
-
-        visitorBuf = new FriendlyByteBuf(Unpooled.buffer());
-        visitorBuf.writeInt(visitors.size());
-        for (final IVisitorData data : visitors)
-        {
-            visitorBuf.writeInt(data.getId());
-            data.serializeViewNetworkData(visitorBuf);
-        }
+        this.source = visitors;
     }
 
     @Override
@@ -79,19 +71,26 @@ public class ColonyVisitorViewDataMessage implements IMessage
         colonyId = buf.readInt();
         dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
         refresh = buf.readBoolean();
-        final int readableBytes = buf.readableBytes();
-        visitorBuf = new FriendlyByteBuf(Unpooled.buffer(readableBytes));
-        buf.readBytes(visitorBuf, readableBytes);
+        visitorBuf = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
     }
 
     @Override
     public void toBytes(@NotNull final FriendlyByteBuf buf)
     {
-        visitorBuf.resetReaderIndex();
         buf.writeInt(colonyId);
         buf.writeUtf(dimension.location().toString());
         buf.writeBoolean(refresh);
-        buf.writeBytes(visitorBuf);
+        if (visitorBuf != null)
+        {
+            buf.writeBytes(visitorBuf, visitorBuf.readerIndex(), visitorBuf.readableBytes());
+            return;
+        }
+        buf.writeInt(source.size());
+        for (final IVisitorData visitor : source)
+        {
+            buf.writeInt(visitor.getId());
+            visitor.serializeViewNetworkData(buf);
+        }
     }
 
     @Nullable
@@ -104,16 +103,22 @@ public class ColonyVisitorViewDataMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        final IColonyView colony = IColonyManager.getInstance().getColonyView(colonyId, dimension);
+        try
+        {
+            final IColonyView colony = IColonyManager.getInstance().getColonyView(colonyId, dimension);
 
-        if (colony == null)
-        {
-            Log.getLogger().warn("Received visitor data for nonexisting colony:" + colonyId + " dim:" + dimension);
+            if (colony == null)
+            {
+                Log.getLogger().warn("Received visitor data for nonexisting colony:" + colonyId + " dim:" + dimension);
+            }
+            else
+            {
+                colony.handleColonyViewVisitorMessage(visitorBuf, refresh);
+            }
         }
-        else
+        finally
         {
-            colony.handleColonyViewVisitorMessage(visitorBuf, refresh);
+            visitorBuf.release();
         }
-        visitorBuf.release();
     }
 }

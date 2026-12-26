@@ -10,7 +10,6 @@ import com.minecolonies.api.network.PacketUtils;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.SoundUtils;
 import com.minecolonies.coremod.colony.Colony;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
@@ -42,6 +41,8 @@ public class PermissionsMessage
     {
         private int          colonyID;
         private FriendlyByteBuf data;
+        private Colony source;
+        private Rank viewer;
 
         /**
          * The dimension of the
@@ -65,9 +66,9 @@ public class PermissionsMessage
         public View(@NotNull final Colony colony, @NotNull final Rank viewerRank)
         {
             this.colonyID = colony.getID();
-            this.data = new FriendlyByteBuf(Unpooled.buffer());
-            colony.getPermissions().serializeViewNetworkData(this.data, viewerRank);
             this.dimension = colony.getDimension();
+            this.source = colony;
+            this.viewer = viewerRank;
         }
 
         @Override
@@ -75,9 +76,7 @@ public class PermissionsMessage
         {
             colonyID = buf.readInt();
             dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-            final int readableBytes = buf.readableBytes();
-            data = new FriendlyByteBuf(Unpooled.buffer(readableBytes));
-            buf.readBytes(data, readableBytes);
+            data = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
         }
 
         @Nullable
@@ -91,17 +90,27 @@ public class PermissionsMessage
         @Override
         public void onExecute(final com.minecolonies.fabric.network.NetworkEvent.Context ctxIn, final boolean isLogicalServer)
         {
-            IColonyManager.getInstance().handlePermissionsViewMessage(colonyID, data, dimension);
-            data.release();
+            try
+            {
+                IColonyManager.getInstance().handlePermissionsViewMessage(colonyID, data, dimension);
+            }
+            finally
+            {
+                data.release();
+            }
         }
 
         @Override
         public void toBytes(@NotNull final FriendlyByteBuf buf)
         {
-            data.resetReaderIndex();
             buf.writeInt(colonyID);
             buf.writeUtf(dimension.location().toString());
-            buf.writeBytes(data);
+            if (data != null)
+            {
+                buf.writeBytes(data, data.readerIndex(), data.readableBytes());
+                return;
+            }
+            source.getPermissions().serializeViewNetworkData(buf, viewer);
         }
     }
 

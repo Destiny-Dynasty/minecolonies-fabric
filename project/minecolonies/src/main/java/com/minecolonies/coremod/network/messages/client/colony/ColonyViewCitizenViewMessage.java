@@ -4,7 +4,6 @@ import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.network.IMessage;
 import com.minecolonies.coremod.colony.Colony;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
@@ -23,6 +22,7 @@ public class ColonyViewCitizenViewMessage implements IMessage
     private int          colonyId;
     private int          citizenId;
     private FriendlyByteBuf citizenBuffer;
+    private ICitizenData source;
 
     /**
      * The dimension the citizen is in.
@@ -45,12 +45,10 @@ public class ColonyViewCitizenViewMessage implements IMessage
      */
     public ColonyViewCitizenViewMessage(@NotNull final Colony colony, @NotNull final ICitizenData citizen)
     {
-        super();
         this.colonyId = colony.getID();
         this.citizenId = citizen.getId();
-        this.citizenBuffer = new FriendlyByteBuf(Unpooled.buffer());
         this.dimension = citizen.getColony().getDimension();
-        citizen.serializeViewNetworkData(citizenBuffer);
+        this.source = citizen;
     }
 
     @Override
@@ -59,19 +57,21 @@ public class ColonyViewCitizenViewMessage implements IMessage
         colonyId = buf.readInt();
         citizenId = buf.readInt();
         dimension = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
-        final int readableBytes = buf.readableBytes();
-        this.citizenBuffer = new FriendlyByteBuf(Unpooled.buffer(readableBytes));
-        buf.readBytes(citizenBuffer, readableBytes);
+        citizenBuffer = new FriendlyByteBuf(buf.readRetainedSlice(buf.readableBytes()));
     }
 
     @Override
     public void toBytes(@NotNull final FriendlyByteBuf buf)
     {
-        citizenBuffer.resetReaderIndex();
         buf.writeInt(colonyId);
         buf.writeInt(citizenId);
         buf.writeUtf(dimension.location().toString());
-        buf.writeBytes(citizenBuffer);
+        if (citizenBuffer != null)
+        {
+            buf.writeBytes(citizenBuffer, citizenBuffer.readerIndex(), citizenBuffer.readableBytes());
+            return;
+        }
+        source.serializeViewNetworkData(buf);
     }
 
     @Nullable
@@ -84,7 +84,13 @@ public class ColonyViewCitizenViewMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        IColonyManager.getInstance().handleColonyViewCitizensMessage(colonyId, citizenId, citizenBuffer, dimension);
-        citizenBuffer.release();
+        try
+        {
+            IColonyManager.getInstance().handleColonyViewCitizensMessage(colonyId, citizenId, citizenBuffer, dimension);
+        }
+        finally
+        {
+            citizenBuffer.release();
+        }
     }
 }

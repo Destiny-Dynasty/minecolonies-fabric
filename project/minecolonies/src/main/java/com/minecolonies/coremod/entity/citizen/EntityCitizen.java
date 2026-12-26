@@ -1,6 +1,5 @@
 package com.minecolonies.coremod.entity.citizen;
 
-import io.netty.buffer.Unpooled;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.*;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -42,7 +41,6 @@ import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.Colony;
-import com.minecolonies.coremod.colony.ColonyView;
 import com.minecolonies.coremod.colony.buildings.AbstractBuildingGuards;
 import com.minecolonies.coremod.colony.buildings.modules.WorkerBuildingModule;
 import com.minecolonies.coremod.colony.colonyEvents.citizenEvents.CitizenDiedEvent;
@@ -79,7 +77,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -661,11 +658,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
               && getCitizenData().getColony().getPermissions().hasPermission(serverPlayer, Action.ACCESS_HUTS))
         {
             final Colony colony = (Colony) getCitizenData().getColony();
-            final FriendlyByteBuf viewData = new FriendlyByteBuf(Unpooled.buffer());
-            ColonyView.serializeNetworkData(colony, viewData, false);
-            final ColonyViewMessage colonyViewMessage = new ColonyViewMessage(colony.getID(), colony.getDimension(), viewData);
-            viewData.release();
-            Network.getNetwork().sendToPlayer(colonyViewMessage, serverPlayer);
+            Network.getNetwork().sendToPlayer(new ColonyViewMessage(colony, false), serverPlayer);
             Network.getNetwork().sendToPlayer(new PermissionsMessage.View(colony,
               colony.getPermissions().getRank(serverPlayer)), serverPlayer);
 
