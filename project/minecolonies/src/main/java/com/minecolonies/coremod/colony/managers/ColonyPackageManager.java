@@ -1,10 +1,10 @@
 package com.minecolonies.coremod.colony.managers;
 
-import com.minecolonies.api.colony.IColonyTagCapability;
+import com.minecolonies.api.colony.permissions.Rank;
+import com.minecolonies.api.colony.permissions.Action;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.colony.managers.interfaces.IColonyPackageManager;
 import com.minecolonies.api.colony.workorders.IWorkManager;
-import com.minecolonies.api.colony.workorders.IWorkOrder;
-import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.Colony;
 import com.minecolonies.coremod.colony.ColonyView;
@@ -12,16 +12,14 @@ import com.minecolonies.coremod.colony.permissions.Permissions;
 import com.minecolonies.coremod.network.messages.PermissionsMessage;
 import com.minecolonies.coremod.network.messages.client.colony.ColonyViewMessage;
 import com.minecolonies.coremod.network.messages.client.colony.ColonyViewWorkOrderMessage;
-import io.netty.buffer.Unpooled;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
+import com.minecolonies.api.util.WorldUtil;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.constant.ColonyConstants.UPDATE_STATE_INTERVAL;
 import static com.minecolonies.api.util.constant.Constants.TICKS_HOUR;
 
@@ -31,17 +29,17 @@ public class ColonyPackageManager implements IColonyPackageManager
      * List of players close to the colony receiving updates. Populated by chunk entry events
      */
     @NotNull
-    private Set<ServerPlayer> closeSubscribers = new HashSet<>();
+    private final Set<ServerPlayer> closeSubscribers = new HashSet<>();
 
     /**
      * List of players with global permissions, like receiving important messages from far away. Populated on player login and logoff.
      */
-    private Set<ServerPlayer> importantColonyPlayers = new HashSet<>();
+    private final Set<ServerPlayer> importantColonyPlayers = new HashSet<>();
 
     /**
      * New subscribers which havent received a view yet.
      */
-    private Set<ServerPlayer> newSubscribers = new HashSet<>();
+    private final Set<ServerPlayer> newSubscribers = new HashSet<>();
 
     /**
      * Variables taking care of updating the views.
@@ -110,34 +108,18 @@ public class ColonyPackageManager implements IColonyPackageManager
      */
     private void updateClosePlayers()
     {
-        for (Iterator<ServerPlayer> iterator = closeSubscribers.iterator(); iterator.hasNext(); )
+        for (final Iterator<ServerPlayer> iterator = closeSubscribers.iterator(); iterator.hasNext(); )
         {
             final ServerPlayer player = iterator.next();
-
-            if (!player.isAlive() || colony.getWorld() != player.level() || !WorldUtil.isChunkLoaded(player.level(), player.chunkPosition().x, player.chunkPosition().z))
+            if (player.isAlive() && player.level() == colony.getWorld())
             {
-                iterator.remove();
-                continue;
+                final var pos = player.chunkPosition();
+                final LevelChunk loaded = WorldUtil.getLoadedChunk(player.serverLevel().getChunkSource(), pos.x, pos.z);
+                if (loaded != null && CapabilityHooks.getOwningColony(loaded) == colony.getID()) continue;
             }
-
-            final LevelChunk chunk = colony.getWorld().getChunk(player.chunkPosition().x, player.chunkPosition().z);
-            if (chunk.isEmpty())
-            {
-                iterator.remove();
-                continue;
-            }
-
-            final IColonyTagCapability colonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
-            if (colonyCap == null)
-            {
-                iterator.remove();
-                continue;
-            }
-
-            if (colonyCap.getOwningColony() != colony.getID())
-            {
-                iterator.remove();
-            }
+            iterator.remove();
+            if (!importantColonyPlayers.contains(player)) newSubscribers.remove(player);
+            colony.forgetVisitor(player);
         }
     }
 
@@ -170,6 +152,25 @@ public class ColonyPackageManager implements IColonyPackageManager
      */
     public void updateColonyViews()
     {
+        final Permissions permissions = colony.getPermissions();
+        if (permissions.isDirty() && colony.getWorld() != null && colony.getWorld().getServer() != null)
+        {
+            // Rank edits and revocations also affect players in other dimensions.
+            for (final ServerPlayer player : colony.getWorld().getServer().getPlayerList().getPlayers())
+            {
+                final Rank rank = permissions.getRank(player);
+                if (permissions.hasPermission(rank, Action.CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY)
+                      || permissions.hasPermission(rank, Action.RECEIVE_MESSAGES_FAR_AWAY))
+                {
+                    addImportantColonyPlayer(player);
+                }
+                else if (importantColonyPlayers.contains(player))
+                {
+                    removeImportantColonyPlayer(player);
+                }
+            }
+        }
+
         if (!closeSubscribers.isEmpty() || !newSubscribers.isEmpty())
         {
             //  Send each type of update packet as appropriate:
@@ -191,75 +192,69 @@ public class ColonyPackageManager implements IColonyPackageManager
             colony.getResearchManager().sendPackets(closeSubscribers, newSubscribers);
         }
 
-        if (newSubscribers.isEmpty())
-        {
-            isDirty = false;
-        }
+        // clearDirty() on a citizen can schedule the next delayed update.
+        // Do not clear a new notification raised during that pass.
+        isDirty = false;
         colony.getPermissions().clearDirty();
         colony.getBuildingManager().clearDirty();
         colony.getCitizenManager().clearDirty();
         colony.getVisitorManager().clearDirty();
         colony.getResearchManager().clearDirty();
-        newSubscribers = new HashSet<>();
+        newSubscribers.clear();
     }
 
     @Override
     public void sendColonyViewPackets()
     {
-        if (isDirty || !newSubscribers.isEmpty())
-        {
-            final FriendlyByteBuf colonyFriendlyByteBuf = new FriendlyByteBuf(Unpooled.buffer());
-            ColonyView.serializeNetworkData(colony, colonyFriendlyByteBuf, !newSubscribers.isEmpty());
-            final Set<ServerPlayer> players = new HashSet<>();
-            if (isDirty)
-            {
-                players.addAll(closeSubscribers);
-            }
-            players.addAll(newSubscribers);
+        final boolean changed = isDirty || colony.getRequestManager().isDirty() || colony.isTicketedChunksDirty();
+        if (!changed && newSubscribers.isEmpty()) return;
+        if (closeSubscribers.isEmpty() && newSubscribers.isEmpty()) return;
 
-            final ColonyViewMessage message = new ColonyViewMessage(colony.getID(), colony.getDimension(), colonyFriendlyByteBuf);
-            for (ServerPlayer player : players)
-            {
-                message.setIsNewSubscription(newSubscribers.contains(player));
-                Network.getNetwork().sendToPlayer(message, player);
-            }
+        if (changed)
+        {
+            final Set<ServerPlayer> existing = ColonyAudience.existing(closeSubscribers, newSubscribers);
+            if (!existing.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyViewMessage(colony, false), existing);
+        }
+        if (!newSubscribers.isEmpty())
+        {
+            Network.getNetwork().sendToPlayers(new ColonyViewMessage(colony, true), newSubscribers);
         }
         colony.getRequestManager().setDirty(false);
+        colony.clearTicketedChunksDirty();
     }
 
     @Override
     public void sendPermissionsPackets()
     {
         final Permissions permissions = colony.getPermissions();
-        if (permissions.isDirty() || !newSubscribers.isEmpty())
+        final Set<ServerPlayer> players = permissions.isDirty()
+          ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        if (players.isEmpty()) return;
+        if (players.size() == 1)
         {
-            final Set<ServerPlayer> players = new HashSet<>();
-            if (isDirty)
-            {
-                players.addAll(closeSubscribers);
-            }
-            players.addAll(newSubscribers);
-            players.forEach(player -> Network.getNetwork().sendToPlayer(new PermissionsMessage.View(colony, permissions.getRank(player)), player));
+            final ServerPlayer player = players.iterator().next();
+            Network.getNetwork().sendToPlayer(new PermissionsMessage.View(colony, permissions.getRank(player)), player);
+            return;
         }
+
+        // The only viewer-specific field in this packet is the rank.
+        final Map<Rank, List<ServerPlayer>> audiences = new IdentityHashMap<>();
+        for (final ServerPlayer player : players)
+        {
+            audiences.computeIfAbsent(permissions.getRank(player), rank -> new ArrayList<>()).add(player);
+        }
+        audiences.forEach((rank, audience) -> Network.getNetwork().sendToPlayers(new PermissionsMessage.View(colony, rank), audience));
     }
 
     @Override
     public void sendWorkOrderPackets()
     {
         final IWorkManager workManager = colony.getWorkManager();
-        if (workManager.isDirty() || !newSubscribers.isEmpty())
-        {
-            final Set<ServerPlayer> players = new HashSet<>();
-
-            players.addAll(closeSubscribers);
-            players.addAll(newSubscribers);
-
-            List<IWorkOrder> workOrders = new ArrayList<>(workManager.getWorkOrders().values());
-            final ColonyViewWorkOrderMessage message = new ColonyViewWorkOrderMessage(colony, workOrders);
-            players.forEach(player -> Network.getNetwork().sendToPlayer(message, player));
-
-            workManager.setDirty(false);
-        }
+        final Set<ServerPlayer> players = workManager.isDirty()
+          ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        if (players.isEmpty()) return;
+        Network.getNetwork().sendToPlayers(new ColonyViewWorkOrderMessage(colony, new ArrayList<>(workManager.getWorkOrders().values())), players);
+        workManager.setDirty(false);
     }
 
     @Override
@@ -271,9 +266,8 @@ public class ColonyPackageManager implements IColonyPackageManager
     @Override
     public void addCloseSubscriber(@NotNull final ServerPlayer subscriber)
     {
-        if (!closeSubscribers.contains(subscriber))
+        if (closeSubscribers.add(subscriber))
         {
-            closeSubscribers.add(subscriber);
             newSubscribers.add(subscriber);
             updateColonyViews();
         }
@@ -293,8 +287,10 @@ public class ColonyPackageManager implements IColonyPackageManager
     @Override
     public void addImportantColonyPlayer(@NotNull final ServerPlayer subscriber)
     {
-        importantColonyPlayers.add(subscriber);
-        newSubscribers.add(subscriber);
+        if (importantColonyPlayers.add(subscriber) && !closeSubscribers.contains(subscriber))
+        {
+            newSubscribers.add(subscriber);
+        }
     }
 
     /**
@@ -304,7 +300,7 @@ public class ColonyPackageManager implements IColonyPackageManager
     public void removeImportantColonyPlayer(@NotNull final ServerPlayer subscriber)
     {
         importantColonyPlayers.remove(subscriber);
-        newSubscribers.remove(subscriber);
+        if (!closeSubscribers.contains(subscriber)) newSubscribers.remove(subscriber);
     }
 
     /**

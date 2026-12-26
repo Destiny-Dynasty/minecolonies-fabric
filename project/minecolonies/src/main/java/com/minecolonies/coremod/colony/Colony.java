@@ -1985,6 +1985,12 @@ public class Colony implements IColony
         return CitizenNameListener.nameFileMap.getOrDefault(nameStyle, CitizenNameListener.nameFileMap.get("default"));
     }
 
+    /** Full subscriptions always include tickets. Deltas only need changes since the last send. */
+    public void clearTicketedChunksDirty()
+    {
+        ticketedChunksDirty = false;
+    }
+
     /**
      * Check if we need to update the view's chunk ticket info
      *

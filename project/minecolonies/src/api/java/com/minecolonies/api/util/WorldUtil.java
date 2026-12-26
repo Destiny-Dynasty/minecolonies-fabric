@@ -26,6 +26,7 @@ import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.LevelChunk;
 import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
@@ -63,22 +64,18 @@ public class WorldUtil
      */
     public static boolean isChunkLoaded(final LevelAccessor world, final int x, final int z)
     {
-        if (world.getChunkSource() instanceof ServerChunkCache cache)
-        {
-            // A synchronous block access may have loaded the chunk this tick,
-            // before ChunkMap publishes its next visible-holder snapshot.
-            // Vanilla's non-loading lookup also checks that immediate cache.
-            if (cache.getChunkNow(x, z) != null) { return true; }
-            final ChunkHolder holder = com.minecolonies.fabric.compat.FabricVanillaCompat.getVisibleChunk(
-              cache, ChunkPos.asLong(x, z));
-            if (holder != null)
-            {
-                return holder.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().isPresent();
-            }
+        return world.getChunkSource() instanceof ServerChunkCache cache ? getLoadedChunk(cache, x, z) != null
+                 : world.getChunk(x, z, ChunkStatus.FULL, false) != null;
+    }
 
-            return false;
-        }
-        return world.getChunk(x, z, ChunkStatus.FULL, false) != null;
+    /** Non-blocking server lookup, including chunks acquired during this tick. */
+    @Nullable
+    public static LevelChunk getLoadedChunk(final ServerChunkCache cache, final int x, final int z)
+    {
+        final LevelChunk current = cache.getChunkNow(x, z);
+        if (current != null) return current;
+        final ChunkHolder holder = com.minecolonies.fabric.compat.FabricVanillaCompat.getVisibleChunk(cache, ChunkPos.asLong(x, z));
+        return holder == null ? null : holder.getFullChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).left().orElse(null);
     }
 
     /**

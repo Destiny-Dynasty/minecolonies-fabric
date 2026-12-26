@@ -269,9 +269,12 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     @Override
     public void clearDirty()
     {
-        isBuildingsDirty = false;
         isFieldsDirty = false;
-        buildings.values().forEach(IBuilding::clearDirty);
+        if (isBuildingsDirty)
+        {
+            isBuildingsDirty = false;
+            buildings.values().forEach(IBuilding::clearDirty);
+        }
     }
 
     @Override
@@ -279,8 +282,6 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     {
         sendBuildingPackets(closeSubscribers, newSubscribers);
         sendFieldPackets(closeSubscribers, newSubscribers);
-        isBuildingsDirty = false;
-        isFieldsDirty = false;
     }
 
     @Override
@@ -843,22 +844,12 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
      */
     private void sendBuildingPackets(final Set<ServerPlayer> closeSubscribers, final Set<ServerPlayer> newSubscribers)
     {
-        if (isBuildingsDirty || !newSubscribers.isEmpty())
+        if (!isBuildingsDirty && newSubscribers.isEmpty()) return;
+        final Set<ServerPlayer> changed = isBuildingsDirty ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        for (final IBuilding building : buildings.values())
         {
-            final Set<ServerPlayer> players = new HashSet<>();
-            if (isBuildingsDirty)
-            {
-                players.addAll(closeSubscribers);
-            }
-            players.addAll(newSubscribers);
-            for (@NotNull final IBuilding building : buildings.values())
-            {
-                if (building.isDirty() || !newSubscribers.isEmpty())
-                {
-                    final ColonyViewBuildingViewMessage message = new ColonyViewBuildingViewMessage(building);
-                    players.forEach(player -> Network.getNetwork().sendToPlayer(message, player));
-                }
-            }
+            final Set<ServerPlayer> players = building.isDirty() ? changed : newSubscribers;
+            if (!players.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyViewBuildingViewMessage(building), players);
         }
     }
 
@@ -870,16 +861,8 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
      */
     private void sendFieldPackets(final Set<ServerPlayer> closeSubscribers, final Set<ServerPlayer> newSubscribers)
     {
-        if (isFieldsDirty || !newSubscribers.isEmpty())
-        {
-            final Set<ServerPlayer> players = new HashSet<>();
-            if (isFieldsDirty)
-            {
-                players.addAll(closeSubscribers);
-            }
-            players.addAll(newSubscribers);
-            players.forEach(player -> Network.getNetwork().sendToPlayer(new ColonyViewFieldsUpdateMessage(colony, fields), player));
-        }
+        final Set<ServerPlayer> players = isFieldsDirty ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        if (!players.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyViewFieldsUpdateMessage(colony, fields), players);
     }
 
     @Override

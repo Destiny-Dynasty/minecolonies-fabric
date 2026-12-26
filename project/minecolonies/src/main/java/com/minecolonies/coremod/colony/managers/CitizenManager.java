@@ -206,22 +206,12 @@ public class CitizenManager implements ICitizenManager
       @NotNull final Set<ServerPlayer> closeSubscribers,
       @NotNull final Set<ServerPlayer> newSubscribers)
     {
-        if (isCitizensDirty || !newSubscribers.isEmpty())
+        if (!isCitizensDirty && newSubscribers.isEmpty()) return;
+        final Set<ServerPlayer> changed = isCitizensDirty ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        for (final ICitizenData citizen : citizens.values())
         {
-            final Set<ServerPlayer> players = new HashSet<>();
-            if (isCitizensDirty)
-            {
-                players.addAll(closeSubscribers);
-            }
-            players.addAll(newSubscribers);
-            for (@NotNull final ICitizenData citizen : citizens.values())
-            {
-                if (citizen.isDirty() || !newSubscribers.isEmpty())
-                {
-                    final ColonyViewCitizenViewMessage message = new ColonyViewCitizenViewMessage(colony, citizen);
-                    players.forEach(player -> Network.getNetwork().sendToPlayer(message, player));
-                }
-            }
+            final Set<ServerPlayer> players = citizen.isDirty() ? changed : newSubscribers;
+            if (!players.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyViewCitizenViewMessage(colony, citizen), players);
         }
     }
 

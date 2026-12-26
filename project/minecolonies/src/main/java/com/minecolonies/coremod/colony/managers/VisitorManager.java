@@ -147,43 +147,30 @@ public class VisitorManager implements IVisitorManager
     @Override
     public void sendPackets(@NotNull final Set<ServerPlayer> closeSubscribers, @NotNull final Set<ServerPlayer> newSubscribers)
     {
-        Set<ServerPlayer> players = new HashSet<>(newSubscribers);
-        players.addAll(closeSubscribers);
-        Set<IVisitorData> toSend = new HashSet<>();
-        boolean refresh = !newSubscribers.isEmpty() || this.isDirty;
-
-        if (refresh)
+        final boolean full = isDirty;
+        final Set<ServerPlayer> refresh = full ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        if (!refresh.isEmpty())
         {
-            toSend = new HashSet<>(visitorMap.values());
-            for (final IVisitorData data : visitorMap.values())
+            // An empty refresh is significant: it removes the last visitor on the client.
+            Network.getNetwork().sendToPlayers(new ColonyVisitorViewDataMessage(colony, new HashSet<>(visitorMap.values()), true), refresh);
+        }
+
+        Set<IVisitorData> changed = null;
+        for (final IVisitorData data : visitorMap.values())
+        {
+            if (!full && data.isDirty())
             {
-                data.clearDirty();
+                if (changed == null) changed = new HashSet<>();
+                changed.add(data);
             }
-            this.clearDirty();
+            data.clearDirty();
         }
-        else
+        if (changed != null)
         {
-            for (final IVisitorData data : visitorMap.values())
-            {
-                if (data.isDirty())
-                {
-                    toSend.add(data);
-                }
-                data.clearDirty();
-            }
+            final Set<ServerPlayer> existing = ColonyAudience.existing(closeSubscribers, newSubscribers);
+            if (!existing.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyVisitorViewDataMessage(colony, changed, false), existing);
         }
-
-        if (toSend.isEmpty())
-        {
-            return;
-        }
-
-        final ColonyVisitorViewDataMessage message = new ColonyVisitorViewDataMessage(colony, toSend, refresh);
-
-        for (final ServerPlayer player : players)
-        {
-            Network.getNetwork().sendToPlayer(message, player);
-        }
+        clearDirty();
     }
 
     @NotNull

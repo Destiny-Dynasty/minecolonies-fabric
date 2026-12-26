@@ -773,7 +773,8 @@ public class CitizenData implements ICitizenData
             dirty = Integer.MAX_VALUE;
         }
 
-        if (dirty > 0)
+        // Integer.MAX_VALUE means no pending update, not a century-long timer.
+        if (dirty > 0 && dirty != Integer.MAX_VALUE)
         {
             dirty -= UPDATE_SUBSCRIBERS_INTERVAL;
             if (isDirty())

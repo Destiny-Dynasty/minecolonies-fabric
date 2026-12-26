@@ -171,6 +171,11 @@ public final class SimpleChannel
     public Collection<ServerPlayer> subscribed(final Collection<ServerPlayer> players)
     {
         if (players.isEmpty()) return List.of();
+        if (players.size() == 1)
+        {
+            final ServerPlayer player = players.iterator().next();
+            return player != null && ServerPlayNetworking.canSend(player, id) ? players : List.of();
+        }
         final List<ServerPlayer> result = new ArrayList<>(players.size());
         for (final ServerPlayer player : players)
         {

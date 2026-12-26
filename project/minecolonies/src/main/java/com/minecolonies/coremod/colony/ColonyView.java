@@ -993,7 +993,7 @@ public final class ColonyView implements IColonyView
     @Override
     public void handleColonyViewVisitorMessage(final FriendlyByteBuf visitorBuf, final boolean refresh)
     {
-        final Map<Integer, IVisitorViewData> visitorCache = new HashMap<>(visitors);
+        final Map<Integer, IVisitorViewData> visitorCache = refresh ? new HashMap<>(visitors) : visitors;
 
         if (refresh)
         {
@@ -1004,15 +1004,8 @@ public final class ColonyView implements IColonyView
         for (int j = 0; j < i; j++)
         {
             final int id = visitorBuf.readInt();
-            final IVisitorViewData dataView;
-            if (visitorCache.containsKey(id))
-            {
-                dataView = visitorCache.get(id);
-            }
-            else
-            {
-                dataView = new VisitorDataView(id, this);
-            }
+            final IVisitorViewData cached = visitorCache.get(id);
+            final IVisitorViewData dataView = cached == null ? new VisitorDataView(id, this) : cached;
             dataView.deserialize(visitorBuf);
             visitors.put(dataView.getId(), dataView);
         }

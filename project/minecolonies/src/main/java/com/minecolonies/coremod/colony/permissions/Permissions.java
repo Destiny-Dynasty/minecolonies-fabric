@@ -1,6 +1,7 @@
 package com.minecolonies.coremod.colony.permissions;
 
-import com.minecolonies.api.colony.IColonyTagCapability;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.api.colony.permissions.*;
 import com.minecolonies.api.network.PacketUtils;
 import com.minecolonies.api.util.Utils;
@@ -24,7 +25,6 @@ import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
-import static com.minecolonies.api.colony.IColony.CLOSE_COLONY_CAP;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_NAME;
 
 /**
@@ -786,43 +786,27 @@ public class Permissions implements IPermissions
         final GameProfile gameprofile = onlinePlayer != null
                                           ? onlinePlayer.getGameProfile()
                                           : profileCache == null ? null : profileCache.get(player).orElse(null);
-        //Check if the player already exists so that their rank isn't overridden
+        if (gameprofile == null || Objects.equals(ownerUUID, gameprofile.getId()) || !addPlayer(gameprofile, rank)) return false;
 
-        // Adds new subscribers
-        if (!world.isClientSide() && gameprofile != null)
+        // Store the new rank before serializing permission and subscription data.
+        if (onlinePlayer != null)
         {
-            final ServerPlayer playerEntity = (ServerPlayer) world.getPlayerByUUID(gameprofile.getId());
-            if (playerEntity != null)
+            if (hasPermission(rank, Action.CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY) || hasPermission(rank, Action.RECEIVE_MESSAGES_FAR_AWAY))
             {
-                if (rank.getId() == OFFICER_RANK_ID)
+                colony.getPackageManager().addImportantColonyPlayer(onlinePlayer);
+            }
+            if (onlinePlayer.level() == world)
+            {
+                final var pos = onlinePlayer.chunkPosition();
+                final LevelChunk chunk = WorldUtil.getLoadedChunk(onlinePlayer.serverLevel().getChunkSource(), pos.x, pos.z);
+                if (chunk != null && CapabilityHooks.getOwningColony(chunk) == colony.getID())
                 {
-                    colony.getPackageManager().addImportantColonyPlayer(playerEntity);
-                    colony.getPackageManager().updateSubscribers();
-                    fullyAbandoned = false;
-                }
-                else if (rank.getId() == OWNER_RANK_ID)
-                {
-                    fullyAbandoned = false;
-                }
-                else
-                {
-                    // Check claim
-                    final LevelChunk chunk = world.getChunk(playerEntity.chunkPosition().x, playerEntity.chunkPosition().z);
-
-                    final IColonyTagCapability colonyCap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).orElseGet(null);
-                    if (colonyCap != null)
-                    {
-                        if (colonyCap.getOwningColony() == colony.getID() && world.dimension() == colony.getDimension())
-                        {
-                            colony.getPackageManager().addCloseSubscriber(playerEntity);
-                            colony.getPackageManager().updateSubscribers();
-                        }
-                    }
+                    colony.getPackageManager().addCloseSubscriber(onlinePlayer);
                 }
             }
+            colony.getPackageManager().updateSubscribers();
         }
-
-        return gameprofile != null && !ownerUUID.equals(gameprofile.getId()) && addPlayer(gameprofile, rank);
+        return true;
     }
 
     /**

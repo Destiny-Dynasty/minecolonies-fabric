@@ -78,19 +78,8 @@ public class ResearchManager implements IResearchManager
     @Override
     public void sendPackets(final Set<ServerPlayer> closeSubscribers, final Set<ServerPlayer> newSubscribers)
     {
-        if (dirty || !newSubscribers.isEmpty())
-        {
-            final Set<ServerPlayer> players = new HashSet<>();
-            if (dirty)
-            {
-                players.addAll(closeSubscribers);
-            }
-            players.addAll(newSubscribers);
-
-            final ColonyViewResearchManagerViewMessage message = new ColonyViewResearchManagerViewMessage(colony, this);
-            players.forEach(player -> Network.getNetwork().sendToPlayer(message, player));
-
-        }
+        final Set<ServerPlayer> players = dirty ? ColonyAudience.all(closeSubscribers, newSubscribers) : newSubscribers;
+        if (!players.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyViewResearchManagerViewMessage(colony, this), players);
         clearDirty();
     }
 
