@@ -117,7 +117,7 @@ public class MNode implements Comparable<MNode>
     public MNode(@Nullable final MNode parent, @NotNull final BlockPos pos, final double cost, final double heuristic, final double score)
     {
         this.parent = parent;
-        this.pos = pos;
+        this.pos = pos.immutable();
         this.steps = parent == null ? 0 : (parent.steps + 1);
         this.cost = cost;
         this.heuristic = heuristic;

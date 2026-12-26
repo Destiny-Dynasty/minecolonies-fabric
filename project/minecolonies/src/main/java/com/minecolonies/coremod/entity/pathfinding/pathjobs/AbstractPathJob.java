@@ -89,13 +89,18 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     // Borrow only on the path thread. Queued/cancelled requests need neither
     // a queue nor a visited table. Keep at most one modest, empty pair per worker.
     private static final ThreadLocal<SearchBuffers> BUFFERS = ThreadLocal.withInitial(SearchBuffers::new);
-    private Queue<MNode> nodesOpen;
-    private Long2ObjectOpenHashMap<MNode> nodesVisited;
+    private SearchBuffers scratch;
 
     private static final class SearchBuffers
     {
         private final PriorityQueue<MNode> open = new PriorityQueue<>(64);
         private final Long2ObjectOpenHashMap<MNode> visited = new Long2ObjectOpenHashMap<>();
+        // Short-lived probes never become keys or waypoints. MNode freezes
+        // accepted positions, so rejected neighbors allocate no coordinates.
+        private final BlockPos.MutableBlockPos candidate = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos head = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos floor = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos move = new BlockPos.MutableBlockPos();
         private boolean busy;
 
         private void release()
@@ -653,10 +658,8 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     {
         // A synchronous nested search must not reset its caller's open set.
         final SearchBuffers local = BUFFERS.get();
-        final SearchBuffers buffers = local.busy ? new SearchBuffers() : local;
-        buffers.busy = true;
-        nodesOpen = buffers.open;
-        nodesVisited = buffers.visited;
+        scratch = local.busy ? new SearchBuffers() : local;
+        scratch.busy = true;
         final boolean metricsEnabled = MinecoloniesAIMetrics.isEnabled();
         final long startNanos = System.nanoTime();
         Path path = null;
@@ -672,9 +675,8 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         }
         finally
         {
-            buffers.release();
-            nodesOpen = null;
-            nodesVisited = null;
+            scratch.release();
+            scratch = null;
             cachedBlockLookup = null;
             world = null;
             calculationNanos = System.nanoTime() - startNanos;
@@ -703,14 +705,14 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
         double bestNodeResultScore = Double.MAX_VALUE;
 
-        while (!nodesOpen.isEmpty())
+        while (!scratch.open.isEmpty())
         {
             if (Thread.currentThread().isInterrupted())
             {
                 return null;
             }
 
-            final MNode currentNode = nodesOpen.poll();
+            final MNode currentNode = scratch.open.poll();
 
             totalNodesVisited++;
 
@@ -724,7 +726,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             handleDebugOptions(currentNode);
             currentNode.setClosed();
 
-            final BlockPos floor = currentNode.pos.below();
+            final BlockPos floor = scratch.floor.setWithOffset(currentNode.pos, Direction.DOWN);
             final boolean isViablePosition = isInRestrictedArea(currentNode.pos)
                                                && SurfaceType.getSurfaceType(world, world.getBlockState(floor), floor) == SurfaceType.WALKABLE;
             if (isViablePosition && isAtDestination(currentNode))
@@ -787,7 +789,8 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         BlockPos dPos = BLOCKPOS_IDENTITY;
         if (currentNode.parent != null)
         {
-            dPos = currentNode.pos.subtract(currentNode.parent.pos);
+            dPos = scratch.move.set(currentNode.pos.getX() - currentNode.parent.pos.getX(),
+              currentNode.pos.getY() - currentNode.parent.pos.getY(), currentNode.pos.getZ() - currentNode.parent.pos.getZ());
         }
 
         //  On a ladder, we can go 1 straight-up
@@ -803,14 +806,14 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         }
 
         // Only explore downwards when dropping
-        if ((currentNode.parent == null || !currentNode.parent.pos.equals(currentNode.pos.below())) && currentNode.isCornerNode())
+        if (currentNode.isCornerNode() && (currentNode.parent == null || !currentNode.parent.pos.equals(currentNode.pos.below())))
         {
             walk(currentNode, BLOCKPOS_DOWN);
             return;
         }
 
         // Walk downwards node if passable
-        final BlockPos below = currentNode.pos.below();
+        final BlockPos below = scratch.floor.setWithOffset(currentNode.pos, Direction.DOWN);
         if (!currentNode.isSwimming() && isLiquid(cachedBlockLookup.getBlockState(below)) && isPassable(below, false, currentNode.parent))
         {
             walk(currentNode, BLOCKPOS_DOWN);
@@ -843,7 +846,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
     protected boolean onLadderGoingDown(@NotNull final MNode currentNode, @NotNull final BlockPos dPos)
     {
-        return (dPos.getY() <= 0 || dPos.getX() != 0 || dPos.getZ() != 0) && isLadder(currentNode.pos.below());
+        return (dPos.getY() <= 0 || dPos.getX() != 0 || dPos.getZ() != 0) && isLadder(scratch.floor.setWithOffset(currentNode.pos, Direction.DOWN));
     }
 
     @NotNull
@@ -863,8 +866,8 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
         startNode.setOnRails(pathingOptions.canUseRails() && world.getBlockState(start).getBlock() instanceof BaseRailBlock);
 
-        nodesOpen.offer(startNode);
-        nodesVisited.put(start.asLong(), startNode);
+        scratch.open.offer(startNode);
+        scratch.visited.put(start.asLong(), startNode);
 
         ++totalNodesAdded;
 
@@ -1056,7 +1059,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
      */
     protected final boolean walk(@NotNull final MNode parent, @NotNull BlockPos dPos)
     {
-        BlockPos pos = parent.pos.offset(dPos);
+        BlockPos pos = scratch.candidate.setWithOffset(parent.pos, dPos);
 
         //  Can we traverse into this node?  Fix the y up
         final int newY = getGroundHeight(parent, pos);
@@ -1100,14 +1103,14 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         }
 
         final long nodeKey = pos.asLong();
-        MNode node = nodesVisited.get(nodeKey);
+        MNode node = scratch.visited.get(nodeKey);
         if (nodeClosed(node))
         {
             //  Early out on closed nodes (closed = expanded from)
             return false;
         }
 
-        final BlockPos floor = pos.below();
+        final BlockPos floor = scratch.floor.setWithOffset(pos, Direction.DOWN);
         final BlockState floorState = cachedBlockLookup.getBlockState(floor);
         final boolean isSwimming = node == null ? SurfaceType.isWater(world, floor, floorState, null) : node.isSwimming();
 
@@ -1140,7 +1143,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             return false;
         }
 
-        nodesOpen.offer(node);
+        scratch.open.offer(node);
 
         //  Jump Point Search-ish optimization:
         // If this node was a (heuristic-based) improvement on our parent,
@@ -1214,7 +1217,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
     {
         final MNode node;
         node = new MNode(parent, pos, cost, heuristic, score);
-        nodesVisited.put(nodeKey, node);
+        scratch.visited.put(nodeKey, node);
         if (debugDrawEnabled)
         {
             debugNodesNotVisited.add(node);
@@ -1243,7 +1246,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
             return true;
         }
 
-        if (!nodesOpen.remove(node))
+        if (!scratch.open.remove(node))
         {
             return true;
         }
@@ -1265,7 +1268,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
      */
     protected int getGroundHeight(final MNode parent, @NotNull final BlockPos pos)
     {
-        final BlockPos head = pos.above();
+        final BlockPos head = scratch.head.setWithOffset(pos, Direction.UP);
         final BlockState headState = cachedBlockLookup.getBlockState(head);
         if (isLiquid(headState))
         {
@@ -1286,7 +1289,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
         }
 
         //  Do we have something to stand on in the target space?
-        final BlockPos floor = pos.below();
+        final BlockPos floor = scratch.floor.setWithOffset(pos, Direction.DOWN);
         final BlockState below = cachedBlockLookup.getBlockState(floor);
         final SurfaceType walkability = SurfaceType.getSurfaceType(world, below, floor);
         if (walkability == SurfaceType.WALKABLE)
@@ -1428,7 +1431,7 @@ public abstract class AbstractPathJob implements Callable<Path>, IPathJob
 
         if (!isPassable(head, true, parent))
         {
-            final BlockPos floor = pos.below();
+            final BlockPos floor = scratch.floor.setWithOffset(pos, Direction.DOWN);
             final BlockState belowState = cachedBlockLookup.getBlockState(floor);
             final VoxelShape floorShape = isLiquid(belowState) ? Shapes.block() : belowState.getCollisionShape(world, floor);
             final double ceiling = head.getY() + getStartY(headState.getCollisionShape(world, head), 1);
