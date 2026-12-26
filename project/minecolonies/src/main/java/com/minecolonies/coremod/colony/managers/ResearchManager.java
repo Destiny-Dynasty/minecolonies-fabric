@@ -225,7 +225,7 @@ public class ResearchManager implements IResearchManager
             {
                 effects.applyEffect(effect);
             }
-            for (final ICitizenData citizen : colony.getCitizenManager().getCitizens())
+            for (final ICitizenData citizen : colony.getCitizenManager().getCitizenSnapshot())
             {
                 citizen.applyResearchEffects();
             }

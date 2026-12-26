@@ -108,7 +108,7 @@ public class CitizenJobHandler implements ICitizenJobHandler
             if (job instanceof AbstractJobGuard)
             {
                 IColony colony = citizen.getCitizenColonyHandler().getColony();
-                int guards = ((int) colony.getCitizenManager().getCitizens()
+                int guards = ((int) colony.getCitizenManager().getCitizenSnapshot()
                   .stream()
                   .filter(citizen -> citizen.getJob() instanceof AbstractJobGuard)
                   .count());

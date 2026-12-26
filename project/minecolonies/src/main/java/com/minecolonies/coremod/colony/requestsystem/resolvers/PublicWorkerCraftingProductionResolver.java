@@ -104,7 +104,7 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
 
     private void removeRequestFromTaskList(@NotNull final IRequest<? extends PublicCrafting> completedRequest, final IColony colony)
     {
-        final ICitizenData holdingCrafter = colony.getCitizenManager().getCitizens()
+        final ICitizenData holdingCrafter = colony.getCitizenManager().getCitizenSnapshot()
                                               .stream()
                                               .filter(c -> c.getJob() instanceof AbstractJobCrafter && (
                                                 ((AbstractJobCrafter<?, ?>) c.getJob()).getTaskQueue().contains(completedRequest.getId())

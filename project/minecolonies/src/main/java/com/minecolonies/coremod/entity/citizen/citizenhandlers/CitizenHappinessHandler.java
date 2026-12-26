@@ -41,6 +41,43 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
      */
     private double cachedHappiness = -1.0;
 
+    // Dynamic happiness functions receive an individual citizen. Share the two population-wide
+    // factors only during this reduction. A same-tick change outside it must be visible immediately.
+    private static final ThreadLocal<Population> CURRENT = new ThreadLocal<>();
+
+    private static final class Population
+    {
+        private final IColony colony;
+        private double social = Double.NaN;
+        private double guards = Double.NaN;
+
+        private Population(final IColony colony)
+        {
+            this.colony = colony;
+        }
+    }
+
+    public static double average(final IColony colony, final List<ICitizenData> members)
+    {
+        if (members.isEmpty()) return 5.5;
+        final Population previous = CURRENT.get();
+        CURRENT.set(new Population(colony));
+        try
+        {
+            double sum = 0;
+            for (final ICitizenData member : members)
+            {
+                sum += member.getCitizenHappinessHandler().getHappiness(colony, member);
+            }
+            return sum / members.size();
+        }
+        finally
+        {
+            if (previous == null) CURRENT.remove();
+            else CURRENT.set(previous);
+        }
+    }
+
     /**
      * Create a new instance of the citizen happiness handler.
      *
@@ -148,7 +185,7 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
                 totalWeight += happinessModifier.getWeight();
             }
 
-            final double happinessResult = (total / totalWeight) * (1 + colony.getResearchManager().getResearchEffects().getEffectStrength(HAPPINESS));
+            final double happinessResult = (totalWeight == 0.0 ? 1.0 : total / totalWeight) * (1 + colony.getResearchManager().getResearchEffects().getEffectStrength(HAPPINESS));
 
             cachedHappiness = Math.min(10.0 * happinessResult, 10);
         }
@@ -161,6 +198,7 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
         // Only deserialize for new version. Old can keep the above defaults just fine.
         if (compound.contains(TAG_NEW_HAPPINESS))
         {
+            cachedHappiness = -1;
             final ListTag tag = compound.getList(TAG_NEW_HAPPINESS, Tag.TAG_COMPOUND);
             for (int i = 0; i < tag.size(); i++)
             {
@@ -212,13 +250,18 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
      */
     public static double getSocialModifier(final IColony colony)
     {
-        final double total = colony.getCitizenManager().getCitizens().size();
+        final Population population = CURRENT.get();
+        final boolean shared = population != null && population.colony == colony;
+        if (shared && !Double.isNaN(population.social)) return population.social;
+        final List<ICitizenData> members = colony.getCitizenManager().getCitizenSnapshot();
+        final double total = members.size();
+        if (total == 0) return 1.0;
         double unemployment = 0;
         double homelessness = 0;
         double sickPeople = 0;
         double hungryPeople = 0;
 
-        for (final ICitizenData citizen : colony.getCitizenManager().getCitizens())
+        for (final ICitizenData citizen : members)
         {
             if (!citizen.isChild() && citizen.getJob() == null)
             {
@@ -230,7 +273,8 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
                 homelessness++;
             }
 
-            if (citizen.getEntity().isPresent() && citizen.getEntity().get().getCitizenDiseaseHandler().isSick())
+            final var living = citizen.getEntity().orElse(null);
+            if (living != null && living.getCitizenDiseaseHandler().isSick())
             {
                 sickPeople++;
             }
@@ -241,7 +285,9 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
             }
         }
 
-        return (total - (unemployment + homelessness + sickPeople + hungryPeople)) / total;
+        final double result = (total - (unemployment + homelessness + sickPeople + hungryPeople)) / total;
+        if (shared) population.social = result;
+        return result;
     }
 
     /**
@@ -252,9 +298,12 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
      */
     public static double getGuardFactor(final IColony colony)
     {
+        final Population population = CURRENT.get();
+        final boolean shared = population != null && population.colony == colony;
+        if (shared && !Double.isNaN(population.guards)) return population.guards;
         double guards = 1;
         double workers = 1;
-        for (final ICitizenData citizen : colony.getCitizenManager().getCitizens())
+        for (final ICitizenData citizen : colony.getCitizenManager().getCitizenSnapshot())
         {
             if (citizen.getJob() instanceof AbstractJobGuard)
             {
@@ -265,7 +314,9 @@ public class CitizenHappinessHandler implements ICitizenHappinessHandler
                 workers++;
             }
         }
-        return Math.min(guards / (workers * 2 / 3), 2);
+        final double result = Math.min(guards / (workers * 2 / 3), 2);
+        if (shared) population.guards = result;
+        return result;
     }
 
     /**

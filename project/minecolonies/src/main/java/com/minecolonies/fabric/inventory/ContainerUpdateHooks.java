@@ -138,7 +138,7 @@ public final class ContainerUpdateHooks
                 {
                     requestTokens.addAll(tokens);
                 }
-                for (final var citizen : colony.getCitizenManager().getCitizens())
+                for (final var citizen : colony.getCitizenManager().getCitizenSnapshot())
                 {
                     for (final IRequest<?> request : building.getOpenRequests(citizen.getId()))
                     {

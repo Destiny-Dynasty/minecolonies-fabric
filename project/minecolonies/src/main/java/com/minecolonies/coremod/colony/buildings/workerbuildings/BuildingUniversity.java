@@ -165,7 +165,7 @@ public class BuildingUniversity extends AbstractBuilding
      */
     public void onSuccess(final ILocalResearch research)
     {
-        for (final ICitizenData citizen : colony.getCitizenManager().getCitizens())
+        for (final ICitizenData citizen : colony.getCitizenManager().getCitizenSnapshot())
         {
             citizen.applyResearchEffects();
         }

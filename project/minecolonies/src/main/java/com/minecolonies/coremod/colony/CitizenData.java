@@ -578,7 +578,7 @@ public class CitizenData implements ICitizenData
         }
 
         // Check whether there's already a citizen with this name
-        for (final ICitizenData citizen : colony.getCitizenManager().getCitizens())
+        for (final ICitizenData citizen : colony.getCitizenManager().getCitizenSnapshot())
         {
             if (citizen != null && citizen.getName().equals(citizenName))
             {
@@ -689,7 +689,7 @@ public class CitizenData implements ICitizenData
         }
 
         // Check whether there's already a citizen with this name
-        for (final ICitizenData citizen : this.getColony().getCitizenManager().getCitizens())
+        for (final ICitizenData citizen : this.getColony().getCitizenManager().getCitizenSnapshot())
         {
             if (citizen != null && citizen.getName().equals(citizenName))
             {

@@ -215,7 +215,7 @@ public class ReproductionManager implements IReproductionManager
         boolean hasMale = false;
         boolean hasFemale = false;
 
-        for (final ICitizenData data : colony.getCitizenManager().getCitizens())
+        for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
         {
             if (data.isFemale())
             {

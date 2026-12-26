@@ -26,7 +26,7 @@ public class CourierAssignmentModule extends AbstractAssignedCitizenModule imple
         // If we have no active worker, grab one from the Colony
         if (!isFull() && (this.getHiringMode() == HiringMode.DEFAULT && !building.getColony().isManualHiring() || this.getHiringMode() == HiringMode.AUTO))
         {
-            for (final ICitizenData data : colony.getCitizenManager().getCitizens())
+            for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
             {
                 if (data.getJob() instanceof JobDeliveryman && !hasAssignedCitizen(data) && ((JobDeliveryman) data.getJob()).findWareHouse() == null)
                 {

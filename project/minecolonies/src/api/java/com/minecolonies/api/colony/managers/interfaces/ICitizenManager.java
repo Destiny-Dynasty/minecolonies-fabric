@@ -80,6 +80,12 @@ public interface ICitizenManager extends IEntityManager
      */
     List<ICitizenData> getCitizens();
 
+    /** Immutable membership for read-only iteration. The individual citizen records remain live. */
+    default List<ICitizenData> getCitizenSnapshot()
+    {
+        return List.copyOf(getCitizens());
+    }
+
     /**
      * Get max citizens of the colony.
      *
@@ -149,9 +155,9 @@ public interface ICitizenManager extends IEntityManager
     /**
      * Get a random citizen.
      *
-     * @return the random citizen.
+     * @return a random living member, or null when the roster is empty.
      */
-    ICitizenData getRandomCitizen();
+    @Nullable ICitizenData getRandomCitizen();
 
     /**
      * Inject a modifier into all citizens

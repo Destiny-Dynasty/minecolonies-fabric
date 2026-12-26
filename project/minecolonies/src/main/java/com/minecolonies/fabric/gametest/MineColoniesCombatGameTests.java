@@ -20,6 +20,7 @@ import com.minecolonies.coremod.entity.ai.citizen.guard.DruidCombatAI;
 import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIDruid;
 import com.minecolonies.coremod.entity.ai.combat.AttackMoveAI;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenHappinessHandler;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
@@ -41,6 +42,32 @@ import java.util.List;
 
 public final class MineColoniesCombatGameTests implements FabricGameTest
 {
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_roster")
+    public void rosterSnapshotsFollowAdmissionsAndReusedIds(final GameTestHelper helper)
+    {
+        final IColony colony = IColonyManager.getInstance().createColony(helper.getLevel(), helper.absolutePos(new BlockPos(2, 1, 2)),
+          helper.makeMockServerPlayerInLevel(), "Roster test", Constants.DEFAULT_STYLE);
+        final var roster = colony.getCitizenManager();
+        helper.assertTrue(roster.getRandomCitizen() == null && colony.getOverallHappiness() == 5.5
+          && Double.isFinite(CitizenHappinessHandler.getSocialModifier(colony)), "Empty colony had invalid statistics");
+        final ICitizenData first = roster.createAndRegisterCivilianData();
+        final List<ICitizenData> original = roster.getCitizenSnapshot();
+        helper.assertTrue(original == roster.getCitizenSnapshot(), "Unchanged roster copied on read");
+        roster.getCitizens().clear();
+        helper.assertTrue(original.size() == 1 && roster.getCitizenSnapshot().size() == 1, "Public copy mutated membership");
+        final ICitizenData second = roster.createAndRegisterCivilianData();
+        helper.assertTrue(original.size() == 1 && roster.getCitizenSnapshot().size() == 2, "Admission changed an existing snapshot");
+        roster.removeCivilian(first);
+        final ICitizenData replacement = roster.createAndRegisterCivilianData();
+        helper.assertTrue(replacement.getId() == first.getId() && second.getId() != first.getId(), "Vacant ID was skipped");
+        roster.removeCivilian(first);
+        helper.assertTrue(roster.getCivilian(replacement.getId()) == replacement && roster.getCitizenSnapshot().size() == 2,
+          "A stale removal evicted the new holder of an ID");
+        helper.assertTrue(Double.isFinite(colony.getOverallHappiness())
+          && Double.isFinite(new CitizenHappinessHandler().getHappiness(colony, replacement)), "Happiness became non-finite");
+        helper.succeed();
+    }
+
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE)
     public void rejectsAnInvalidFirstThreatAndReleasesLostTargets(final GameTestHelper helper)
     {

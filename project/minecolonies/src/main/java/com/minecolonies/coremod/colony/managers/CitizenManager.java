@@ -57,6 +57,7 @@ public class CitizenManager implements ICitizenManager
      */
     @NotNull
     private final Map<Integer, ICitizenData> citizens = new HashMap<>();
+    private List<ICitizenData> snapshot;
 
     /**
      * Variables to determine if citizens have to be updated on the client side.
@@ -64,9 +65,9 @@ public class CitizenManager implements ICitizenManager
     private boolean isCitizensDirty = false;
 
     /**
-     * The highest citizen id.
+     * Lower bound for the next available positive citizen id.
      */
-    private int topCitizenId = 0;
+    private int nextFreeId = 1;
 
     /**
      * Max citizens without housing.
@@ -172,12 +173,15 @@ public class CitizenManager implements ICitizenManager
     {
         citizens.forEach((id, citizen) -> citizen.getEntity().ifPresent(e -> e.remove(Entity.RemovalReason.DISCARDED)));
         citizens.clear();
+        snapshot = null;
+        nextFreeId = 1;
         //  Citizens before Buildings, because Buildings track the Citizens
         citizens.putAll(NBTUtils.streamCompound(compound.getList(TAG_CITIZENS, Tag.TAG_COMPOUND))
                           .map(this::deserializeCitizen)
                           .collect(Collectors.toMap(ICitizenData::getId, Function.identity())));
 
         // Update child state after loading citizen data
+        snapshot = null;
         colony.updateHasChilds();
     }
 
@@ -189,15 +193,14 @@ public class CitizenManager implements ICitizenManager
      */
     private ICitizenData deserializeCitizen(@NotNull final CompoundTag compound)
     {
-        final ICitizenData data = ICitizenDataManager.getInstance().createFromNBT(compound, colony);
-        topCitizenId = Math.max(topCitizenId, data.getId());
-        return data;
+        return ICitizenDataManager.getInstance().createFromNBT(compound, colony);
     }
 
     @Override
     public void write(@NotNull final CompoundTag compoundNBT)
     {
-        @NotNull final ListTag citizenTagList = citizens.values().stream().map(citizen -> citizen.serializeNBT()).collect(NBTUtils.toListNBT());
+        final ListTag citizenTagList = new ListTag();
+        for (final ICitizenData citizen : getCitizenSnapshot()) citizenTagList.add(citizen.serializeNBT());
         compoundNBT.put(TAG_CITIZENS, citizenTagList);
     }
 
@@ -287,29 +290,30 @@ public class CitizenManager implements ICitizenManager
 
         entity.getCitizenColonyHandler().registerWithColony(citizenData.getColony().getID(), citizenData.getId());
 
-        colony.getProgressManager()
-          .progressCitizenSpawn(citizens.size(), citizens.values().stream().filter(tempDate -> tempDate.getJob() != null).collect(Collectors.toList()).size());
+        int employed = 0;
+        for (final ICitizenData member : getCitizenSnapshot())
+        {
+            if (member.getJob() != null) employed++;
+        }
+        colony.getProgressManager().progressCitizenSpawn(citizens.size(), employed);
         markDirty();
         return citizenData;
+    }
+
+    /** Reuse holes while keeping consecutive admissions linear across the whole batch. */
+    private int nextCitizenId()
+    {
+        while (citizens.containsKey(nextFreeId)) nextFreeId++;
+        return nextFreeId;
     }
 
     @Override
     public ICitizenData createAndRegisterCivilianData()
     {
-        //This ensures that citizen IDs are getting reused.
-        //That's needed to prevent bugs when calling IDs that are not used.
-        for (int i = 1; i <= this.getCurrentCitizenCount() + 1; i++)
-        {
-            if (this.getCivilian(i) == null)
-            {
-                topCitizenId = i;
-                break;
-            }
-        }
-
-        final CitizenData citizenData = new CitizenData(topCitizenId, colony);
+        final CitizenData citizenData = new CitizenData(nextCitizenId(), colony);
         citizenData.initForNewCivilian();
         citizens.put(citizenData.getId(), citizenData);
+        snapshot = null;
 
         return citizenData;
     }
@@ -317,25 +321,15 @@ public class CitizenManager implements ICitizenManager
     @Override
     public ICitizenData resurrectCivilianData(@NotNull final CompoundTag compoundNBT, final boolean resetId, @NotNull final Level world, final BlockPos spawnPos)
     {
-        //This ensures that citizen IDs are getting reused.
-        //That's needed to prevent bugs when calling IDs that are not used.
-        for (int i = 1; i <= this.getCurrentCitizenCount() + 1; i++)
+        if (resetId || compoundNBT.getInt(TAG_ID) <= 0 || citizens.containsKey(compoundNBT.getInt(TAG_ID)))
         {
-            if (this.getCivilian(i) == null)
-            {
-                topCitizenId = i;
-                break;
-            }
-        }
-
-        if(resetId)
-        {
-            compoundNBT.putInt(TAG_ID, topCitizenId);
+            compoundNBT.putInt(TAG_ID, nextCitizenId());
         }
 
         final ICitizenData citizenData = deserializeCitizen(compoundNBT);
         citizenData.onResurrect();
         citizens.put(citizenData.getId(), citizenData);
+        snapshot = null;
         spawnOrCreateCitizen(citizenData, world, spawnPos);
 
         MinecraftForge.EVENT_BUS.post(new CitizenAddedEvent(citizenData, CitizenAddedEvent.Source.RESURRECTED));
@@ -351,8 +345,11 @@ public class CitizenManager implements ICitizenManager
             return;
         }
 
-        //Remove the Citizen
+        // IDs are reused. A stale removal must not evict a different citizen.
+        if (citizens.get(citizen.getId()) != citizen) return;
         citizens.remove(citizen.getId());
+        if (citizen.getId() > 0) nextFreeId = Math.min(nextFreeId, citizen.getId());
+        snapshot = null;
 
         for (@NotNull final IBuilding building : colony.getBuildingManager().getBuildings().values())
         {
@@ -364,11 +361,7 @@ public class CitizenManager implements ICitizenManager
 
         colony.getWorkManager().clearWorkForCitizen((ICitizenData) citizen);
 
-        //  Inform Subscribers of removed citizen
-        for (final ServerPlayer player : colony.getPackageManager().getCloseSubscribers())
-        {
-            Network.getNetwork().sendToPlayer(new ColonyViewRemoveCitizenMessage(colony, citizen.getId()), player);
-        }
+        Network.getNetwork().sendToPlayers(new ColonyViewRemoveCitizenMessage(colony, citizen.getId()), colony.getPackageManager().getCloseSubscribers());
 
         calculateMaxCitizens();
         markDirty();
@@ -465,7 +458,14 @@ public class CitizenManager implements ICitizenManager
     @Override
     public List<ICitizenData> getCitizens()
     {
-        return new ArrayList<>(citizens.values());
+        return new ArrayList<>(getCitizenSnapshot());
+    }
+
+    @Override
+    public List<ICitizenData> getCitizenSnapshot()
+    {
+        if (snapshot == null) snapshot = List.copyOf(citizens.values());
+        return snapshot;
     }
 
     @Override
@@ -538,7 +538,7 @@ public class CitizenManager implements ICitizenManager
     @Override
     public boolean tickCitizenData()
     {
-        for (ICitizenData iCitizenData : this.getCitizens())
+        for (final ICitizenData iCitizenData : getCitizenSnapshot())
         {
             iCitizenData.update();
         }
@@ -555,11 +555,11 @@ public class CitizenManager implements ICitizenManager
     {
         if (colony.hasTownHall())
         {
-            getCitizens().stream().filter(Objects::nonNull).forEach(ICitizenData::updateEntityIfNecessary);
+            for (final ICitizenData citizen : getCitizenSnapshot()) citizen.updateEntityIfNecessary();
         }
 
         //  Spawn initial Citizens
-        if (colony.canMoveIn() && colony.hasTownHall() && getCitizens().size() < MineColonies.getConfig().getServer().initialCitizenAmount.get())
+        if (colony.canMoveIn() && colony.hasTownHall() && citizens.size() < MineColonies.getConfig().getServer().initialCitizenAmount.get())
         {
             respawnInterval -= 500 + (SECONDS_A_MINUTE * colony.getBuildingManager().getTownHall().getBuildingLevel());
 
@@ -567,20 +567,20 @@ public class CitizenManager implements ICitizenManager
             {
                 respawnInterval = MineColonies.getConfig().getServer().citizenRespawnInterval.get() * TICKS_SECOND;
                 int femaleCount = 0;
-                for (ICitizenData citizens : getCitizens())
+                for (final ICitizenData citizen : getCitizenSnapshot())
                 {
-                    femaleCount += citizens.isFemale() ? 1 : 0;
+                    femaleCount += citizen.isFemale() ? 1 : 0;
                 }
                 final ICitizenData newCitizen = createAndRegisterCivilianData();
 
                 // For first citizen, give a random chance of male or female.
-                if (getCitizens().size() == 1)
+                if (citizens.size() == 1)
                 {
                     newCitizen.setGenderAndGenerateName(random.nextBoolean());
                 }
                 // Otherwise, set the new colonist's gender to whatever gender is less common.
                 // Use double division to avoid getting two male colonists in a row for the first set.
-                else if (femaleCount < (getCitizens().size() - 1) / 2.0)
+                else if (femaleCount < (citizens.size() - 1) / 2.0)
                 {
                     newCitizen.setGenderAndGenerateName(true);
                 }
@@ -607,7 +607,7 @@ public class CitizenManager implements ICitizenManager
             MessageUtils.format(COM_MINECOLONIES_COREMOD_MOURN, colony.getName(), data.getName()).sendTo(colony).forManagers();
         }
 
-        for (final ICitizenData citizen : getCitizens())
+        for (final ICitizenData citizen : getCitizenSnapshot())
         {
             if (mourn)
             {
@@ -627,7 +627,8 @@ public class CitizenManager implements ICitizenManager
     @Override
     public ICitizenData getRandomCitizen()
     {
-        return (ICitizenData) citizens.values().toArray()[random.nextInt(citizens.values().size())];
+        final List<ICitizenData> members = getCitizenSnapshot();
+        return members.isEmpty() ? null : members.get(random.nextInt(members.size()));
     }
 
     @Override

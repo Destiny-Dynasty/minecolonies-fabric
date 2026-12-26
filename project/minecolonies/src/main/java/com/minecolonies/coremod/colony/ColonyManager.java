@@ -153,7 +153,7 @@ public final class ColonyManager implements IColonyManager
         {
             ChunkDataHelper.claimColonyChunks(world, false, id, colony.getCenter());
             Log.getLogger().info("Removing citizens for " + id);
-            for (final ICitizenData citizenData : new ArrayList<>(colony.getCitizenManager().getCitizens()))
+            for (final ICitizenData citizenData : colony.getCitizenManager().getCitizenSnapshot())
             {
                 Log.getLogger().info("Kill Citizen " + citizenData.getName());
                 citizenData.getEntity().ifPresent(entityCitizen -> entityCitizen.die(world.damageSources().source(DamageSourceKeys.CONSOLE)));

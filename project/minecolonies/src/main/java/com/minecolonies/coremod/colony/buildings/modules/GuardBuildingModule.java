@@ -87,7 +87,7 @@ public class GuardBuildingModule extends WorkAtHomeBuildingModule implements IBu
             ICitizenData trainingCitizen = null;
             int maxSkill = 0;
 
-            for (ICitizenData trainee : colony.getCitizenManager().getCitizens())
+            for (ICitizenData trainee : colony.getCitizenManager().getCitizenSnapshot())
             {
                 if (trainee.getJob() == null)
                 {

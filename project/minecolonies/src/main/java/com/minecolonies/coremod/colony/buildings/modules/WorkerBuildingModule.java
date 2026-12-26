@@ -187,7 +187,7 @@ public class WorkerBuildingModule extends AbstractAssignedCitizenModule
         citizen.getJob().onLevelUp();
         building.getColony()
           .getProgressManager()
-          .progressEmploy((int) building.getColony().getCitizenManager().getCitizens().stream().filter(citizenData -> citizenData.getJob() != null).count());
+          .progressEmploy((int) building.getColony().getCitizenManager().getCitizenSnapshot().stream().filter(citizenData -> citizenData.getJob() != null).count());
     }
 
     @Override

@@ -87,6 +87,7 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
 
         final int levelCap = (int) colony.getOverallHappiness();
         init(levelCap);
+        if (roleModelA == null || roleModelB == null) return;
 
         final int bonusPoints = 25 + rand.nextInt(25);
 

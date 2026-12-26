@@ -506,7 +506,7 @@ public class EventHandler
             //Checks to see if player tries to sleep in a bed belonging to a Citizen, cancels the event, and Notifies Player that bed is occupied
             if (colony != null && world.getBlockState(event.getPos()).hasProperty(BedBlock.PART))
             {
-                final List<ICitizenData> citizenList = colony.getCitizenManager().getCitizens();
+                final List<ICitizenData> citizenList = colony.getCitizenManager().getCitizenSnapshot();
                 final BlockState potentialBed = world.getBlockState(event.getPos());
                 if (potentialBed.getBlock() instanceof BedBlock && potentialBed.getValue(BedBlock.PART) == BedPart.FOOT)
                 {

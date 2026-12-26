@@ -736,7 +736,7 @@ public class RaidManager implements IRaiderManager
      */
     public int getColonyRaidLevel()
     {
-        int levels = colony.getCitizenManager().getCitizens().size() * 10;
+        int levels = colony.getCitizenManager().getCitizenSnapshot().size() * 10;
 
         for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
         {
@@ -789,7 +789,7 @@ public class RaidManager implements IRaiderManager
                     // Alerts guards of raiders reaching a building
                     final List<AbstractEntityCitizen> possibleGuards = new ArrayList<>();
 
-                    for (final ICitizenData entry : colony.getCitizenManager().getCitizens())
+                    for (final ICitizenData entry : colony.getCitizenManager().getCitizenSnapshot())
                     {
                         if (entry.getEntity().isPresent()
                               && entry.getJob() instanceof AbstractJobGuard

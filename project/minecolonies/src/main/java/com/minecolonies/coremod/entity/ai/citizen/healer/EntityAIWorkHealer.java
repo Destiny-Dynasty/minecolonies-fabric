@@ -219,7 +219,7 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
         }
 
         final ICitizenData data = building.getColony().getCitizenManager().getRandomCitizen();
-        if (data.getEntity().isPresent() && data.getEntity().get().getHealth() < 10.0
+        if (data != null && data.getEntity().isPresent() && data.getEntity().get().getHealth() < 10.0
               && BlockPosUtil.getDistance2D(data.getEntity().get().blockPosition(), building.getPosition()) < building.getBuildingLevel() * 40)
         {
             remotePatient = data;

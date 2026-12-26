@@ -1831,7 +1831,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
 
         List<AbstractEntityCitizen> possibleGuards = new ArrayList<>();
 
-        for (final ICitizenData entry : getCitizenColonyHandler().getColony().getCitizenManager().getCitizens())
+        for (final ICitizenData entry : getCitizenColonyHandler().getColony().getCitizenManager().getCitizenSnapshot())
         {
             if (entry.getEntity().isPresent())
             {
@@ -2088,7 +2088,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
 
                 if (citizenColonyHandler.getColony() != null)
                 {
-                    for (final ICitizenData citizen : citizenColonyHandler.getColony().getCitizenManager().getCitizens())
+                    for (final ICitizenData citizen : citizenColonyHandler.getColony().getCitizenManager().getCitizenSnapshot())
                     {
                         if (citizen.getName().equals(name.getString()))
                         {

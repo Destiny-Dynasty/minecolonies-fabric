@@ -36,7 +36,7 @@ public class ChildrenBuildingModule extends WorkerBuildingModule implements IBui
         if (!isFull() && ((building.getBuildingLevel() > 0 && building.isBuilt()) || building instanceof BuildingBuilder)
               && (this.getHiringMode() == HiringMode.DEFAULT && !building.getColony().isManualHiring() || this.getHiringMode() == HiringMode.AUTO))
         {
-            for (final ICitizenData data : colony.getCitizenManager().getCitizens())
+            for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
             {
                 if (data.isChild() && data.getWorkBuilding() == null)
                 {

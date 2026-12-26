@@ -35,6 +35,7 @@ import com.minecolonies.coremod.colony.pvp.AttackingPlayer;
 import com.minecolonies.coremod.colony.requestsystem.management.manager.StandardRequestManager;
 import com.minecolonies.coremod.colony.workorders.WorkManager;
 import com.minecolonies.coremod.datalistener.CitizenNameListener;
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenHappinessHandler;
 import com.minecolonies.coremod.network.messages.client.colony.ColonyViewRemoveWorkOrderMessage;
 import com.minecolonies.coremod.quests.QuestManager;
 import net.minecraft.ChatFormatting;
@@ -1493,17 +1494,7 @@ public class Colony implements IColony
     @Override
     public double getOverallHappiness()
     {
-        if (citizenManager.getCitizens().size() <= 0)
-        {
-            return 5.5;
-        }
-
-        double happinessSum = 0;
-        for (final ICitizenData citizen : citizenManager.getCitizens())
-        {
-            happinessSum += citizen.getCitizenHappinessHandler().getHappiness(citizen.getColony(), citizen);
-        }
-        return happinessSum / citizenManager.getCitizens().size();
+        return CitizenHappinessHandler.average(this, citizenManager.getCitizenSnapshot());
     }
 
     /**
@@ -1874,7 +1865,7 @@ public class Colony implements IColony
     @Override
     public void updateHasChilds()
     {
-        for (ICitizenData data : this.getCitizenManager().getCitizens())
+        for (ICitizenData data : this.getCitizenManager().getCitizenSnapshot())
         {
             if (data.isChild())
             {
