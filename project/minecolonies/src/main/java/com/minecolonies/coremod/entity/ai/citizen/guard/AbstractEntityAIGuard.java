@@ -17,7 +17,6 @@ import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.entity.combat.CombatAIStates;
 import com.minecolonies.api.entity.combat.threat.IThreatTableEntity;
 import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.DamageSourceKeys;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.constant.ToolType;
 import com.minecolonies.coremod.Network;
@@ -42,6 +41,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import com.minecolonies.fabric.registry.FabricRegistries;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.util.Random;
@@ -190,16 +190,16 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     private IAIState inCombat()
     {
-        if (fighttimer <= 0)
-        {
-            onCombatEnter();
-        }
-
         if (!hasTool())
         {
+            if (fighttimer > 0)
+            {
+                fighttimer = 0;
+                onCombatLeave();
+            }
             return PREPARING;
         }
-
+        if (fighttimer <= 0) onCombatEnter();
         fighttimer = COMBAT_TIME;
         return null;
     }
@@ -229,35 +229,37 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     private IAIState wakeUpGuard()
     {
-        if (sleepingGuard.get() == null || !(sleepingGuard.get().getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard) || !sleepingGuard.get()
-          .getCitizenJobHandler()
-          .getColonyJob(AbstractJobGuard.class)
-          .isAsleep())
+        final EntityCitizen sleeper = sleepingGuard.get();
+        if (((EntityCitizen) worker).getThreatTable().getTargetMob() != null)
         {
+            sleepingGuard.clear();
+            return CombatAIStates.ATTACKING;
+        }
+        if (sleeper == null || !sleeper.isAlive() || sleeper.level() != worker.level()
+              || sleeper.getCitizenColonyHandler().getColony() != worker.getCitizenColonyHandler().getColony()
+              || !(sleeper.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard<?> guard)
+              || !guard.isAsleep())
+        {
+            sleepingGuard.clear();
             return CombatAIStates.NO_TARGET;
         }
 
-        wakeTimer++;
-        // Wait 1 sec
-        if (wakeTimer == 1)
+        if (BlockPosUtil.getDistanceSquared(sleeper.blockPosition(), worker.blockPosition()) > 4)
         {
-            return getState();
-        }
-
-        // Move into range
-        if (BlockPosUtil.getDistanceSquared(sleepingGuard.get().blockPosition(), worker.blockPosition()) > 4 && wakeTimer <= 10)
-        {
-            worker.getNavigation().moveToLivingEntity(sleepingGuard.get(), 1.0);
+            if (++wakeTimer <= 10)
+            {
+                worker.getNavigation().moveToLivingEntity(sleeper, 1.0);
+                return getState();
+            }
         }
         else
         {
             worker.swing(InteractionHand.OFF_HAND);
-            sleepingGuard.get().hurt(world.damageSources().source(DamageSourceKeys.WAKEY, this.worker), 1);
-            sleepingGuard.get().setLastHurtByMob(worker);
-            return CombatAIStates.NO_TARGET;
+            // Wake by ending the sleep state, never by recording an ally as the last attacker.
+            guard.getWorkerAI().sleepTimer = 0;
         }
-
-        return getState();
+        sleepingGuard.clear();
+        return CombatAIStates.NO_TARGET;
     }
 
     /**
@@ -315,9 +317,8 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
         if (worker.getLastHurtByMob() != null || (sleepTimer -= getTickRate()) < 0)
         {
             stopSleeping();
-            ((EntityCitizen) worker).getThreatTable().removeCurrentTarget();
-            worker.setLastHurtByMob(null);
-            return CombatAIStates.NO_TARGET;
+            return ((EntityCitizen) worker).getThreatTable().getTargetMob() == null
+                     ? CombatAIStates.NO_TARGET : CombatAIStates.ATTACKING;
         }
 
         worker.getLookControl()
@@ -334,7 +335,7 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     private void stopSleeping()
     {
-        if (getState() == GUARD_SLEEP)
+        if (getState() == GUARD_SLEEP && worker.getVehicle() instanceof SittingEntity)
         {
             worker.stopRiding();
             worker.setPos(worker.getX(), worker.getY() + 1, worker.getZ());
@@ -586,6 +587,7 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
     public void setNextPatrolTarget(final BlockPos target)
     {
         currentPatrolPoint = target;
+        if (getState() == GUARD_SLEEP) sleepTimer = 0;
         if (getState() == CombatAIStates.NO_TARGET)
         {
             worker.isWorkerAtSiteWithMove(currentPatrolPoint, 2);
@@ -610,6 +612,47 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
     }
 
     /**
+     * Visit only the nearest eligible guards. Only selected responders wake up, gain experience or move.
+     */
+    public static void callGuards(final IColony colony, final BlockPos origin, final long rangeSq, final int limit,
+                                  @Nullable final EntityCitizen caller, @Nullable final LivingEntity attacker)
+    {
+        if (limit < 1) return;
+        final BlockPos destination = attacker == null ? origin : attacker.blockPosition();
+        final AbstractEntityAIGuard<?, ?>[] closest = new AbstractEntityAIGuard<?, ?>[limit];
+        final long[] distances = new long[limit];
+        int count = 0;
+        for (final ICitizenData citizen : colony.getCitizenManager().getCitizenSnapshot())
+        {
+            if (!(citizen.getJob() instanceof AbstractJobGuard<?> job)
+                  || !(citizen.getEntity().orElse(null) instanceof EntityCitizen guard)
+                  || guard == caller || !guard.isAlive() || guard.level() != colony.getWorld()) continue;
+            final AbstractEntityAIGuard<?, ?> ai = job.getWorkerAI();
+            if (ai == null) continue;
+            final long distance = BlockPosUtil.getDistanceSquared(guard.blockPosition(), origin);
+            if (distance >= rangeSq) continue;
+            if (attacker != null) guard.getThreatTable().addThreat(attacker, 0);
+            if ((count == limit && distance >= distances[limit - 1]) || !ai.canHelp(destination)) continue;
+
+            int insert = Math.min(count, limit - 1);
+            while (insert > 0 && distances[insert - 1] > distance)
+            {
+                closest[insert] = closest[insert - 1];
+                distances[insert] = distances[insert - 1];
+                --insert;
+            }
+            closest[insert] = ai;
+            distances[insert] = distance;
+            if (count < limit) ++count;
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (attacker == null) closest[i].setNextPatrolTarget(origin);
+            else closest[i].startHelpCitizen(attacker);
+        }
+    }
+
+    /**
      * Assigning the guard to help a citizen.
      *
      * @param attacker the citizens attacker.
@@ -618,6 +661,7 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
     {
         if (canHelp(attacker.blockPosition()))
         {
+            stopSleeping();
             ((IThreatTableEntity) worker).getThreatTable().addThreat(attacker, 20);
             registerTarget(new AIOneTimeEventTarget(CombatAIStates.ATTACKING));
         }
@@ -631,18 +675,8 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     public boolean canHelp(final BlockPos pos)
     {
-        if ((getState() == CombatAIStates.NO_TARGET || getState() == GUARD_SLEEP) && canBeInterrupted())
-        {
-            if (buildingGuards.getTask().equals(GuardTaskSetting.GUARD) && !isWithinPersecutionDistance(pos,getPersecutionDistance()))
-            {
-                return false;
-            }
-
-            // Stop sleeping when someone called for help
-            stopSleeping();
-            return true;
-        }
-        return false;
+        return (getState() == CombatAIStates.NO_TARGET || getState() == GUARD_SLEEP) && canBeInterrupted()
+                 && (!GuardTaskSetting.GUARD.equals(buildingGuards.getTask()) || isWithinPersecutionDistance(pos, getPersecutionDistance()));
     }
 
     /**
@@ -693,6 +727,10 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
             worker.removeEffect(GLOW_EFFECT);
         }
 
+        if (sleepingGuard.get() != null && fighttimer <= 0 && rallyLocation == null && !GuardTaskSetting.FOLLOW.equals(buildingGuards.getTask()))
+        {
+            return GUARD_WAKE;
+        }
         if (rallyLocation != null && rallyLocation.isReachableFromLocation(worker.getLocation()))
         {
             return rally(rallyLocation);
@@ -786,9 +824,13 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     public void setWakeCitizen(final EntityCitizen citizen)
     {
-        sleepingGuard = new WeakReference<>(citizen);
-        wakeTimer = 0;
-        registerTarget(new AIOneTimeEventTarget(GUARD_WAKE));
+        // Defer the wake-up to an idle decision. A real threat discovered later in
+        // this same search must take precedence over waking a nearby guard.
+        if (sleepingGuard.get() == null)
+        {
+            sleepingGuard = new WeakReference<>(citizen);
+            wakeTimer = 0;
+        }
     }
 
     @Override

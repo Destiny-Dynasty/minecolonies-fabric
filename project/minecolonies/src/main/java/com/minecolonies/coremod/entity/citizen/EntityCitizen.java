@@ -12,7 +12,6 @@ import com.minecolonies.api.colony.permissions.IPermissions;
 import com.minecolonies.api.colony.requestsystem.StandardFactoryController;
 import com.minecolonies.api.colony.requestsystem.location.ILocation;
 import com.minecolonies.api.compatibility.Compatibility;
-import com.minecolonies.api.entity.CustomGoalSelector;
 import com.minecolonies.api.entity.ai.pathfinding.IWalkToProxy;
 import com.minecolonies.api.entity.ai.statemachine.AIOneTimeEventTarget;
 import com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState;
@@ -105,7 +104,6 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.pathfinder.Path;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.Team;
 import com.minecolonies.fabric.common.MinecraftForge;
@@ -1816,45 +1814,14 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     @Override
     public void callForHelp(final Entity attacker, final int guardHelpRange)
     {
-        if (!(attacker instanceof LivingEntity) || !MineColonies.getConfig().getServer().citizenCallForHelp.get() || callForHelpCooldown != 0)
-        {
-            return;
-        }
+        if (!(attacker instanceof LivingEntity enemy) || enemy.level() != level() || !enemy.isAlive() || citizenData == null
+              || callForHelpCooldown != 0 || !MineColonies.getConfig().getServer().citizenCallForHelp.get()) return;
+        if (citizenJobHandler.getColonyJob() instanceof AbstractJobGuard<?> guard && guard.isAsleep()) return;
 
-        // Don't call for help when a guard gets woken up
-        if (citizenJobHandler.getColonyJob() instanceof AbstractJobGuard && citizenJobHandler.getColonyJob(AbstractJobGuard.class).isAsleep())
-        {
-            return;
-        }
-
+        final IColony colony = citizenColonyHandler.getColony();
+        if (colony == null) return;
         callForHelpCooldown = CALL_HELP_CD;
-
-        List<AbstractEntityCitizen> possibleGuards = new ArrayList<>();
-
-        for (final ICitizenData entry : getCitizenColonyHandler().getColony().getCitizenManager().getCitizenSnapshot())
-        {
-            if (entry.getEntity().isPresent())
-            {
-                // Checking for guard nearby
-                if (entry.getJob() instanceof AbstractJobGuard && entry.getId() != citizenData.getId()
-                      && BlockPosUtil.getDistanceSquared(entry.getEntity().get().blockPosition(), blockPosition()) < guardHelpRange && entry.getJob().getWorkerAI() != null)
-                {
-                    final ThreatTable table = ((EntityCitizen) entry.getEntity().get()).getThreatTable();
-                    table.addThreat((LivingEntity) attacker, 0);
-                    if (((AbstractEntityAIGuard<?, ?>) entry.getJob().getWorkerAI()).canHelp(attacker.blockPosition()))
-                    {
-                        possibleGuards.add(entry.getEntity().get());
-                    }
-                }
-            }
-        }
-
-        Collections.sort(possibleGuards, Comparator.comparingInt(guard -> (int) blockPosition().distSqr(guard.blockPosition())));
-
-        for (int i = 0; i < possibleGuards.size() && i <= CALL_TO_HELP_AMOUNT; i++)
-        {
-            ((AbstractEntityAIGuard<?, ?>) possibleGuards.get(i).getCitizenData().getJob().getWorkerAI()).startHelpCitizen((LivingEntity) attacker);
-        }
+        AbstractEntityAIGuard.callGuards(colony, blockPosition(), guardHelpRange, CALL_TO_HELP_AMOUNT, this, enemy);
     }
 
     @Override

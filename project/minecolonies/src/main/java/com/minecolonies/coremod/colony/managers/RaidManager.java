@@ -9,7 +9,6 @@ import com.minecolonies.api.colony.colonyEvents.EventStatus;
 import com.minecolonies.api.colony.colonyEvents.IColonyEvent;
 import com.minecolonies.api.colony.colonyEvents.IColonyRaidEvent;
 import com.minecolonies.api.colony.managers.interfaces.IRaiderManager;
-import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.mobs.AbstractEntityRaiderMob;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.BlockPosUtil;
@@ -787,27 +786,7 @@ public class RaidManager implements IRaiderManager
                 if (lastBuilding != null)
                 {
                     // Alerts guards of raiders reaching a building
-                    final List<AbstractEntityCitizen> possibleGuards = new ArrayList<>();
-
-                    for (final ICitizenData entry : colony.getCitizenManager().getCitizenSnapshot())
-                    {
-                        if (entry.getEntity().isPresent()
-                              && entry.getJob() instanceof AbstractJobGuard
-                              && BlockPosUtil.getDistanceSquared(entry.getEntity().get().blockPosition(), lastBuilding) < 75 * 75 && entry.getJob().getWorkerAI() != null)
-                        {
-                            if (((AbstractEntityAIGuard<?, ?>) entry.getJob().getWorkerAI()).canHelp(building.getPosition()))
-                            {
-                                possibleGuards.add(entry.getEntity().get());
-                            }
-                        }
-                    }
-
-                    possibleGuards.sort(Comparator.comparingInt(guard -> (int) lastBuilding.distSqr(guard.blockPosition())));
-
-                    for (int i = 0; i < possibleGuards.size() && i <= 3; i++)
-                    {
-                        ((AbstractEntityAIGuard<?, ?>) possibleGuards.get(i).getCitizenData().getJob().getWorkerAI()).setNextPatrolTarget(lastBuilding);
-                    }
+                    AbstractEntityAIGuard.callGuards(colony, lastBuilding, 75 * 75, 4, null, null);
                 }
 
                 lastBuilding = building.getPosition();
