@@ -280,7 +280,9 @@ jar {
     // Datagen reads these upstream skin templates to make icons. Fabric rejects their paths at runtime.
     ['BaseBlazeF', 'BaseBlazeM', 'BaseMagmaF', 'BaseMagmaM',
      'BasePigmanF', 'BasePigmanM', 'BaseSkelF', 'BaseSkelM'].each { template ->
+        // Git can preserve the lowercase spelling of a previous checkout on Windows.
         exclude "assets/minecolonies/textures/entity/citizen/nether/${template}.png"
+        exclude "assets/minecolonies/textures/entity/citizen/nether/${template.toLowerCase(Locale.ROOT)}.png"
     }
     from('LICENSE') {
         rename { "${it}_${project.base.archivesName.get()}" }
