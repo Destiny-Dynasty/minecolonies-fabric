@@ -167,6 +167,12 @@ public interface ICivilianData extends ICitizen, INBTSerializable<CompoundTag>
      */
     void triggerInteraction(@NotNull IInteractionResponseHandler handler);
 
+    /** Check for an existing prompt before allocating a new response handler. */
+    default boolean hasInteraction(@NotNull final Component key)
+    {
+        return false;
+    }
+
     /**
      * Get the texture suffix.
      *

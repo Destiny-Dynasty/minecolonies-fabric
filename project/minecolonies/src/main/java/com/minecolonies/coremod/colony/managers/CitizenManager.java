@@ -644,8 +644,9 @@ public class CitizenManager implements ICitizenManager
             else
             {
                 citizen.getCitizenMournHandler().removeDeceasedCitizen(data.getName());
+                if (!citizen.getCitizenMournHandler().shouldMourn()) citizen.getCitizenMournHandler().setMourning(false);
             }
-            citizen.onDeath(data.getId());
+            if (mourn) citizen.onDeath(data.getId());
         }
     }
 

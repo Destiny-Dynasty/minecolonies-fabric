@@ -20,7 +20,7 @@ public class CitizenMournHandler implements ICitizenMournHandler
     /**
      * Citizens that have recently died and were somehow related to this citizen.
      */
-    private Set<String> deceasedCitizens = new HashSet<>();
+    private final Set<String> deceasedCitizens = new HashSet<>();
 
     /**
      * If the citizen is currently mourning.
@@ -40,6 +40,7 @@ public class CitizenMournHandler implements ICitizenMournHandler
     @Override
     public void read(final CompoundTag compound)
     {
+        deceasedCitizens.clear();
         isMourning = compound.getBoolean(TAG_MOURNING);
         final ListTag tag = compound.getList(TAG_DECEASED, Tag.TAG_STRING);
         for (int i = 0; i < tag.size(); i++)

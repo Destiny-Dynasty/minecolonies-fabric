@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.minimal;
 
+import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.entity.ai.IStateAI;
@@ -20,9 +21,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.targeting.TargetingConditions;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import org.apache.commons.lang3.StringUtils;
 
-import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
@@ -172,19 +171,10 @@ public class EntityAIMournCitizen implements IStateAI
             if (WorldUtil.isBlockLoaded(citizen.level(), gravePos.getA()))
             {
                 final BlockEntity blockEntity = citizen.level().getBlockEntity(gravePos.getA());
-                if (blockEntity instanceof TileEntityNamedGrave)
+                if (blockEntity instanceof TileEntityNamedGrave marker)
                 {
-                    final Iterator<String> iterator = citizen.getCitizenData().getCitizenMournHandler().getDeceasedCitizens().iterator();
-                    if (!iterator.hasNext())
-                    {
-                        continue;
-                    }
-                    final String deathBud = iterator.next();
-                    final String firstName = StringUtils.split(deathBud)[0];
-                    final String lastName = deathBud.replaceFirst(firstName,"");
-
-                    final List<String> graveNameList = ((TileEntityNamedGrave) blockEntity).getTextLines();
-                    if (!graveNameList.isEmpty() && graveNameList.contains(firstName) && graveNameList.contains(lastName))
+                    final List<String> text = marker.getTextLines();
+                    if (text.size() >= 2 && citizen.getCitizenData().getCitizenMournHandler().getDeceasedCitizens().contains(text.get(0) + text.get(1)))
                     {
                         this.gravePos = gravePos.getA();
                         return MourningState.WALK_TO_GRAVE;
@@ -237,7 +227,7 @@ public class EntityAIMournCitizen implements IStateAI
             return CitizenAIState.IDLE;
         }
 
-        if (closestEntity == null)
+        if (closestEntity == null || !closestEntity.isAlive() || closestEntity.level() != citizen.level() || citizen.distanceToSqr(closestEntity) > 16)
         {
             closestEntity = this.citizen.level().getNearestEntity(EntityCitizen.class,
               TargetingConditions.DEFAULT,
@@ -297,7 +287,8 @@ public class EntityAIMournCitizen implements IStateAI
 
     public void reset()
     {
-        citizen.getCitizenData().setVisibleStatus(null);
+        citizen.getCitizenData().setVisibleStatus(VisibleCitizenStatus.MOURNING);
+        closestEntity = null;
         this.graveyard = null;
         this.gravePos = null;
     }

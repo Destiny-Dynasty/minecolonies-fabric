@@ -24,9 +24,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.monster.Monster;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import static com.minecolonies.api.entity.citizen.VisibleCitizenStatus.*;
 import static com.minecolonies.api.research.util.ResearchConstants.WORKING_IN_RAIN;
 import static com.minecolonies.api.util.constant.CitizenConstants.*;
@@ -50,11 +47,6 @@ public class CitizenAI implements IStateAI
      */
     private IState lastState = CitizenAIState.IDLE;
 
-    /**
-     * List of small AI's added
-     */
-    private List<IStateAI> minimalAI = new ArrayList<>();
-
     public CitizenAI(final EntityCitizen citizen)
     {
         this.citizen = citizen;
@@ -62,12 +54,13 @@ public class CitizenAI implements IStateAI
         citizen.getCitizenAI().addTransition(new AIEventTarget<IState>(AIBlockingEventType.EVENT, () -> true, this::decideAiTask, 10));
         registerWorkAI();
 
-        minimalAI.add(new EntityAICitizenAvoidEntity(citizen, Monster.class, (float) DISTANCE_OF_ENTITY_AVOID, LATER_RUN_SPEED_AVOID, INITIAL_RUN_SPEED_AVOID));
-        minimalAI.add(new EntityAIEatTask(citizen));
-        minimalAI.add(new EntityAICitizenWander(citizen, DEFAULT_SPEED));
-        minimalAI.add(new EntityAISickTask(citizen));
-        minimalAI.add(new EntityAISleep(citizen));
-        minimalAI.add(new EntityAIMournCitizen(citizen, DEFAULT_SPEED));
+        // Each task installs its own transitions in the citizen state machine.
+        new EntityAICitizenAvoidEntity(citizen, Monster.class, (float) DISTANCE_OF_ENTITY_AVOID, LATER_RUN_SPEED_AVOID, INITIAL_RUN_SPEED_AVOID);
+        new EntityAIEatTask(citizen);
+        new EntityAICitizenWander(citizen, DEFAULT_SPEED);
+        new EntityAISickTask(citizen);
+        new EntityAISleep(citizen);
+        new EntityAIMournCitizen(citizen, DEFAULT_SPEED);
     }
 
     /**
@@ -108,61 +101,74 @@ public class CitizenAI implements IStateAI
         }, 1));
     }
 
-    /**
-     * Checks on the AI state the citizen should be in, and transitions as necessary
-     *
-     * @return
-     */
-    private IState decideAiTask()
-    {
-        IState next = calculateNextState();
-        if (next == null || next == lastState && citizen.getCitizenAI().getState() != CitizenAIState.IDLE)
-        {
-            return null;
-        }
+    private static final Component RAID_PROMPT = Component.translatable(COM_MINECOLONIES_COREMOD_ENTITY_CITIZEN_RAID);
+    private static final Component RAIN_PROMPT = Component.translatable(COM_MINECOLONIES_COREMOD_ENTITY_CITIZEN_RAINING);
 
-        citizen.getCitizenData().setVisibleStatus(null);
-        lastState = next;
-        return lastState;
+    private void notifyOnce(final Component prompt, final ChatPriority priority)
+    {
+        if (!citizen.getCitizenData().hasInteraction(prompt))
+        {
+            citizen.getCitizenData().triggerInteraction(new StandardInteraction(prompt.copy(), priority));
+        }
     }
 
     /**
-     * Determines the AI state the citizen should be doing, sleeping,raiding etc at different priorities
-     *
-     * @return
+     * Keep the active subtask when the choice has not changed. Returning IDLE
+     * on every decision would also consume the tick and clear the icon just set.
      */
-    private IState calculateNextState()
+    private IState choose(final CitizenAIState next, final VisibleCitizenStatus status)
+    {
+        if (next == lastState)
+        {
+            if (next == CitizenAIState.IDLE)
+            {
+                final var visible = citizen.getCitizenData().getStatus();
+                if (citizen.getCitizenAI().getState() == CitizenAIState.IDLE || visible == null || visible == HOUSE || visible == BAD_WEATHER)
+                {
+                    citizen.getCitizenData().setVisibleStatus(status);
+                }
+                return null;
+            }
+            if (citizen.getCitizenAI().getState() != CitizenAIState.IDLE)
+            {
+                if (status != null) citizen.setVisibleStatusIfNone(status);
+                return null;
+            }
+        }
+        citizen.getCitizenData().setVisibleStatus(status);
+        lastState = next;
+        return next;
+    }
+
+    private IState decideAiTask()
     {
         if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard guardJob)
         {
             if (shouldEat())
             {
-                return CitizenAIState.EATING;
+                return choose(CitizenAIState.EATING, null);
             }
 
             // Sick
             if (citizen.getCitizenDiseaseHandler().isSick() && guardJob.canAIBeInterrupted())
             {
-                citizen.getCitizenData().setVisibleStatus(VisibleCitizenStatus.SICK);
-                return CitizenAIState.SICK;
+                return choose(CitizenAIState.SICK, VisibleCitizenStatus.SICK);
             }
 
-            return CitizenAIState.WORK;
+            return choose(CitizenAIState.WORK, null);
         }
 
         // Sick at hospital
         if (citizen.getCitizenDiseaseHandler().isSick() && citizen.getCitizenDiseaseHandler().sleepsAtHospital())
         {
-            citizen.getCitizenData().setVisibleStatus(VisibleCitizenStatus.SICK);
-            return CitizenAIState.SICK;
+            return choose(CitizenAIState.SICK, VisibleCitizenStatus.SICK);
         }
 
         // Raiding
         if (citizen.getCitizenColonyHandler().getColony().getRaiderManager().isRaided())
         {
-            citizen.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(COM_MINECOLONIES_COREMOD_ENTITY_CITIZEN_RAID), ChatPriority.IMPORTANT));
-            citizen.setVisibleStatusIfNone(RAIDED);
-            return CitizenAIState.SLEEP;
+            notifyOnce(RAID_PROMPT, ChatPriority.IMPORTANT);
+            return choose(CitizenAIState.SLEEP, RAIDED);
         }
 
         // Sleeping
@@ -170,15 +176,14 @@ public class CitizenAI implements IStateAI
         {
             if (lastState == CitizenAIState.SLEEP)
             {
-                citizen.setVisibleStatusIfNone(SLEEP);
                 citizen.getCitizenAI().setCurrentDelay(20 * 15);
-                return CitizenAIState.SLEEP;
+                return choose(CitizenAIState.SLEEP, SLEEP);
             }
 
             if (citizen.getCitizenSleepHandler().shouldGoSleep())
             {
                 citizen.getCitizenData().onGoSleep();
-                return CitizenAIState.SLEEP;
+                return choose(CitizenAIState.SLEEP, SLEEP);
             }
         }
         else
@@ -203,14 +208,13 @@ public class CitizenAI implements IStateAI
         // Sick
         if (citizen.getCitizenDiseaseHandler().isSick() || citizen.getCitizenDiseaseHandler().isHurt())
         {
-            citizen.getCitizenData().setVisibleStatus(VisibleCitizenStatus.SICK);
-            return CitizenAIState.SICK;
+            return choose(CitizenAIState.SICK, VisibleCitizenStatus.SICK);
         }
 
         // Eating
         if (shouldEat())
         {
-            return CitizenAIState.EATING;
+            return choose(CitizenAIState.EATING, null);
         }
 
         // Mourning
@@ -222,43 +226,33 @@ public class CitizenAI implements IStateAI
                   citizen.getCitizenData().getCitizenMournHandler().getDeceasedCitizens().iterator().next()),
                   Component.translatable(COM_MINECOLONIES_COREMOD_ENTITY_CITIZEN_MOURNING),
                   ChatPriority.IMPORTANT));
-
-                citizen.setVisibleStatusIfNone(MOURNING);
             }
-            return CitizenAIState.MOURN;
-        }
-        else
-        {
-            this.citizen.getCitizenData().getCitizenMournHandler().clearDeceasedCitizen();
-            this.citizen.getCitizenData().getCitizenMournHandler().setMourning(false);
+            return choose(CitizenAIState.MOURN, MOURNING);
         }
 
-        // Raining
+        // A death recorded today is pending until the next dawn. Only the
+        // colony's wake-up handler advances and completes the mourning period.
         if (CompatibilityUtils.getWorldFromCitizen(citizen).isRaining() && !shouldWorkWhileRaining() && !WorldUtil.isNetherType(citizen.level()))
         {
-            citizen.setVisibleStatusIfNone(BAD_WEATHER);
-            if (!citizen.getCitizenData().getColony().getRaiderManager().isRaided()
-                  && !citizen.getCitizenData().getCitizenMournHandler().isMourning())
+            if (!citizen.getCitizenData().getCitizenMournHandler().isMourning())
             {
-                citizen.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(COM_MINECOLONIES_COREMOD_ENTITY_CITIZEN_RAINING), ChatPriority.HIDDEN));
+                notifyOnce(RAIN_PROMPT, ChatPriority.HIDDEN);
             }
-            return CitizenAIState.IDLE;
+            return choose(CitizenAIState.IDLE, BAD_WEATHER);
         }
 
         // Work
         if (citizen.isBaby() && citizen.getCitizenJobHandler().getColonyJob() instanceof JobPupil && citizen.level().getDayTime() % 24000 > NOON)
         {
-            citizen.setVisibleStatusIfNone(HOUSE);
-            return CitizenAIState.IDLE;
+            return choose(CitizenAIState.IDLE, HOUSE);
         }
 
         if (citizen.getCitizenJobHandler().getColonyJob() != null)
         {
-            return CitizenAIState.WORK;
+            return choose(CitizenAIState.WORK, null);
         }
 
-        citizen.setVisibleStatusIfNone(HOUSE);
-        return CitizenAIState.IDLE;
+        return choose(CitizenAIState.IDLE, HOUSE);
     }
 
     /**

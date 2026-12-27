@@ -1485,6 +1485,12 @@ public class CitizenData implements ICitizenData
     }
 
     @Override
+    public boolean hasInteraction(@NotNull final Component key)
+    {
+        return citizenChatOptions.containsKey(key);
+    }
+
+    @Override
     public void triggerInteraction(@NotNull final IInteractionResponseHandler handler)
     {
         if (!this.citizenChatOptions.containsKey(handler.getId()))
