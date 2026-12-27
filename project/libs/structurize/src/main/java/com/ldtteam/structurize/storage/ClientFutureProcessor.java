@@ -1,5 +1,7 @@
 package com.ldtteam.structurize.storage;
 
+import java.util.concurrent.CancellationException;
+import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import org.jetbrains.annotations.NotNull;
@@ -50,10 +52,14 @@ public final class ClientFutureProcessor
             {
                 data.consumer.accept(data.blueprintFuture.get());
             }
-            catch (InterruptedException | ExecutionException e)
+            catch (final InterruptedException interrupted)
             {
                 Thread.currentThread().interrupt();
-                e.printStackTrace();
+                return;
+            }
+            catch (final ExecutionException | CancellationException failure)
+            {
+                Log.getLogger().debug("Blueprint operation did not complete", failure);
             }
         }
 
@@ -64,10 +70,14 @@ public final class ClientFutureProcessor
             {
                 data.consumer.accept(data.blueprintDataFuture.get());
             }
-            catch (InterruptedException | ExecutionException e)
+            catch (final InterruptedException interrupted)
             {
                 Thread.currentThread().interrupt();
-                e.printStackTrace();
+                return;
+            }
+            catch (final ExecutionException | CancellationException failure)
+            {
+                Log.getLogger().debug("Blueprint operation did not complete", failure);
             }
         }
     }

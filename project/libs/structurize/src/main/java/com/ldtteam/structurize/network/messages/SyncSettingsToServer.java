@@ -37,7 +37,7 @@ public class SyncSettingsToServer implements IMessage
     @Override
     public void toBytes(final FriendlyByteBuf buf)
     {
-        BlueprintRenderSettings.instance.writeToBuf(buf);
+        settings.writeToBuf(buf);
     }
 
     @Nullable

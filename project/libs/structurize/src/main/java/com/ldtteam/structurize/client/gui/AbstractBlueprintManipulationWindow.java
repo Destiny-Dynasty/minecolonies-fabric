@@ -241,7 +241,7 @@ public abstract class AbstractBlueprintManipulationWindow extends AbstractWindow
     public void onUpdate()
     {
         super.onUpdate();
-        if (openTicks++ >= 20 * 10)
+        if (openTicks++ == 20 * 10)
         {
             findPaneOfTypeByID("tip", Text.class).setVisible(false);
         }
@@ -473,28 +473,28 @@ public abstract class AbstractBlueprintManipulationWindow extends AbstractWindow
      */
     protected void adjustToGroundOffset()
     {
-        final Blueprint blueprint = RenderingCache.getOrCreateBlueprintPreviewData(bluePrintId).getBlueprint();
-        if (blueprint != null)
+        final BlueprintPreviewData preview = RenderingCache.getOrCreateBlueprintPreviewData(bluePrintId);
+        if (preview.getBlueprint() != null) preview.setGroundOffset(groundOffset(preview.getBlueprint()));
+    }
+
+    /** Position first so the owner and the other players see the same height in the first packet. */
+    protected void selectBlueprint(final Blueprint blueprint)
+    {
+        final BlueprintPreviewData preview = RenderingCache.getOrCreateBlueprintPreviewData(bluePrintId);
+        if (preview.getPos() == null || blueprint == null) return;
+        preview.setGroundOffset(groundOffset(blueprint));
+        if (blueprint == preview.getBlueprint()) preview.scheduleRefresh();
+        else preview.setBlueprint(blueprint);
+    }
+
+    private int groundOffset(final Blueprint blueprint)
+    {
+        // The clicked position is one block above the ground.
+        return switch (groundstyle)
         {
-            int groundOffset;
-            switch (groundstyle)
-            {
-                case GROUNDSTYLE_LEGACY_CAMP:
-                    groundOffset = BlueprintTagUtils.getGroundAnchorOffsetFromGroundLevels(blueprint, BlueprintTagUtils.getNumberOfGroundLevels(blueprint, 1));
-                    break;
-
-                case GROUNDSTYLE_LEGACY_SHIP:
-                    groundOffset = BlueprintTagUtils.getGroundAnchorOffsetFromGroundLevels(blueprint, BlueprintTagUtils.getNumberOfGroundLevels(blueprint, 3));
-                    break;
-
-                case GROUNDSTYLE_RELATIVE:
-                default:
-                    groundOffset = BlueprintTagUtils.getGroundAnchorOffset(blueprint, 1);
-                    break;
-            }
-
-            --groundOffset;     // compensate for clicking the top face of the ground block
-            RenderingCache.getOrCreateBlueprintPreviewData(bluePrintId).setGroundOffset(groundOffset);
-        }
+            case GROUNDSTYLE_LEGACY_CAMP -> BlueprintTagUtils.getGroundAnchorOffsetFromGroundLevels(blueprint, BlueprintTagUtils.getNumberOfGroundLevels(blueprint, 1)) - 1;
+            case GROUNDSTYLE_LEGACY_SHIP -> BlueprintTagUtils.getGroundAnchorOffsetFromGroundLevels(blueprint, BlueprintTagUtils.getNumberOfGroundLevels(blueprint, 3)) - 1;
+            default -> BlueprintTagUtils.getGroundAnchorOffset(blueprint, 1) - 1;
+        };
     }
 }

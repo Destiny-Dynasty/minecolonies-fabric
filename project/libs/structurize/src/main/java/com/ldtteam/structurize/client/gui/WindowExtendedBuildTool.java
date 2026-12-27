@@ -212,16 +212,19 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
      */
     private void switchPackClicked()
     {
-        new WindowSwitchPack(() -> new WindowExtendedBuildTool(RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getPos(), groundstyle)).open();
+        new WindowSwitchPack(() -> new WindowExtendedBuildTool(RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getGroundPosition(), groundstyle)).open();
     }
 
     @Override
     protected void cancelClicked()
     {
         BlueprintPreviewData previewData = RenderingCache.removeBlueprint("blueprint");
-        previewData.setBlueprint(null);
-        previewData.setPos(BlockPos.ZERO);
-        Network.getNetwork().sendToServer(new SyncPreviewCacheToServer(previewData));
+        if (previewData != null)
+        {
+            previewData.setBlueprint(null);
+            previewData.setPos(BlockPos.ZERO);
+            Network.getNetwork().sendToServer(new SyncPreviewCacheToServer(previewData));
+        }
 
 
         close();
@@ -953,8 +956,11 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
     private void handleBlueprintCategory(final String categoryId, final boolean onOpen)
     {
         final String[] split = categoryId.split(":");
+        if (split.length < 2 || split.length > 4) return;
+        final var atDepth = currentBluePrintMappingAtDepthCache.get(split[0]);
+        if (atDepth == null) return;
         final String id = split[1];
-        final Map<String, List<Blueprint>> mapping = currentBluePrintMappingAtDepthCache.get(split[0]).get(id);
+        final Map<String, List<Blueprint>> mapping = atDepth.get(id);
         if (mapping == null)
         {
             Log.getLogger().error("Invalid blueprint name at depth: " + categoryId);
@@ -972,8 +978,7 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
 
                 final Blueprint blueprint = mapping.values().iterator().next().get(0);
                 findPaneOfTypeByID("tree", Text.class).setText(Component.literal(structurePack.getName() + "/" + depth + "/" + blueprint.getFileName()).setStyle(Style.EMPTY.withBold(true)));
-                RenderingCache.getOrCreateBlueprintPreviewData("blueprint").setBlueprint(blueprint);
-                adjustToGroundOffset();
+                selectBlueprint(blueprint);
                 return;
             }
 
@@ -992,8 +997,7 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
                     final Blueprint blueprint = leveled.get(0);
                     findPaneOfTypeByID("tree", Text.class).setText(Component.literal(
                       structurePack.getName() + "/" + depth + "/" + blueprint.getFileName()).setStyle(Style.EMPTY.withBold(true)));
-                    RenderingCache.getOrCreateBlueprintPreviewData("blueprint").setBlueprint(blueprint);
-                    adjustToGroundOffset();
+                    selectBlueprint(blueprint);
                 }
                 updateLevels(leveled, categoryId + ":" + mapping.keySet().iterator().next(), false);
             }
@@ -1012,8 +1016,7 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
                 final Blueprint blueprint = list.get(0);
                 findPaneOfTypeByID("tree", Text.class).setText(Component.literal(
                   structurePack.getName() + "/" + depth + "/" + blueprint.getFileName()).setStyle(Style.EMPTY.withBold(true)));
-                RenderingCache.getOrCreateBlueprintPreviewData("blueprint").setBlueprint(blueprint);
-                adjustToGroundOffset();
+                selectBlueprint(blueprint);
             }
 
             if (list.size() == 1)
@@ -1035,11 +1038,11 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
 
             try
             {
-                int level = Integer.parseInt(split[3]);
+                final int level = Integer.parseInt(split[3]);
+                if (level < 0 || level >= list.size()) return;
                 final Blueprint blueprint = list.get(level);
                 findPaneOfTypeByID("tree", Text.class).setText(Component.literal(structurePack.getName() + "/" + depth + "/" + blueprint.getFileName()).setStyle(Style.EMPTY.withBold(true)));
-                RenderingCache.getOrCreateBlueprintPreviewData("blueprint").setBlueprint(blueprint);
-                adjustToGroundOffset();
+                selectBlueprint(blueprint);
                 return;
             }
             catch (final NumberFormatException exception)

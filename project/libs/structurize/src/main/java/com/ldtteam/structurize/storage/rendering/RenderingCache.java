@@ -10,6 +10,20 @@ import java.util.*;
  */
 public class RenderingCache
 {
+    /** A move or rotation keeps any in-flight load for this player and file. */
+    public static void updateShared(final String owner, final BlueprintPreviewData update)
+    {
+        if (!update.hasSharedSelection())
+        {
+            removeBlueprint(owner);
+            return;
+        }
+        final BlueprintPreviewData previous = getBlueprintPreviewData(owner);
+        if (previous != null && previous.updateSharedPosition(update)) return;
+        if (update.loadSharedBlueprint()) queue(owner, update);
+        else removeBlueprint(owner);
+    }
+
     /**
      * Boxes to render.
      */

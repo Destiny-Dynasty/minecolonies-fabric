@@ -133,6 +133,7 @@ public class BlueprintPlacementHandling
             Log.getLogger().warn("Couldn't retrieve blueprint: " + message.blueprintPath);
             return;
         }
+        final PlacementSettings settings = PlacementSettings.forPlacement(message.mirror, message.rotation);
         if (message.type == BuildToolPlacementMessage.HandlerType.Survival)
         {
             final ISurvivalBlueprintHandler handler = SurvivalBlueprintHandlers.getHandler(message.handlerId);
@@ -145,24 +146,24 @@ public class BlueprintPlacementHandling
                         message.world,
                         message.player,
                         message.pos,
-                        new PlacementSettings(message.mirror, message.rotation));
+                        settings);
             }
             return;
         }
 
         final BlockState anchor = blueprint.getBlockState(blueprint.getPrimaryBlockOffset());
-        blueprint.rotateWithMirror(message.rotation, message.mirror == Mirror.NONE ? Mirror.NONE : Mirror.FRONT_BACK, message.world);
+        blueprint.rotateWithMirror(settings.rotation, settings.mirror, message.world);
 
         final IStructureHandler structure;
         if (anchor.getBlock() instanceof ISpecialCreativeHandlerAnchorBlock)
         {
-           if (!((ISpecialCreativeHandlerAnchorBlock) anchor.getBlock()).setup(message.player, message.world, message.pos, blueprint, new PlacementSettings(message.mirror, message.rotation),
+           if (!((ISpecialCreativeHandlerAnchorBlock) anchor.getBlock()).setup(message.player, message.world, message.pos, blueprint, settings,
               message.type == BuildToolPlacementMessage.HandlerType.Pretty, message.structurePackId, message.blueprintPath))
            {
                return;
            }
             structure =
-              ((ISpecialCreativeHandlerAnchorBlock) anchor.getBlock()).getStructureHandler(message.world, message.pos, blueprint, new PlacementSettings(message.mirror, message.rotation),
+              ((ISpecialCreativeHandlerAnchorBlock) anchor.getBlock()).getStructureHandler(message.world, message.pos, blueprint, settings,
                 message.type == BuildToolPlacementMessage.HandlerType.Pretty);
         }
         else
@@ -170,7 +171,7 @@ public class BlueprintPlacementHandling
             structure = new CreativeStructureHandler(message.world,
               message.pos,
               blueprint,
-              new PlacementSettings(message.mirror, message.rotation),
+              settings,
               message.type == BuildToolPlacementMessage.HandlerType.Pretty);
         }
 

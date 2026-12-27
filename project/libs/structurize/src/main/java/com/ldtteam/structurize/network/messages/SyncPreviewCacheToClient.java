@@ -57,16 +57,9 @@ public class SyncPreviewCacheToClient implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        if (previewData.isEmpty())
+        if (!isLogicalServer)
         {
-            if (RenderingCache.hasBlueprint(this.playerUUID))
-            {
-                RenderingCache.removeBlueprint(this.playerUUID);
-            }
-        }
-        else
-        {
-            RenderingCache.queue(this.playerUUID, this.previewData);
+            RenderingCache.updateShared(playerUUID, previewData);
         }
     }
 }

@@ -40,6 +40,17 @@ public class PlacementSettings
         this.rotation = rotation;
     }
 
+    /**
+     * Several consumers persist a single mirror bit. For the second reflection
+     * axis, rotate by half a turn as well so the placed footprint stays identical.
+     */
+    public static PlacementSettings forPlacement(final Mirror mirror, final Rotation rotation)
+    {
+        return mirror == Mirror.LEFT_RIGHT
+          ? new PlacementSettings(Mirror.FRONT_BACK, rotation.getRotated(Rotation.CLOCKWISE_180))
+          : new PlacementSettings(mirror, rotation);
+    }
+
     public Mirror getMirror()
     {
         return mirror;

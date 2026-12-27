@@ -1,6 +1,7 @@
 package com.ldtteam.structurize.storage.rendering.types;
 
 import com.ldtteam.structurize.Network;
+import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.config.BlueprintRenderSettings;
 import com.ldtteam.structurize.network.messages.SyncPreviewCacheToServer;
@@ -16,6 +17,7 @@ import net.minecraft.world.level.block.Rotation;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -85,18 +87,20 @@ public class BlueprintPreviewData
     public BlueprintPreviewData(final FriendlyByteBuf byteBuf)
     {
         pos = byteBuf.readBlockPos();
-        this.packName = byteBuf.readUtf(32767);
-        this.blueprintPath = byteBuf.readUtf(32767);
-        if (StructurePacks.hasPack(packName))
+        final String pack = byteBuf.readUtf(32767);
+        final String path = byteBuf.readUtf(32767).replace('\\', '/');
+        final int rotationIndex = byteBuf.readInt();
+        final int mirrorIndex = byteBuf.readInt();
+        if (rotationIndex < 0 || rotationIndex >= Rotation.values().length
+          || mirrorIndex < 0 || mirrorIndex >= Mirror.values().length) return;
+        rotation = Rotation.values()[rotationIndex];
+        mirror = Mirror.values()[mirrorIndex];
+        // A move is only a description. The receiver decides whether a file load is needed.
+        if (!pack.isBlank() && isRelativeBlueprint(path))
         {
-            blueprintFuture = StructurePacks.getBlueprintFuture(packName, blueprintPath);
+            packName = pack;
+            blueprintPath = path;
         }
-        else
-        {
-            blueprintFuture = null;
-        }
-        rotation = Rotation.values()[byteBuf.readInt()];
-        mirror = Mirror.values()[byteBuf.readInt()];
     }
 
     /**
@@ -106,7 +110,6 @@ public class BlueprintPreviewData
     public void writeToBuf(final FriendlyByteBuf byteBuf)
     {
         byteBuf.writeBlockPos(pos == null ? BlockPos.ZERO : pos);
-
         if (blueprint == null)
         {
             byteBuf.writeUtf(packName);
@@ -114,11 +117,59 @@ public class BlueprintPreviewData
         }
         else
         {
-            byteBuf.writeUtf(StructurePacks.selectedPack.getName());
-            byteBuf.writeUtf(StructurePacks.selectedPack.getSubPath(blueprint.getFilePath().resolve(blueprint.getFileName() + ".blueprint")));
+            final var source = StructurePacks.getStructurePack(blueprint.getPackName());
+            final var pack = source == null ? StructurePacks.selectedPack : source;
+            final String path = pack == null || blueprint.getFilePath() == null || blueprint.getFileName() == null ? ""
+              : pack.getSubPath(blueprint.getFilePath().resolve(blueprint.getFileName() + ".blueprint")).replace('\\', '/');
+            final boolean valid = isRelativeBlueprint(path);
+            byteBuf.writeUtf(valid ? pack.getName() : "");
+            byteBuf.writeUtf(valid ? path : "");
         }
         byteBuf.writeInt(rotation.ordinal());
         byteBuf.writeInt(mirror.ordinal());
+    }
+
+    private static boolean isRelativeBlueprint(final String path)
+    {
+        if (!path.endsWith(".blueprint") || path.startsWith("/") || path.indexOf(':') >= 0 || path.indexOf('\0') >= 0) return false;
+        for (final String segment : path.split("/"))
+        {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return false;
+        }
+        return true;
+    }
+
+    /** Includes a decoded preview whose model has not yet been requested. */
+    public boolean hasSharedSelection()
+    {
+        return !packName.isEmpty() && !blueprintPath.isEmpty();
+    }
+
+    @Environment(EnvType.CLIENT)
+    public boolean loadSharedBlueprint()
+    {
+        if (!hasSharedSelection() || !StructurePacks.hasPack(packName)) return false;
+        blueprintFuture = StructurePacks.getBlueprintFuture(packName, blueprintPath);
+        return true;
+    }
+
+    @Environment(EnvType.CLIENT)
+    public boolean updateSharedPosition(final BlueprintPreviewData change)
+    {
+        if (!hasSharedSelection() || !packName.equals(change.packName) || !blueprintPath.equals(change.blueprintPath)
+          || (blueprintFuture == null && blueprint == null)) return false;
+        pos = change.pos;
+        if (rotation != change.rotation || mirror != change.mirror)
+        {
+            rotation = change.rotation;
+            mirror = change.mirror;
+            if (blueprint != null)
+            {
+                blueprint.rotateWithMirror(rotation, mirror, Minecraft.getInstance().level);
+                shouldRefresh = true;
+            }
+        }
+        return true;
     }
 
     /**
@@ -143,9 +194,9 @@ public class BlueprintPreviewData
      */
     public void setGroundOffset(final int offset)
     {
-        pos = pos.below(groundOffset);
+        if (pos == null || groundOffset == offset) return;
+        pos = pos.above(offset - groundOffset);
         groundOffset = offset;
-        pos = pos.above(groundOffset);
     }
 
     /**
@@ -155,28 +206,31 @@ public class BlueprintPreviewData
     @Environment(EnvType.CLIENT)
     public Blueprint getBlueprint()
     {
-        if (pos == null)
-        {
-            return null;
-        }
-
+        if (pos == null) return null;
         if (blueprintFuture != null && blueprintFuture.isDone())
         {
+            final Future<Blueprint> completed = blueprintFuture;
+            // A failed or missing selection must not retry or log on every rendered frame.
+            blueprintFuture = null;
             try
             {
-                if (blueprintFuture.get() != null)
+                final Blueprint loaded = completed.get();
+                if (loaded != null)
                 {
-                    this.blueprint = blueprintFuture.get();
-                    this.blueprintFuture = null;
-                    this.blueprint.rotateWithMirror(this.rotation, this.mirror, Minecraft.getInstance().level);
+                    loaded.rotateWithMirror(rotation, mirror, Minecraft.getInstance().level);
+                    blueprint = loaded;
+                    shouldRefresh = true;
                 }
             }
-            catch (InterruptedException | ExecutionException e)
+            catch (final InterruptedException interrupted)
             {
-                e.printStackTrace();
+                Thread.currentThread().interrupt();
+            }
+            catch (final ExecutionException | CancellationException failed)
+            {
+                Log.getLogger().debug("Could not load preview {}", blueprintPath, failed);
             }
         }
-
         return blueprint;
     }
 
@@ -188,7 +242,9 @@ public class BlueprintPreviewData
     public void setBlueprint(final Blueprint blueprint)
     {
         this.blueprintFuture = null;
-        if (blueprint != null && !blueprint.equals(this.blueprint))
+        packName = "";
+        blueprintPath = "";
+        if (blueprint != null && blueprint != this.blueprint)
         {
             this.blueprint = blueprint;
             this.blueprint.rotateWithMirror(this.rotation, this.mirror, Minecraft.getInstance().level);
@@ -244,7 +300,8 @@ public class BlueprintPreviewData
      */
     private void syncChangesToServer()
     {
-        if (BlueprintRenderSettings.instance.renderSettings.get(SHARE_PREVIEWS) && (blueprint == null || blueprint.getName() != null))
+        if (!hasSharedSelection() && Boolean.TRUE.equals(BlueprintRenderSettings.instance.renderSettings.get(SHARE_PREVIEWS))
+          && (blueprint == null || blueprint.getName() != null))
         {
             Network.getNetwork().sendToServer(new SyncPreviewCacheToServer(this));
         }
@@ -338,6 +395,13 @@ public class BlueprintPreviewData
     }
 
     /** Start a fresh placement while retaining the selected blueprint and its orientation. */
+    /** Position before adjusting for the current blueprint, also after manual movement. */
+    @Nullable
+    public BlockPos getGroundPosition()
+    {
+        return pos == null ? null : pos.below(groundOffset);
+    }
+
     public void clearPosition()
     {
         pos = null;
