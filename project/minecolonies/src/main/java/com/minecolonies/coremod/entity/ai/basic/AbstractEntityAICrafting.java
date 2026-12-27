@@ -80,10 +80,6 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
      */
     protected IRecipeStorage currentRecipeStorage;
 
-    /**
-     * Player damage source.
-     */
-    private DamageSource playerDamageSource;
 
     /**
      * Already dumped during this iteration.
@@ -579,10 +575,6 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
      */
     protected LootParams getLootContext(boolean includeKiller)
     {
-        if (playerDamageSource == null)
-        {
-            playerDamageSource = world.damageSources().playerAttack(getFakePlayer());
-        }
 
         LootParams.Builder builder =  (new LootParams.Builder((ServerLevel) this.world))
         .withParameter(LootContextParams.ORIGIN, worker.position())
@@ -592,6 +584,7 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
 
         if (includeKiller)
         {
+            final DamageSource playerDamageSource = world.damageSources().playerAttack(getFakePlayer());
             builder = builder
                         .withParameter(LootContextParams.DAMAGE_SOURCE, playerDamageSource)
                         .withParameter(LootContextParams.KILLER_ENTITY, playerDamageSource.getEntity())

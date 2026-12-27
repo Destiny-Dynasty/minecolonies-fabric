@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.herders;
 
+import net.minecraft.world.entity.animal.Animal;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.util.InventoryUtils;
@@ -16,9 +17,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
@@ -69,16 +68,7 @@ public class EntityAIWorkShepherd extends AbstractEntityAIHerder<JobShepherd, Bu
     public IAIState decideWhatToDo()
     {
         final IAIState result = super.decideWhatToDo();
-
-        final Sheep shearingSheep = findShearableSheep();
-
-        if (building.getSetting(BuildingShepherd.SHEARING).getValue() && result.equals(START_WORKING) && shearingSheep != null)
-        {
-            return SHEPHERD_SHEAR;
-        }
-
-        worker.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-
+        if (result != SHEPHERD_SHEAR) worker.getCitizenItemHandler().removeHeldItem();
         return result;
     }
 
@@ -88,75 +78,51 @@ public class EntityAIWorkShepherd extends AbstractEntityAIHerder<JobShepherd, Bu
         return Math.max(1.0, getSecondarySkillLevel() / 10.0);
     }
 
-    /**
-     * @return a shearable {@link Sheep} or null.
-     */
-    @Nullable
-    private Sheep findShearableSheep()
+    private int shearTarget;
+
+    @Override
+    protected IAIState additionalHerdWork(final List<? extends Animal> animals)
     {
-        return searchForAnimals(a -> a instanceof Sheep sheepie && !sheepie.isSheared() && !sheepie.isBaby())
-                .stream().map(a -> (Sheep) a).findAny().orElse(null);
+        if (building.getSetting(BuildingShepherd.SHEARING).getValue())
+        {
+            for (final Animal animal : animals)
+            {
+                if (animal instanceof Sheep sheep && sheep.readyForShearing())
+                {
+                    shearTarget = sheep.getId();
+                    return SHEPHERD_SHEAR;
+                }
+            }
+        }
+        return START_WORKING;
     }
 
     /**
-     * Shears a sheep, with a chance of dying it!
+     * Shears a sheep, with a chance of dyeing it.
      *
      * @return The next {@link IAIState}
      */
     private IAIState shearSheep()
     {
+        if (!building.getSetting(BuildingShepherd.SHEARING).getValue()
+          || !(animalInPen(shearTarget) instanceof Sheep sheep) || !sheep.readyForShearing()) return DECIDE;
+        if (!equipTool(InteractionHand.MAIN_HAND, ToolType.SHEARS)) return PREPARING;
+        if (walkingToAnimal(sheep)) return getState();
 
-        final Sheep sheep = findShearableSheep();
+        int enchantmentLevel = net.minecraft.world.item.enchantment.EnchantmentHelper.getItemEnchantmentLevel(Enchantments.BLOCK_FORTUNE, worker.getMainHandItem());
+        enchantmentLevel *= Math.max(1.0, getPrimarySkillLevel() / 5.0);
+        final ItemStack wool = new ItemStack(woolFor(sheep.getColor()), 1 + worker.getRandom().nextInt(enchantmentLevel + 1));
+        if (!InventoryUtils.canInsertAll(getInventory(), wool)) return INVENTORY_FULL;
 
-        if (sheep == null)
-        {
-            return DECIDE;
-        }
-
-        if (!equipTool(InteractionHand.MAIN_HAND, ToolType.SHEARS))
-        {
-            return PREPARING;
-        }
-
-        if (worker.getMainHandItem() != null)
-        {
-            if (walkingToAnimal(sheep))
-            {
-                return getState();
-            }
-
-            int enchantmentLevel = net.minecraft.world.item.enchantment.EnchantmentHelper.getItemEnchantmentLevel(Enchantments.BLOCK_FORTUNE, worker.getMainHandItem());
-            enchantmentLevel *= Math.max(1.0, (getPrimarySkillLevel() / 5.0));
-
-            worker.swing(InteractionHand.MAIN_HAND);
-
-            final List<ItemStack> items = new ArrayList<>();
-            if (!this.world.isClientSide)
-            {
-                sheep.setSheared(true);
-                int qty = 1 + worker.getRandom().nextInt(enchantmentLevel + 1);
-
-                for(int j = 0; j < qty; ++j)
-                {
-                    items.add(new ItemStack(woolFor(sheep.getColor())));
-                }
-            }
-
-            sheep.playSound(SoundEvents.SHEEP_SHEAR, 1.0F, 1.0F);
-            Network.getNetwork().sendToTrackingEntity(new LocalizedParticleEffectMessage(new ItemStack(woolFor(sheep.getColor())), sheep.getOnPos().above()), worker);
-            dyeSheepChance(sheep);
-
-            worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
-
-            worker.getCitizenExperienceHandler().addExperience(XP_PER_ACTION);
-            incrementActionsDoneAndDecSaturation();
-
-            for (final ItemStack item : items)
-            {
-                InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(item, (worker.getInventoryCitizen()));
-            }
-        }
-
+        sheep.setSheared(true);
+        worker.swing(InteractionHand.MAIN_HAND);
+        sheep.playSound(SoundEvents.SHEEP_SHEAR, 1.0F, 1.0F);
+        storeOrDrop(wool);
+        Network.getNetwork().sendToTrackingEntity(new LocalizedParticleEffectMessage(wool.copyWithCount(1), sheep.getOnPos().above()), worker);
+        dyeSheepChance(sheep);
+        worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
+        worker.getCitizenExperienceHandler().addExperience(XP_PER_ACTION);
+        incrementActionsDoneAndDecSaturation();
         return DECIDE;
     }
 

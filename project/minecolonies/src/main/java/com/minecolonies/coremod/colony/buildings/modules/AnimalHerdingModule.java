@@ -24,7 +24,7 @@ public class AnimalHerdingModule extends AbstractBuildingModule
 {
     private final JobEntry jobEntry;
     private final Predicate<Animal> animalPredicate;
-    private final ItemStack breedingItem;
+    private final List<ItemStack> breedingItems;
 
     public AnimalHerdingModule(@NotNull final JobEntry jobEntry,
                                @NotNull final Predicate<Animal> animalPredicate,
@@ -32,7 +32,7 @@ public class AnimalHerdingModule extends AbstractBuildingModule
     {
         this.jobEntry = jobEntry;
         this.animalPredicate = animalPredicate;
-        this.breedingItem = breedingItem;
+        this.breedingItems = Collections.singletonList(breedingItem);
     }
 
     /**
@@ -65,7 +65,7 @@ public class AnimalHerdingModule extends AbstractBuildingModule
     @NotNull
     public List<ItemStack> getBreedingItems()
     {
-        return Collections.singletonList(breedingItem);
+        return breedingItems;
     }
 
     /**

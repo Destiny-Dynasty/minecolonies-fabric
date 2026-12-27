@@ -192,6 +192,7 @@ public class BuildingCowboy extends AbstractBuilding
         public void onWakeUp()
         {
             ++this.currentMilkDays;
+            markDirty();
 
             if (this.currentMilkDays >= getBuilding().getSetting(MILKING_DAYS).getValue())
             {
@@ -223,6 +224,7 @@ public class BuildingCowboy extends AbstractBuilding
         public void onMilked()
         {
             ++this.currentMilk;
+            markDirty();
         }
 
         /**
@@ -231,6 +233,7 @@ public class BuildingCowboy extends AbstractBuilding
         public void onStewed()
         {
             ++this.currentStew;
+            markDirty();
         }
     }
 }

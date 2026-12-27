@@ -1,26 +1,22 @@
 package com.minecolonies.coremod.entity.ai.citizen.herders;
 
-import com.minecolonies.api.crafting.ItemStorage;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.entity.animal.Animal;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
-import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingCowboy;
 import com.minecolonies.coremod.colony.jobs.JobCowboy;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.animal.Cow;
 import net.minecraft.world.entity.animal.MushroomCow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import com.minecolonies.fabric.common.util.FakePlayer;
-import com.minecolonies.fabric.common.util.FakePlayerFactory;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Collections;
 import java.util.List;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
@@ -85,154 +81,131 @@ public class EntityAIWorkCowboy extends AbstractEntityAIHerder<JobCowboy, Buildi
         return BuildingCowboy.class;
     }
 
+    private int milkTarget;
+
     @Override
     public IAIState decideWhatToDo()
     {
-        final IAIState result = super.decideWhatToDo();
-
-        if (milkCoolDown > 0)
-        {
-            --milkCoolDown;
-        }
-        else if (building != null && building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class).canTryToMilk() && result.equals(START_WORKING))
-        {
-            return COWBOY_MILK;
-        }
-
-        if (stewCoolDown > 0)
-        {
-            --stewCoolDown;
-        }
-        else if (building != null && building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class).canTryToStew() && result.equals(START_WORKING))
-        {
-            return COWBOY_STEW;
-        }
-
-        return result;
+        if (milkCoolDown > 0) --milkCoolDown;
+        if (stewCoolDown > 0) --stewCoolDown;
+        return super.decideWhatToDo();
     }
 
-    @NotNull
+    @Override
+    protected IAIState additionalHerdWork(final List<? extends Animal> animals)
+    {
+        final BuildingCowboy.HerdingModule module = building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class);
+        final boolean milk = milkCoolDown == 0 && module.canTryToMilk();
+        final boolean stew = stewCoolDown == 0 && module.canTryToStew();
+        if (!milk && !stew) return START_WORKING;
+        MushroomCow soupTarget = null;
+        for (final Animal animal : animals)
+        {
+            if (animal.isBaby()) continue;
+            if (animal instanceof MushroomCow mooshroom)
+            {
+                if (stew) soupTarget = mooshroom;
+            }
+            else if (milk && animal instanceof Cow)
+            {
+                milkTarget = animal.getId();
+                return COWBOY_MILK;
+            }
+        }
+        if (soupTarget == null) return START_WORKING;
+        milkTarget = soupTarget.getId();
+        return COWBOY_STEW;
+    }
+
     @Override
     public List<ItemStack> getExtraItemsNeeded()
     {
         final List<ItemStack> list = super.getExtraItemsNeeded();
-        if (building != null && building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class).canTryToMilk() &&
-                !searchForAnimals(a -> a instanceof Cow && !(a instanceof MushroomCow)).isEmpty())
+        if (building == null) return list;
+        final BuildingCowboy.HerdingModule module = building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class);
+        boolean bucket = module.canTryToMilk();
+        boolean bowl = module.canTryToStew();
+        if (!bucket && !bowl) return list;
+        for (final Animal animal : searchForAnimals(a -> a instanceof Cow && a.isAlive() && !a.isBaby()))
         {
-            list.add(new ItemStack(Items.BUCKET));
-        }
-        if (building != null && building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class).canTryToStew() &&
-                !searchForAnimals(a -> a instanceof MushroomCow).isEmpty())
-        {
-            list.add(new ItemStack(Items.BOWL));
+            if (animal instanceof MushroomCow)
+            {
+                if (bowl) list.add(new ItemStack(Items.BOWL));
+                bowl = false;
+            }
+            else
+            {
+                if (bucket) list.add(new ItemStack(Items.BUCKET));
+                bucket = false;
+            }
+            if (!bucket && !bowl) break;
         }
         return list;
     }
 
-    /**
-     * Makes the Cowboy "Milk" the cows (Honestly all he does is swap an empty bucket for a milk bucket, there's no actual "Milk" method in {@link Cow}
-     *
-     * @return The next {@link IAIState}
-     */
     private IAIState milkCows()
     {
-        worker.getCitizenData().setVisibleStatus(HERD_COW);
-
-        if (!worker.getCitizenInventoryHandler().hasItemInInventory(Items.BUCKET))
-        {
-            if (InventoryUtils.hasBuildingEnoughElseCount(building, new ItemStorage(new ItemStack(Items.BUCKET, 1)), 1) > 0
-                    && !walkToBuilding())
-            {
-                checkAndTransferFromHut(new ItemStack(Items.BUCKET, 1));
-            }
-            else
-            {
-                milkCoolDown = MILK_COOL_DOWN;
-                return DECIDE;
-            }
-        }
-
-        final Cow cow = searchForAnimals(a -> a instanceof Cow && !(a instanceof MushroomCow) && !a.isBaby()).stream()
-                .map(a -> (Cow) a).findFirst().orElse(null);
-
-        if (cow == null)
-        {
-            milkCoolDown = MILK_COOL_DOWN;
-            return DECIDE;
-        }
-
-        if (equipItem(InteractionHand.MAIN_HAND, Collections.singletonList(new ItemStack(Items.BUCKET))) && !walkingToAnimal(cow))
-        {
-            if (InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), new ItemStack(Items.MILK_BUCKET)))
-            {
-                building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class).onMilked();
-                worker.getCitizenItemHandler().removeHeldItem();
-                equipItem(InteractionHand.MAIN_HAND, Collections.singletonList(new ItemStack(Items.MILK_BUCKET)));
-                InventoryUtils.tryRemoveStackFromItemHandler(worker.getInventoryCitizen(), new ItemStack(Items.BUCKET, 1));
-            }
-
-            incrementActionsDoneAndDecSaturation();
-            worker.getCitizenExperienceHandler().addExperience(1.0);
-            return INVENTORY_FULL;
-        }
-
-        return DECIDE;
+        return collectProduct(false);
     }
 
-    /**
-     * Makes the Cowboy "Milk" the mooshrooms
-     *
-     * @return The next {@link IAIState}
-     */
     private IAIState milkMooshrooms()
     {
-        worker.getCitizenData().setVisibleStatus(HERD_COW);
+        return collectProduct(true);
+    }
 
-        if (!worker.getCitizenInventoryHandler().hasItemInInventory(Items.BOWL))
+    private IAIState collectProduct(final boolean stew)
+    {
+        worker.getCitizenData().setVisibleStatus(HERD_COW);
+        final BuildingCowboy.HerdingModule module = building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class);
+        if (!(animalInPen(milkTarget) instanceof Cow cow) || cow.isBaby() || (cow instanceof MushroomCow) != stew
+          || !(stew ? module.canTryToStew() : module.canTryToMilk())) return DECIDE;
+
+        final Item container = stew ? Items.BOWL : Items.BUCKET;
+        final int slot = getItemSlot(container);
+        if (slot < 0)
         {
-            if (InventoryUtils.hasBuildingEnoughElseCount(building, new ItemStorage(new ItemStack(Items.BOWL, 1)), 1) > 0
-                    && !walkToBuilding())
+            // Preparation collects both supplies at the hut. Let the other product proceed meanwhile.
+            if (stew) stewCoolDown = MILK_COOL_DOWN;
+            else milkCoolDown = MILK_COOL_DOWN;
+            return START_WORKING;
+        }
+        final var inventory = getInventory();
+        // Both outputs are non-stackable. A single container frees its own slot.
+        if (inventory.getStackInSlot(slot).getCount() > 1 && !inventory.hasSpace()) return INVENTORY_FULL;
+        worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, slot);
+        if (walkingToAnimal(cow)) return getState();
+
+        final FakePlayer player = getFakePlayer();
+        final ItemStack taken = inventory.extractItem(slot, 1, false);
+        if (taken.isEmpty()) return START_WORKING;
+        worker.getCitizenItemHandler().removeHeldItem();
+        ItemStack product = ItemStack.EMPTY;
+        try
+        {
+            // Let vanilla produce the actual stew, including the brown mooshroom's stored effect.
+            player.setItemInHand(InteractionHand.MAIN_HAND, taken.copy());
+            if (cow.mobInteract(player, InteractionHand.MAIN_HAND).consumesAction() && !player.getMainHandItem().is(container))
             {
-                checkAndTransferFromHut(new ItemStack(Items.BOWL, 1));
-            }
-            else
-            {
-                stewCoolDown = MILK_COOL_DOWN;
-                return DECIDE;
+                product = player.getMainHandItem();
             }
         }
-
-        final MushroomCow mooshroom = searchForAnimals(a -> a instanceof MushroomCow && !a.isBaby()).stream()
-                .map(a -> (MushroomCow) a).findFirst().orElse(null);
-
-        if (mooshroom == null)
+        finally
         {
-            stewCoolDown = MILK_COOL_DOWN;
+            player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            if (product.isEmpty()) storeOrDrop(taken);
+        }
+        if (product.isEmpty())
+        {
+            if (stew) stewCoolDown = MILK_COOL_DOWN;
+            else milkCoolDown = MILK_COOL_DOWN;
             return DECIDE;
         }
-
-        if (equipItem(InteractionHand.MAIN_HAND, Collections.singletonList(new ItemStack(Items.BOWL))) && !walkingToAnimal(mooshroom))
-        {
-            final FakePlayer fakePlayer = FakePlayerFactory.getMinecraft((ServerLevel) worker.level());
-            fakePlayer.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BOWL));
-            if (mooshroom.mobInteract(fakePlayer, InteractionHand.MAIN_HAND).equals(InteractionResult.CONSUME))
-            {
-                if (InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), fakePlayer.getMainHandItem()))
-                {
-                    building.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class).onStewed();
-                    worker.getCitizenItemHandler().removeHeldItem();
-                    equipItem(InteractionHand.MAIN_HAND, Collections.singletonList(fakePlayer.getMainHandItem()));
-                    InventoryUtils.tryRemoveStackFromItemHandler(worker.getInventoryCitizen(), new ItemStack(Items.BOWL));
-                }
-                fakePlayer.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-            }
-
-            incrementActionsDoneAndDecSaturation();
-            worker.getCitizenExperienceHandler().addExperience(1.0);
-            return INVENTORY_FULL;
-        }
-
-        return DECIDE;
+        storeOrDrop(product);
+        if (stew) module.onStewed();
+        else module.onMilked();
+        incrementActionsDoneAndDecSaturation();
+        worker.getCitizenExperienceHandler().addExperience(1.0);
+        return INVENTORY_FULL;
     }
 
     @Override

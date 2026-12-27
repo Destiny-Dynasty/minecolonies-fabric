@@ -1,5 +1,12 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.item.SuspiciousStewItem;
+import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.entity.animal.Sheep;
+import net.minecraft.world.entity.animal.MushroomCow;
+import com.minecolonies.coremod.colony.jobs.JobShepherd;
+import com.minecolonies.coremod.colony.jobs.JobCowboy;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingCowboy;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.entity.animal.Bee;
 import com.minecolonies.api.util.constant.BuildingConstants;
@@ -1337,6 +1344,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         hut.setSchematicName(blueprint + "1");
         final IBuilding building = setup.colony().getBuildingManager().addNewBuilding(hut, level);
         helper.assertTrue(building != null && building.getBuildingLevel() == 1, "Invalid herder hut " + blueprint);
+        // No blueprint blocks are placed here. Make both sheep stand on the last row of the pen.
+        if (type != ModBlocks.blockHutBeekeeper) building.setCorners(pos, pos.offset(2, 2, 1));
         final ICitizenData citizen = setup.citizen();
         setup.builder().getFirstModuleOccurance(WorkerBuildingModule.class).removeCitizen(citizen);
         helper.assertTrue(building.getFirstModuleOccurance(WorkerBuildingModule.class).assignCitizen(citizen), "Could not assign " + blueprint);
@@ -1349,7 +1358,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         return new AssignedHerder(setup.colony(), building, citizen, worker);
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_apiary", timeoutTicks = 200)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_apiary", setupTicks = 4, timeoutTicks = 200)
     public void apiarySharesBeesAndConsumesOnlyAllowedFlowers(final GameTestHelper helper)
     {
         final AssignedHerder setup = assignHerder(helper, ModBlocks.blockHutBeekeeper, "apiary");
@@ -1407,6 +1416,107 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.succeed();
     }
 
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_cowhand", setupTicks = 4, timeoutTicks = 200)
+    public void cowhandReservesSpaceBeforeMilkingAndPreservesStewEffects(final GameTestHelper helper)
+    {
+        final AssignedHerder setup = assignHerder(helper, ModBlocks.blockHutCowboy, "cowhand");
+        final ServerLevel level = helper.getLevel();
+        final BuildingCowboy hut = (BuildingCowboy) setup.hut();
+        final var module = hut.getFirstModuleOccurance(BuildingCowboy.HerdingModule.class);
+        final var ai = setup.citizen().getJob(JobCowboy.class).getWorkerAI();
+        final var inventory = setup.worker().getInventoryCitizen();
+        final MushroomCow cow = helper.spawn(EntityType.MOOSHROOM, new BlockPos(7, 1, 3));
+        cow.setVariant(MushroomCow.MushroomType.BROWN);
+        final ServerPlayer player = helper.makeMockServerPlayerInLevel();
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DANDELION));
+        helper.assertTrue(cow.mobInteract(player, InteractionHand.MAIN_HAND).consumesAction(), "Mooshroom rejected flower");
+        hut.getSetting(BuildingCowboy.STEWING_AMOUNT).setValue(1);
+        hut.getSetting(BuildingCowboy.MILKING_AMOUNT).setValue(1);
+
+        // Fill the inventory during a walk, once with two containers and once with one.
+        for (int bowls = 2; bowls >= 1; --bowls)
+        {
+            inventory.setStackInSlot(0, new ItemStack(Items.BOWL, bowls));
+            inventory.setStackInSlot(1, ItemStack.EMPTY);
+            ai.resetAI();
+            final var action = ai.decideWhatToDo();
+            helper.assertTrue(action == AIWorkerState.COWBOY_STEW, "Could not select mooshroom, state=" + action);
+            ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.COWBOY_STEW));
+            for (int i = 0; i < 60 && ai.getState() != AIWorkerState.COWBOY_STEW; ++i) ai.tick();
+            helper.assertTrue(ai.getState() == AIWorkerState.COWBOY_STEW, "Stew action did not start");
+            for (int i = 1; i < inventory.getSlots(); ++i) inventory.setStackInSlot(i, new ItemStack(Items.STONE, 64));
+            for (int i = 0; i < 100 && ai.getState() == AIWorkerState.COWBOY_STEW; ++i) ai.tick();
+            helper.assertTrue(ai.getState() == AIWorkerState.INVENTORY_FULL && !inventory.hasSpace(), "Cowhand did not unload a full inventory " + ai.getState());
+            if (bowls == 2)
+            {
+                helper.assertTrue(module.canTryToStew() && inventory.getStackInSlot(0).is(Items.BOWL)
+                  && inventory.getStackInSlot(0).getCount() == 2, "Full inventory wasted a bowl or counted a failed stew");
+            }
+        }
+        final ItemStack soup = inventory.getStackInSlot(0);
+        helper.assertTrue(soup.is(Items.SUSPICIOUS_STEW) && soup.hasTag() && soup.getTag().contains(SuspiciousStewItem.EFFECTS_TAG)
+          && !module.canTryToStew() && setup.worker().getMainHandItem().isEmpty(), "Stew or flower effect was lost " + soup);
+        cow.discard();
+        helper.spawn(EntityType.COW, new BlockPos(7, 1, 3));
+        inventory.setStackInSlot(0, new ItemStack(Items.BUCKET));
+        inventory.setStackInSlot(1, ItemStack.EMPTY);
+        ai.resetAI();
+        helper.assertTrue(ai.decideWhatToDo() == AIWorkerState.COWBOY_MILK, "Could not select dairy cow");
+        ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.COWBOY_MILK));
+        for (int i = 0; i < 60 && ai.getState() != AIWorkerState.COWBOY_MILK; ++i) ai.tick();
+        inventory.setStackInSlot(1, new ItemStack(Items.STONE, 64));
+        for (int i = 0; i < 100 && ai.getState() == AIWorkerState.COWBOY_MILK; ++i) ai.tick();
+        helper.assertTrue(!inventory.hasSpace() && inventory.getStackInSlot(0).is(Items.MILK_BUCKET) && !module.canTryToMilk(),
+          "Milking did not replace the last empty bucket, state=" + ai.getState());
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_shepherd", setupTicks = 4, timeoutTicks = 200)
+    public void shepherdRechecksFoodAndReservesWoolSpace(final GameTestHelper helper)
+    {
+        final AssignedHerder setup = assignHerder(helper, ModBlocks.blockHutShepherd, "shepherd");
+        final var ai = setup.citizen().getJob(JobShepherd.class).getWorkerAI();
+        final var inventory = setup.worker().getInventoryCitizen();
+        final Sheep first = helper.spawn(EntityType.SHEEP, new BlockPos(7, 1, 3));
+        final Sheep second = helper.spawn(EntityType.SHEEP, new BlockPos(8, 1, 3));
+        first.setColor(DyeColor.BLUE);
+        second.setSheared(true);
+        inventory.setStackInSlot(0, new ItemStack(Items.WHEAT, 2));
+        ai.resetAI();
+        helper.assertTrue(ai.searchForAnimals(animal -> animal instanceof Sheep).size() == 2, "Sheep outside bounds");
+        final var action = ai.decideWhatToDo();
+        helper.assertTrue(action == AIWorkerState.HERDER_BREED, "Shepherd did not find the pair, state=" + action);
+        inventory.setStackInSlot(0, new ItemStack(Items.STICK, 2));
+        ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.HERDER_BREED));
+        for (int i = 0; i < 100 && ai.getState() != AIWorkerState.START_WORKING; ++i) ai.tick();
+        helper.assertTrue(!first.isInLove() && !second.isInLove() && inventory.getStackInSlot(0).getCount() == 2, "Interrupted breeding used a replaced stack");
+        inventory.setStackInSlot(0, new ItemStack(Items.WHEAT));
+        inventory.setStackInSlot(1, new ItemStack(Items.WHEAT));
+        ai.resetAI();
+        helper.assertTrue(ai.decideWhatToDo() == AIWorkerState.HERDER_BREED, "Shepherd could not use split wheat");
+        ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.HERDER_BREED));
+        for (int i = 0; i < 150 && (!first.isInLove() || !second.isInLove()); ++i) ai.tick();
+        helper.assertTrue(first.isInLove() && second.isInLove() && inventory.getStackInSlot(0).isEmpty() && inventory.getStackInSlot(1).isEmpty(),
+          "Breeding did not consume exactly two wheat, state=" + ai.getState());
+        inventory.setStackInSlot(0, new ItemStack(Items.SHEARS));
+        for (int room = 0; room <= 1; ++room)
+        {
+            inventory.setStackInSlot(1, ItemStack.EMPTY);
+            ai.resetAI();
+            helper.assertTrue(ai.decideWhatToDo() == AIWorkerState.SHEPHERD_SHEAR, "Shepherd did not find the blue sheep");
+            ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.SHEPHERD_SHEAR));
+            for (int i = 0; i < 60 && ai.getState() != AIWorkerState.SHEPHERD_SHEAR; ++i) ai.tick();
+            helper.assertTrue(ai.getState() == AIWorkerState.SHEPHERD_SHEAR, "Shear action did not start");
+            for (int i = 1 + room; i < inventory.getSlots(); ++i) inventory.setStackInSlot(i, new ItemStack(Items.STONE, 64));
+            for (int i = 0; i < 100 && ai.getState() == AIWorkerState.SHEPHERD_SHEAR; ++i) ai.tick();
+            helper.assertTrue(first.isSheared() == (room == 1) && inventory.getStackInSlot(0).getDamageValue() == room,
+              "Shearing ignored available space, room=" + room + ", state=" + ai.getState());
+        }
+        helper.assertTrue(inventory.getStackInSlot(1).is(Items.BLUE_WOOL) && inventory.getStackInSlot(1).getCount() == 1,
+          "Shepherd lost wool or collected the wrong color");
+        helper.succeed();
+    }
+
     private record AssignedBuilder(IColony colony, BuildingBuilder builder, ICitizenData citizen, JobBuilder job) {}
 
     private AssignedBuilder setupAssignedBuilder(final GameTestHelper helper)
@@ -1456,7 +1566,7 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Builder assignment fixture did not resolve its level-one blueprint");
         ChunkDataHelper.staticClaimInRange(colony.getID(), true, townHall, 2, level, true);
 
-        final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, builderPos.above());
+        final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, townHall.south());
         helper.assertTrue(citizen != null && citizen.getEntity().isPresent(),
           "Builder assignment fixture could not create a live builder citizen");
         final WorkerBuildingModule workerModule = builder.getModuleMatching(
@@ -1473,7 +1583,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         return new AssignedBuilder(colony, builder, citizen, job);
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_builder_priority", timeoutTicks = 200)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_builder_priority", setupTicks = 4, timeoutTicks = 200)
     public void busyManualAndPausedBuildersDoNotBlockJobs(final GameTestHelper helper)
     {
         final AssignedBuilder first = setupAssignedBuilder(helper);
@@ -1526,7 +1636,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.succeed();
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_invalid_order", timeoutTicks = 200)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_invalid_order", setupTicks = 4, timeoutTicks = 200)
     public void invalidWorkOrderCleansUpOnceAndCannotRemoveItsReplacement(final GameTestHelper helper)
     {
         final AssignedBuilder setup = setupAssignedBuilder(helper);
@@ -1556,7 +1666,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.succeed();
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_stale_plan", timeoutTicks = 200)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_stale_plan", setupTicks = 4, timeoutTicks = 200)
     public void obsoleteBlueprintCannotCancelNextOrder(final GameTestHelper helper)
     {
         final AssignedBuilder setup = setupAssignedBuilder(helper);
@@ -1593,7 +1703,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         });
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BUILDER_TEST_BATCH, timeoutTicks = 500)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BUILDER_TEST_BATCH, setupTicks = 4, timeoutTicks = 500)
     public void builderAssignsRegisteredWorkOrderToCitizen(final GameTestHelper helper)
     {
         final AssignedBuilder setup = setupAssignedBuilder(helper);

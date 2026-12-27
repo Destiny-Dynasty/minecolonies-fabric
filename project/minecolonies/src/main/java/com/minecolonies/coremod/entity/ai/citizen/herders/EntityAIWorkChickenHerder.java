@@ -64,7 +64,7 @@ public class EntityAIWorkChickenHerder extends AbstractEntityAIHerder<JobChicken
         {
             worker.swing(InteractionHand.MAIN_HAND);
 
-            if (worker.getRandom().nextInt(1 + (ONE_HUNDRED_PERCENT - getSecondarySkillLevel()) / 5) <= 1)
+            if (worker.getRandom().nextInt(1 + Math.max(0, ONE_HUNDRED_PERCENT - getSecondarySkillLevel()) / 5) <= 1)
             {
                 animal.hurt(world.damageSources().source(DamageSourceKeys.DEFAULT, worker), (float) getButcheringAttackDamage());
                 worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);

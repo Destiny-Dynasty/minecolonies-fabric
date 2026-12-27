@@ -1,10 +1,10 @@
 package com.minecolonies.coremod.entity.ai.citizen.planter;
 
+import net.minecraft.world.item.Item;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.minecolonies.api.colony.fields.IField;
 import com.minecolonies.api.colony.fields.plantation.IPlantationModule;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
-import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.requestable.IConcreteDeliverable;
 import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.colony.requestsystem.requestable.Stack;
@@ -15,7 +15,6 @@ import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.constant.CitizenConstants;
-import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.api.util.constant.translation.RequestSystemTranslationConstants;
 import com.minecolonies.coremod.colony.buildings.modules.FieldsModule;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingPlantation;
@@ -321,23 +320,33 @@ public class EntityAIWorkPlanter extends AbstractEntityAICrafting<JobPlanter, Bu
      */
     private ActionHandlerResult handleBonemealAction()
     {
-        if (!Objects.isNull(activeModuleResult.getActionPosition()))
+        final var pos = activeModuleResult.getActionPosition();
+        if (pos == null) return ActionHandlerResult.FINISHED;
+        final IPlantationModule module = activeModuleResult.getModule();
+        final List<Item> allowed = module.getValidBonemeal();
+        if (allowed.isEmpty()) return ActionHandlerResult.FINISHED;
+        int slot = InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(), stack -> allowed.contains(stack.getItem()) && !stack.hasTag());
+        if (slot < 0)
         {
-            IPlantationModule planterModule = activeModuleResult.getModule();
-
-            List<ItemStack> bonemeal = planterModule.getValidBonemeal().stream().map(ItemStack::new).toList();
-            if (checkIfItemsUnavailable(new StackList(bonemeal,
-              RequestSystemTranslationConstants.REQUEST_TYPE_FERTILIZER,
-              BONEMEAL_TO_KEEP,
-              1)))
+            final StackList supplies = new StackList(allowed.stream().map(ItemStack::new).toList(),
+              RequestSystemTranslationConstants.REQUEST_TYPE_FERTILIZER, BONEMEAL_TO_KEEP, 1);
+            slot = InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(), supplies::matches);
+            if (slot < 0)
             {
+                currentDeliverable = supplies;
+                needsCurrently = new Tuple<>(supplies::matches, supplies.getCount());
                 return ActionHandlerResult.NEEDS_ITEM;
             }
+        }
 
-            final int boneMealSlot =
-              InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), stack -> planterModule.getValidBonemeal().contains(stack.getItem()));
-            final ItemStack stackInSlot = worker.getInventoryCitizen().getStackInSlot(boneMealSlot);
-            planterModule.applyBonemeal(worker, activeModuleResult.getActionPosition(), stackInSlot, getFakePlayer());
+        // Vanilla shrinks its input directly. Reconcile the change through the inventory to
+        // invalidate the slot and mark the citizen dirty even when the last item is used.
+        final ItemStack stack = getInventory().getStackInSlot(slot);
+        final ItemStack dose = stack.copyWithCount(1);
+        module.applyBonemeal(worker, pos, dose, getFakePlayer());
+        if (dose.isEmpty() && getInventory().getStackInSlot(slot) == stack)
+        {
+            getInventory().shrinkInventoryItem(slot);
         }
         return ActionHandlerResult.FINISHED;
     }
@@ -415,17 +424,18 @@ public class EntityAIWorkPlanter extends AbstractEntityAICrafting<JobPlanter, Bu
     @Override
     public IAIState getStateAfterPickUp()
     {
-        if (currentDeliverable != null && !InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(), currentDeliverable.getResult().getItem())
-              && building.getOpenRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> currentDeliverable.getRequestedItems().stream().anyMatch(r.getRequest()::matches)).isEmpty()
-              && building.getCompletedRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> currentDeliverable.getRequestedItems().stream().anyMatch(r.getRequest()::matches)).isEmpty())
+        // StackList has no single result until a resolver picks an alternative.
+        if (currentDeliverable != null && !InventoryUtils.hasItemInItemHandler(getInventory(), currentDeliverable::matches))
         {
-            worker.getCitizenData().createRequestAsync(currentDeliverable);
+            final var options = currentDeliverable.getRequestedItems();
+            if (!building.hasWorkerRequest(worker.getCitizenData(), request -> request.getRequest() instanceof IDeliverable delivery
+              && options.stream().anyMatch(delivery::matches)))
+            {
+                worker.getCitizenData().createRequestAsync(currentDeliverable);
+            }
         }
         currentDeliverable = null;
         needsCurrently = null;
-
         return super.getStateAfterPickUp();
     }
 

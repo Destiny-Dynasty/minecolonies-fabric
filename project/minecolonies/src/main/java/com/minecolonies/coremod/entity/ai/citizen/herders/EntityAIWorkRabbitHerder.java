@@ -57,7 +57,7 @@ public class EntityAIWorkRabbitHerder extends AbstractEntityAIHerder<JobRabbitHe
         {
             worker.swing(InteractionHand.MAIN_HAND);
 
-            if (worker.getRandom().nextInt(1 + (ONE_HUNDRED_PERCENT - getPrimarySkillLevel()) / 5) <= 1)
+            if (worker.getRandom().nextInt(1 + Math.max(0, ONE_HUNDRED_PERCENT - getPrimarySkillLevel()) / 5) <= 1)
             {
                 final DamageSource ds = animal.level().damageSources().playerAttack(getFakePlayer());
                 animal.hurt(ds, (float) getButcheringAttackDamage());

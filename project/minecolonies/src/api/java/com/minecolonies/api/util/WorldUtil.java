@@ -306,15 +306,12 @@ public class WorldUtil
       @Nullable final Predicate<? super T> predicate)
     {
         final Tuple<BlockPos, BlockPos> corners = building.getCorners();
-
-        if (predicate == null)
-        {
-            return world.getEntitiesOfClass(clazz,
-              new AABB(corners.getA().getX(), corners.getA().getY(), corners.getA().getZ(), corners.getB().getX(), corners.getB().getY(), corners.getB().getZ()));
-        }
-        return world.getEntitiesOfClass(clazz,
-          new AABB(corners.getA().getX(), corners.getA().getY(), corners.getA().getZ(), corners.getB().getX(), corners.getB().getY(), corners.getB().getZ()),
-          predicate);
+        final BlockPos lower = corners.getA();
+        final BlockPos upper = corners.getB();
+        // Blueprint corners are inclusive block coordinates. AABB maxima are exclusive.
+        final AABB bounds = new AABB(lower.getX(), lower.getY(), lower.getZ(),
+          upper.getX() + 1.0D, upper.getY() + 1.0D, upper.getZ() + 1.0D);
+        return predicate == null ? world.getEntitiesOfClass(clazz, bounds) : world.getEntitiesOfClass(clazz, bounds, predicate);
     }
 
     /**

@@ -23,8 +23,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Iterator;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -95,15 +93,10 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
      */
     @Nullable protected AnimalHerdingModule current_module;
 
-    /**
-     * Selected breeding partners
-     */
-    private final List<Animal> animalsToBreed = new ArrayList<>();
-
-    /**
-     * Prevents retrying breeding too quickly if last attempt failed
-     */
-    private int breedTimeOut = 0;
+    // Never pin removed animals in an interrupted worker goal.
+    private int firstParent;
+    private int secondParent;
+    private long breedUntil;
 
     /**
      * Creates the abstract part of the AI. Always use this constructor!
@@ -180,58 +173,91 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
     public IAIState decideWhatToDo()
     {
         worker.getCitizenData().setVisibleStatus(VisibleCitizenStatus.WORKING);
-
         for (final AnimalHerdingModule module : building.getModuleSnapshot(AnimalHerdingModule.class))
         {
-            final List<? extends Animal> animals = searchForAnimals(module::isCompatible);
-            if (animals.isEmpty())
-            {
-                continue;
-            }
-
+            final List<? extends Animal> animals = searchForAnimals(a -> a.isAlive() && module.isCompatible(a));
+            if (animals.isEmpty()) continue;
             current_module = module;
+            if (!searchForItemsInArea().isEmpty()) return HERDER_PICKUP;
+            if (maxAnimals(animals)) return HERDER_BUTCHER;
 
-            int numOfBreedableAnimals = 0;
-            int numOfFeedableAnimals = 0;
-            for (final Animal entity : animals)
+            final boolean breed = canBreedChildren() && animals.size() >= NUM_OF_ANIMALS_TO_BREED;
+            final boolean feed = canFeedChildren();
+            if (breed || feed)
             {
-                if (isBreedAble(entity))
+                final List<ItemStack> food = module.getBreedingItems();
+                final int count = InventoryUtils.getItemCountInItemHandler(getInventory(),
+                  stack -> ItemStackUtils.compareItemStackListIgnoreStackSize(food, stack));
+                if (count > 0)
                 {
-                    numOfBreedableAnimals++;
+                    if (breed && selectPair(animals, count)) return HERDER_BREED;
+                    if (feed)
+                    {
+                        for (final Animal animal : animals)
+                        {
+                            if (isFeedAble(animal)) return HERDER_FEED;
+                        }
+                    }
                 }
-                else if (isFeedAble(entity))
-                {
-                    numOfFeedableAnimals++;
-                }
             }
-
-            final boolean hasBreedingItem =
-                    InventoryUtils.getItemCountInItemHandler((worker.getInventoryCitizen()),
-                            (ItemStack stack) -> ItemStackUtils.compareItemStackListIgnoreStackSize(module.getBreedingItems(), stack)) > 1;
-
-            if (!searchForItemsInArea().isEmpty())
-            {
-                return HERDER_PICKUP;
-            }
-            else if (maxAnimals(animals))
-            {
-                return HERDER_BUTCHER;
-            }
-            else if (canBreedChildren() && numOfBreedableAnimals >= NUM_OF_ANIMALS_TO_BREED && hasBreedingItem && breedTimeOut == 0)
-            {
-                return HERDER_BREED;
-            }
-            else if (canFeedChildren() && numOfFeedableAnimals > 0 && hasBreedingItem)
-            {
-                return HERDER_FEED;
-            }
-        }
-
-        if (breedTimeOut > 0)
-        {
-            --breedTimeOut;
+            final IAIState specific = additionalHerdWork(animals);
+            if (specific != START_WORKING) return specific;
         }
         return START_WORKING;
+    }
+
+    /** Reuse the pen query for specialized work. Do not retain the returned list. */
+    protected IAIState additionalHerdWork(final List<? extends Animal> animals)
+    {
+        return START_WORKING;
+    }
+
+    private boolean selectPair(final List<? extends Animal> animals, final int food)
+    {
+        final int size = animals.size();
+        final int start = worker.getRandom().nextInt(size);
+        for (int i = 0; i < size; ++i)
+        {
+            final Animal first = animals.get((start + i) % size);
+            if (!isBreedAble(first)) continue;
+            for (int j = i + 1; j < size; ++j)
+            {
+                final Animal second = animals.get((start + j) % size);
+                if (!isBreedAble(second) || first == second || first.distanceToSqr(second) > DISTANCE_TO_BREED * DISTANCE_TO_BREED) continue;
+                final int needed = (first.isInLove() ? 0 : 1) + (second.isInLove() ? 0 : 1);
+                if (needed == 0 || needed > food || !canPair(first, second)) continue;
+                firstParent = first.getId();
+                secondParent = second.getId();
+                breedUntil = world.getGameTime() + 20L * TICKS_SECOND;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Vanilla and modded compatibility checks may require both parents to be in love. */
+    private static boolean canPair(final Animal first, final Animal second)
+    {
+        final int one = first.getInLoveTime();
+        final int two = second.getInLoveTime();
+        try
+        {
+            if (one == 0) first.setInLoveTime(5);
+            if (two == 0) second.setInLoveTime(5);
+            return first.canMate(second);
+        }
+        finally
+        {
+            first.setInLoveTime(one);
+            second.setInLoveTime(two);
+        }
+    }
+
+    @Nullable
+    protected final Animal animalInPen(final int id)
+    {
+        return world.getEntity(id) instanceof Animal animal && animal.isAlive() && !animal.isRemoved()
+          && current_module != null && current_module.isCompatible(animal) && building.isInBuilding(animal.blockPosition()) ? animal : null;
     }
 
     /**
@@ -352,7 +378,7 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
 
         final Animal animal = animals
                                       .stream()
-                                      .filter(animalToButcher -> !animalToButcher.isBaby() && !animalToButcher.isInLove())
+                                      .filter(animalToButcher -> animalToButcher.isAlive() && !animalToButcher.isBaby() && !animalToButcher.isInLove())
                                       .findFirst()
                                       .orElse(null);
 
@@ -379,72 +405,25 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
      */
     protected IAIState breedAnimals()
     {
-        if (current_module == null)
+        final Animal first = animalInPen(firstParent);
+        final Animal second = animalInPen(secondParent);
+        if (world.getGameTime() > breedUntil || !canBreedChildren() || first == null || second == null || first == second
+          || !isBreedAble(first) || !isBreedAble(second) || first.distanceToSqr(second) > DISTANCE_TO_BREED * DISTANCE_TO_BREED
+          || !canPair(first, second))
         {
             worker.getCitizenItemHandler().removeHeldItem();
             return DECIDE;
         }
-
-        if (breedTwoAnimals())
+        if (!first.isInLove())
         {
-            return getState();
+            final IAIState result = giveBreedingFood(first);
+            if (result != IDLE) return result;
         }
-
-        final Predicate<Animal> predicate = ((Predicate<Animal>) current_module::isCompatible).and(this::isBreedAble);
-        final List<? extends Animal> breedables = new ArrayList<>(searchForAnimals(predicate));
-        Collections.shuffle(breedables);
-
-        final Animal animalOne = breedables.stream().findAny().orElse(null);
-
-        if (animalOne == null)
+        if (!second.isInLove())
         {
-            worker.getCitizenItemHandler().removeHeldItem();
-            breedTimeOut = 15;
-            return DECIDE;
+            final IAIState result = giveBreedingFood(second);
+            if (result != IDLE) return result;
         }
-
-        final int oldAnimalOneLove = animalOne.getInLoveTime();
-        animalOne.setInLoveTime(5);
-
-        final Animal animalTwo = breedables.stream().filter(animal ->
-          {
-              if (animalOne.equals(animal) || animal.distanceTo(animalOne) > DISTANCE_TO_BREED)
-              {
-                  return false;
-              }
-
-              final int oldLove = animal.getInLoveTime();
-              animal.setInLoveTime(5);
-              final boolean canMate = animalOne.canMate(animal);
-              animal.setInLoveTime(oldLove);
-
-              return canMate;
-          }
-        ).findAny().orElse(null);
-
-        animalOne.setInLoveTime(oldAnimalOneLove);
-
-        if (animalTwo == null)
-        {
-            worker.getCitizenItemHandler().removeHeldItem();
-            breedTimeOut = 5;
-            return DECIDE;
-        }
-
-        if (!equipItem(InteractionHand.MAIN_HAND, current_module.getBreedingItems()))
-        {
-            worker.getCitizenItemHandler().removeHeldItem();
-            return START_WORKING;
-        }
-
-        animalsToBreed.add(animalOne);
-        animalsToBreed.add(animalTwo);
-
-        if (breedTwoAnimals())
-        {
-            return getState();
-        }
-
         worker.getCitizenItemHandler().removeHeldItem();
         return IDLE;
     }
@@ -456,38 +435,22 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
      */
     protected IAIState feedAnimals()
     {
-        if (current_module == null)
+        if (current_module == null || !canFeedChildren()) return DECIDE;
+        final List<? extends Animal> babies = searchForAnimals(a -> a.isAlive() && current_module.isCompatible(a) && isFeedAble(a));
+        if (babies.isEmpty()) return DECIDE;
+        final Animal baby = babies.get(0);
+        if (walkingToAnimal(baby))
         {
-            return DECIDE;
+            worker.decreaseSaturationForContinuousAction();
+            return getState();
         }
-
-        final Predicate<Animal> predicate = ((Predicate<Animal>) current_module::isCompatible).and(this::isFeedAble);
-        final Animal animalOne = searchForAnimals(predicate).stream().findAny().orElse(null);
-
-        if (animalOne == null)
-        {
-            return DECIDE;
-        }
-
-        if (!equipItem(InteractionHand.MAIN_HAND, current_module.getBreedingItems()))
-        {
-            return START_WORKING;
-        }
-
-        if (!walkingToAnimal(animalOne))
-        {
-            // Values taken from vanilla.
-            animalOne.ageUp((int)((float)(-animalOne.getAge() / 20) * 0.1F), true);
-            worker.swing(InteractionHand.MAIN_HAND);
-            worker.getMainHandItem().shrink(1);
-            worker.getCitizenExperienceHandler().addExperience(XP_PER_ACTION);
-            animalOne.playSound(SoundEvents.GENERIC_EAT, 1.0F, 1.0F);
-            worker.getCitizenItemHandler().removeHeldItem();
-            return DECIDE;
-        }
-
-        worker.decreaseSaturationForContinuousAction();
-        return getState();
+        final int growth = -baby.getAge() / 200;
+        if (growth <= 0 || !eatOne(baby)) return START_WORKING;
+        baby.ageUp(growth, true);
+        worker.getCitizenExperienceHandler().addExperience(XP_PER_ACTION);
+        baby.playSound(SoundEvents.GENERIC_EAT, 1.0F, 1.0F);
+        worker.getCitizenItemHandler().removeHeldItem();
+        return DECIDE;
     }
 
 
@@ -554,34 +517,31 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
         }
     }
 
-    /**
-     * Breed two animals together!
-     * @return true if still working on it
-     */
-    private boolean breedTwoAnimals()
+    private IAIState giveBreedingFood(final Animal animal)
     {
-        for (final Iterator<Animal> it = animalsToBreed.iterator(); it.hasNext(); )
+        if (walkingToAnimal(animal)) return getState();
+        if (!eatOne(animal))
         {
-            final Animal animal = it.next();
-            if (animal.isInLove() || animal.isDeadOrDying())
-            {
-                it.remove();
-            }
-            else if (walkingToAnimal(animal))
-            {
-                break;
-            }
-            else
-            {
-                animal.setInLove(null);
-                worker.swing(InteractionHand.MAIN_HAND);
-                worker.getMainHandItem().shrink(1);
-                worker.getCitizenExperienceHandler().addExperience(XP_PER_ACTION);
-                worker.decreaseSaturationForAction();
-                it.remove();
-            }
+            worker.getCitizenItemHandler().removeHeldItem();
+            return START_WORKING;
         }
-        return !animalsToBreed.isEmpty();
+        animal.setInLove(null);
+        worker.getCitizenExperienceHandler().addExperience(XP_PER_ACTION);
+        worker.decreaseSaturationForAction();
+        return IDLE;
+    }
+
+    private boolean eatOne(final Animal animal)
+    {
+        if (current_module == null) return false;
+        final List<ItemStack> food = current_module.getBreedingItems();
+        final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(),
+          stack -> ItemStackUtils.compareItemStackListIgnoreStackSize(food, stack) && animal.isFood(stack));
+        if (slot < 0) return false;
+        worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, slot);
+        if (!consumeHeldItem(InteractionHand.MAIN_HAND)) return false;
+        worker.swing(InteractionHand.MAIN_HAND);
+        return true;
     }
 
     /**
@@ -592,17 +552,13 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
      */
     public boolean maxAnimals(final List<? extends Animal> allAnimals)
     {
-        final List<? extends Animal> animals = allAnimals.stream()
-                .filter(animalToButcher -> !animalToButcher.isBaby()).toList();
-        if (animals.isEmpty())
+        final int limit = building.getBuildingLevel() * getMaxAnimalMultiplier();
+        int adults = 0;
+        for (final Animal animal : allAnimals)
         {
-            return false;
+            if (animal.isAlive() && !animal.isBaby() && ++adults > limit) return true;
         }
-
-        final int numOfAnimals = animals.size();
-        final int maxAnimals = building.getBuildingLevel() * getMaxAnimalMultiplier();
-
-        return numOfAnimals > maxAnimals;
+        return false;
     }
 
     /**
@@ -614,12 +570,10 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
      */
     public boolean equipTool(final InteractionHand hand, final ToolType toolType)
     {
-        if (getToolSlot(toolType) != -1)
-        {
-            worker.getCitizenItemHandler().setHeldItem(hand, getToolSlot(toolType));
-            return true;
-        }
-        return false;
+        final int slot = getToolSlot(toolType);
+        if (slot < 0) return false;
+        worker.getCitizenItemHandler().setHeldItem(hand, slot);
+        return true;
     }
 
     /**
@@ -653,7 +607,10 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
         {
             if (checkIfRequestForItemExistOrCreateAsync(itemStack))
             {
-                worker.getCitizenItemHandler().setHeldItem(hand, getItemSlot(itemStack.getItem()));
+                final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(),
+                  stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack));
+                if (slot < 0) continue;
+                worker.getCitizenItemHandler().setHeldItem(hand, slot);
                 return true;
             }
         }

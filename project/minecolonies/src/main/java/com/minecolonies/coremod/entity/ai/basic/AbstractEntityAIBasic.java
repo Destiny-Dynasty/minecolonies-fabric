@@ -1653,6 +1653,10 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         return exceptionTimer;
     }
 
+    /** Scoped to a single worker AI. Never retain a world or former owner in a global player pool. */
+    @Nullable
+    private FakePlayer actionPlayer;
+
     /**
      * Obtains a fake player class which can be used inside the AI logic to utilize in requests that require a player instance when none is available.
      *
@@ -1660,7 +1664,17 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     protected FakePlayer getFakePlayer()
     {
-        IPermissions permissions = building.getColony().getPermissions();
-        return FakePlayerFactory.get((ServerLevel) world, new GameProfile(permissions.getOwner(), permissions.getOwnerName()));
+        final IPermissions permissions = building.getColony().getPermissions();
+        final var owner = permissions.getOwner();
+        final String name = permissions.getOwnerName();
+        if (actionPlayer == null || actionPlayer.level() != world || actionPlayer.isRemoved()
+          || !actionPlayer.getGameProfile().getId().equals(owner) || !actionPlayer.getGameProfile().getName().equals(name))
+        {
+            actionPlayer = owner == null || name == null || name.isBlank()
+              ? FakePlayerFactory.getMinecraft((ServerLevel) world)
+              : FakePlayerFactory.get((ServerLevel) world, new GameProfile(owner, name));
+        }
+        actionPlayer.setPos(worker.position());
+        return actionPlayer;
     }
 }
