@@ -1,5 +1,8 @@
 package com.minecolonies.api.tileentities;
 
+import com.minecolonies.api.util.ItemStackUtils;
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
+import net.minecraft.server.level.ServerLevel;
 import com.google.common.collect.ImmutableList;
 import com.ldtteam.domumornamentum.client.model.data.MaterialTextureData;
 import com.ldtteam.domumornamentum.client.model.properties.ModProperties;
@@ -82,6 +85,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     /** Previous values must survive in-place changes by vanilla slots. Empty racks allocate no array. */
     @Nullable
     private ItemStorage[] indexedSlots;
+    private int matchingRevision = ItemStackUtils.getMatchingRevision();
 
     /**
      * Last optional we created.
@@ -114,15 +118,8 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
                                                                             .add(new ResourceLocation("block/crimson_stem"))
                                                                             .build();
 
-    /**
-     * Cached resmap.
-     */
-    private MaterialTextureData textureDataCache = new MaterialTextureData();
-
-    /**
-     * If we did a double check after startup.
-     */
-    private boolean checkedAfterStartup = false;
+    // Only rack blocks render contents. Publish a complete snapshot for chunk rebuild threads.
+    private volatile MaterialTextureData textureDataCache = MaterialTextureData.EMPTY;
 
     /**
      * Create a new rack.
@@ -188,6 +185,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public int getCount(final ItemStorage storage)
     {
+        refreshMatchingRules();
         if (storage.ignoreDamageValue() || storage.ignoreNBT())
         {
             if (!content.containsKey(storage))
@@ -212,12 +210,11 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public boolean hasItemStack(@NotNull final Predicate<ItemStack> itemStackSelectionPredicate)
     {
-        for (final Map.Entry<ItemStorage, Integer> entry : content.entrySet())
+        // A custom selector can distinguish tags that a compatibility rule groups together.
+        if (indexedSlots == null) return false;
+        for (final ItemStorage item : indexedSlots)
         {
-            if (itemStackSelectionPredicate.test(entry.getKey().getItemStack()))
-            {
-                return true;
-            }
+            if (item != null && itemStackSelectionPredicate.test(item.getItemStack())) return true;
         }
         return false;
     }
@@ -225,15 +222,18 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public boolean hasSimilarStack(@NotNull final ItemStack stack)
     {
+        refreshMatchingRules();
         final ItemStorage checkItem = new ItemStorage(stack, true, true);
         if (content.containsKey(checkItem))
         {
             return true;
         }
 
+        final var compatibility = IColonyManager.getInstance().getCompatibilityManager();
+        final var category = compatibility.getCreativeTab(checkItem);
         for (final ItemStorage storage : content.keySet())
         {
-            if (IColonyManager.getInstance().getCompatibilityManager().getCreativeTab(checkItem) == IColonyManager.getInstance().getCompatibilityManager().getCreativeTab(storage))
+            if (category == compatibility.getCreativeTab(storage))
             {
                 return true;
             }
@@ -249,6 +249,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
      */
     public Map<ItemStorage, Integer> getAllContent()
     {
+        refreshMatchingRules();
         return content;
     }
 
@@ -270,7 +271,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         }
         size = upgrade;
         inventory = expanded;
-        invalidateCap();
+        inventoryReplaced();
         updateContent();
         setChanged();
     }
@@ -278,13 +279,11 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public int getItemCount(final Predicate<ItemStack> predicate)
     {
+        if (indexedSlots == null) return 0;
         int matched = 0;
-        for (final Map.Entry<ItemStorage, Integer> entry : content.entrySet())
+        for (final ItemStorage item : indexedSlots)
         {
-            if (predicate.test(entry.getKey().getItemStack()))
-            {
-                matched += entry.getValue();
-            }
+            if (item != null && predicate.test(item.getItemStack())) matched += item.getAmount();
         }
         return matched;
     }
@@ -302,6 +301,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     {
         if (slot < 0 || slot >= inventory.getSlots()) return false;
         final boolean wasEmpty = content.isEmpty();
+        refreshMatchingRules();
         final ItemStack current = inventory.getStackInSlot(slot);
         final ItemStorage old = indexedSlots == null ? null : indexedSlots[slot];
         int added = current.getCount();
@@ -320,15 +320,29 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
             if (old != null)
             {
                 final int remaining = content.getOrDefault(old, 0) - old.getAmount();
-                if (remaining <= 0) content.remove(old);
-                else content.put(old, remaining);
                 indexedSlots[slot] = null;
+                if (remaining <= 0) content.remove(old);
+                else if (old.getItemStack().hasTag() || ItemStackUtils.ignoresAllTags(old.getItem()))
+                {
+                    // A compatibility key may coalesce several physically different stacks.
+                    // Never retain a removed stack as their display item.
+                    content.remove(old);
+                    for (final ItemStorage entry : indexedSlots)
+                    {
+                        if (entry != null && entry.equals(old))
+                        {
+                            content.put(entry, remaining);
+                            break;
+                        }
+                    }
+                }
+                else content.put(old, remaining);
                 ++freeSlots;
             }
             if (!current.isEmpty()) addToIndex(slot, current);
         }
         notifyContentsChanged(wasEmpty);
-        if (added > 0 && (inWarehouse || !buildingPos.equals(BlockPos.ZERO) || this instanceof TileEntityColonyBuilding))
+        if (added > 0 && level != null && !level.isClientSide && (inWarehouse || !buildingPos.equals(BlockPos.ZERO) || this instanceof TileEntityColonyBuilding))
         {
             // Report only the new items, once, even when vanilla merged a stack directly.
             updateWarehouseIfAvailable(current.copyWithCount(added));
@@ -373,8 +387,22 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         --freeSlots;
     }
 
+    private void refreshMatchingRules()
+    {
+        final int revision = ItemStackUtils.getMatchingRevision();
+        if (revision == matchingRevision) return;
+        matchingRevision = revision;
+        content.clear();
+        if (indexedSlots == null) return;
+        for (final ItemStorage item : indexedSlots)
+        {
+            if (item != null) content.merge(item, item.getAmount(), Integer::sum);
+        }
+    }
+
     private void updateContent()
     {
+        matchingRevision = ItemStackUtils.getMatchingRevision();
         content.clear();
         indexedSlots = null;
         freeSlots = inventory.getSlots();
@@ -431,7 +459,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         if (inventory.getSlots() != slots)
         {
             inventory = createInventory(slots);
-            invalidateCap();
+            inventoryReplaced();
         }
 
         // Restore into the existing handler when possible. Client screens may still use it.
@@ -445,7 +473,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         this.inWarehouse = compound.getBoolean(TAG_IN_WAREHOUSE);
         this.buildingPos = compound.contains(TAG_POS) ? BlockPosUtil.read(compound, TAG_POS) : BlockPos.ZERO;
         version = compound.getByte(TAG_VERSION);
-        if (level != null && level.isClientSide) refreshTextureCache();
+        refreshClientRack();
     }
 
     @Override
@@ -453,8 +481,12 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     {
         super.saveAdditional(compound);
         compound.putInt(TAG_SIZE, size);
-        @NotNull final ListTag inventoryTagList = new ListTag();
-        for (int slot = 0; slot < inventory.getSlots(); slot++)
+        // TAG_SIZE declares the capacity independently. Preserve all interior holes
+        // and the legacy slot order, but do not encode a compound per unused tail slot.
+        final ListTag inventoryTagList = new ListTag();
+        int end = inventory.getSlots();
+        while (end > 0 && inventory.getStackInSlot(end - 1).isEmpty()) --end;
+        for (int slot = 0; slot < end; ++slot)
         {
             @NotNull final CompoundTag inventoryCompound = new CompoundTag();
             final ItemStack stack = inventory.getStackInSlot(slot);
@@ -526,7 +558,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
             handler = second ? new CombinedItemHandler(RACK, other.getInventory(), getInventory())
               : new CombinedItemHandler(RACK, getInventory(), other.getInventory());
         }
-        lastOptional = LazyOptional.of(() -> handler);
+        lastOptional = LazyOptional.ofValue(handler);
         return lastOptional.cast();
     }
 
@@ -583,6 +615,13 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         }
     }
 
+    private void inventoryReplaced()
+    {
+        invalidateCap();
+        if (this instanceof TileEntityColonyBuilding hut) hut.invalidateContainers();
+        if (level instanceof ServerLevel server) ContainerUpdateHooks.onInventoryLifecycle(this, server);
+    }
+
     private void invalidateLocal()
     {
         final LazyOptional<IItemHandler> old = lastOptional;
@@ -595,7 +634,9 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     {
         final BlockState old = getBlockState();
         super.setBlockState(state);
-        if (old == state || (lastOptional == null && paired == null)) return;
+        if (old == state) return;
+        if (level != null && level.isClientSide && state.is(ModBlocks.blockRack)) refreshClientRack();
+        if (lastOptional == null && paired == null) return;
         if (!old.is(ModBlocks.blockRack) || !state.is(ModBlocks.blockRack))
         {
             if (old.getBlock() != state.getBlock()) invalidateCap();
@@ -616,156 +657,115 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         // noop
     }
 
-    /**
-     * Refresh the texture mapping.
-     */
-    private void refreshTextureCache()
+    /** Updates only the visible half of a rack. No world reads from mesh-building threads. */
+    public void refreshClientRack()
     {
-        final Map<ResourceLocation, Block> resMap = new HashMap<>();
-        final int displayPerSlots = this.getInventory().getSlots() / 4;
-        int index = 0;
-        boolean update = false;
-        boolean alreadyAddedItem = false;
-
-        final HashMap<ItemStorage, Integer> mapCopy = new HashMap<>(content);
-        if (this.getOtherChest() instanceof TileEntityRack neighborRack)
+        if (level == null || !level.isClientSide || isRemoved() || !getBlockState().is(ModBlocks.blockRack)) return;
+        final RackType type = getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT);
+        final TileEntityRack other = getOtherChest() instanceof TileEntityRack rack ? rack : null;
+        if (type == RackType.EMPTYAIR)
         {
-            for (final Map.Entry<ItemStorage, Integer> entry : neighborRack.content.entrySet())
+            textureDataCache = MaterialTextureData.EMPTY;
+            if (other != null && other.getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) == RackType.FULLDOUBLE)
             {
-                int value = entry.getValue() + mapCopy.getOrDefault(entry.getKey(), 0);
-                mapCopy.put(entry.getKey(), value);
+                other.refreshTextureCache(this);
             }
         }
-        final List<Map.Entry<ItemStorage, Integer>> list = mapCopy.entrySet().stream().sorted((e1, e2) -> Integer.compare(e2.getValue(), e1.getValue())).toList();
-
-        final Queue<Block> extraBlockQueue = new ArrayDeque<>();
-        final Queue<Block> itemQueue = new ArrayDeque<>();
-        for (final Map.Entry<ItemStorage, Integer> entry : list)
+        else if (type == RackType.FULL || type == RackType.FULLDOUBLE)
         {
-            // Need more solid checks!
-            if (index < textureMapping.size())
-            {
-                Block block = Blocks.BARREL;
-                boolean isBlockItem = false;
-                if (entry.getKey().getItemStack().getItem() instanceof BlockItem blockItem)
-                {
-                    block = blockItem.getBlock();
-                    isBlockItem = true;
-                }
-
-                int displayRows = (int) Math.ceil((Math.max(1.0, (double) entry.getValue() / entry.getKey().getItemStack().getMaxStackSize())) / displayPerSlots);
-                if (displayRows > 1)
-                {
-                    for (int i = 0; i < displayRows - 1; i++)
-                    {
-                        if (isBlockItem)
-                        {
-                            extraBlockQueue.add(block);
-                        }
-                        else
-                        {
-                            itemQueue.add(block);
-                        }
-                    }
-                }
-
-                if (!isBlockItem)
-                {
-                    if (alreadyAddedItem)
-                    {
-                        itemQueue.add(block);
-                        continue;
-                    }
-                    else
-                    {
-                        alreadyAddedItem = true;
-                    }
-                }
-
-                if (entry.getValue() < 16 && !extraBlockQueue.isEmpty())
-                {
-                    block = extraBlockQueue.poll();
-                }
-
-                final ResourceLocation secondaryResLoc = secondarytextureMapping.get(index);
-                if (!block.defaultBlockState().isSolidRender(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))
-                {
-                    resMap.put(secondaryResLoc, block);
-                    block = Blocks.BARREL;
-                }
-                else
-                {
-                    resMap.put(secondaryResLoc, Blocks.AIR);
-                }
-
-                final ResourceLocation resLoc = textureMapping.get(index);
-                resMap.put(resLoc, block);
-
-                if (this.textureDataCache == null
-                      || !this.textureDataCache.getTexturedComponents().getOrDefault(resLoc, Blocks.BEDROCK).equals(resMap.get(resLoc))
-                      || !this.textureDataCache.getTexturedComponents().getOrDefault(secondaryResLoc, Blocks.BEDROCK).equals(resMap.get(secondaryResLoc)))
-                {
-                    update = true;
-                }
-                index++;
-            }
-            else
-            {
-                break;
-            }
+            refreshTextureCache(other);
         }
-
-        extraBlockQueue.addAll(itemQueue);
-
-        for (int i = index; i < textureMapping.size(); i++)
+        else
         {
-            Block block = Blocks.AIR;
-            if (!extraBlockQueue.isEmpty())
-            {
-                block = extraBlockQueue.poll();
-            }
-
-            final ResourceLocation secondaryResLoc = secondarytextureMapping.get(i);
-            if (block != Blocks.AIR && !block.defaultBlockState().isSolidRender(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))
-            {
-                resMap.put(secondaryResLoc, block);
-                block = Blocks.BARREL;
-            }
-            else
-            {
-                resMap.put(secondaryResLoc, Blocks.AIR);
-            }
-
-            final ResourceLocation resLoc = textureMapping.get(i);
-            resMap.put(resLoc, block);
-
-            if (this.textureDataCache == null
-                  || !this.textureDataCache.getTexturedComponents().getOrDefault(resLoc, Blocks.BEDROCK).equals(resMap.get(resLoc))
-                  || !this.textureDataCache.getTexturedComponents().getOrDefault(secondaryResLoc, Blocks.BEDROCK).equals(resMap.get(secondaryResLoc)))
-            {
-                update = true;
-            }
-        }
-
-        if (update)
-        {
-            this.textureDataCache = new MaterialTextureData(resMap);
-            if (level != null)
-            {
-                level.sendBlockUpdated(getBlockPos(), Blocks.AIR.defaultBlockState(), getBlockState(), Block.UPDATE_ALL);
-            }
+            textureDataCache = MaterialTextureData.EMPTY;
         }
     }
 
-    @NotNull
-    public ModelData getModelData()
+    private void refreshTextureCache(@Nullable final TileEntityRack neighbor)
     {
-        if (!checkedAfterStartup && level != null)
+        refreshMatchingRules();
+        final int capacity = getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) == RackType.FULLDOUBLE ? 8 : 4;
+        final int slotsPerRow = Math.max(1, inventory.getSlots() / 4);
+        final Map<ItemStorage, Integer> amounts;
+        if (neighbor != null)
         {
-            checkedAfterStartup = true;
-            refreshTextureCache();
+            neighbor.refreshMatchingRules();
+            amounts = new HashMap<>(content);
+            neighbor.content.forEach((key, value) -> amounts.merge(key, value, Integer::sum));
+        }
+        else amounts = content;
+
+        // Only the most numerous non-block item can use a dedicated row.
+        // Select up to four/eight rows without sorting the entire inventory.
+        final Block[] choices = new Block[capacity];
+        final int[] counts = new int[capacity];
+        final int[] extra = new int[capacity];
+        int barrels = 0;
+        int topItem = 0;
+        for (final var entry : amounts.entrySet())
+        {
+            final ItemStack stack = entry.getKey().getItemStack();
+            final int count = entry.getValue();
+            final int perRow = Math.max(1, stack.getMaxStackSize() * slotsPerRow);
+            final int repeats = (count - 1) / perRow;
+            if (stack.getItem() instanceof BlockItem item)
+            {
+                addDisplay(choices, counts, extra, item.getBlock(), count, repeats);
+            }
+            else
+            {
+                topItem = Math.max(topItem, count);
+                barrels += repeats + 1;
+            }
+        }
+        if (topItem > 0)
+        {
+            addDisplay(choices, counts, extra, Blocks.BARREL, topItem, 0);
+            --barrels;
         }
 
+        final Map<ResourceLocation, Block> components = new HashMap<>(capacity * 3);
+        int next = 0;
+        for (int i = 0; i < capacity; ++i)
+        {
+            Block block = choices[i];
+            while (next <= i && extra[next] <= 0) ++next;
+            if (counts[i] < 16 && next <= i)
+            {
+                block = choices[next];
+                --extra[next];
+            }
+            if (block == null) block = barrels-- > 0 ? Blocks.BARREL : Blocks.AIR;
+            final boolean overlay = block != Blocks.AIR && !block.defaultBlockState().isSolidRender(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            components.put(textureMapping.get(i), overlay ? Blocks.BARREL : block);
+            components.put(secondarytextureMapping.get(i), overlay ? block : Blocks.AIR);
+        }
+        if (!textureDataCache.getTexturedComponents().equals(components))
+        {
+            textureDataCache = new MaterialTextureData(Map.copyOf(components));
+            level.sendBlockUpdated(worldPosition, Blocks.AIR.defaultBlockState(), getBlockState(), Block.UPDATE_CLIENTS);
+        }
+    }
+
+    private static void addDisplay(final Block[] blocks, final int[] counts, final int[] extra,
+      final Block block, final int count, final int repeats)
+    {
+        int index = blocks.length - 1;
+        if (counts[index] >= count) return;
+        while (index > 0 && count > counts[index - 1])
+        {
+            blocks[index] = blocks[index - 1];
+            counts[index] = counts[index - 1];
+            extra[index] = extra[index - 1];
+            --index;
+        }
+        blocks[index] = block;
+        counts[index] = count;
+        extra[index] = repeats;
+    }
+
+    public ModelData getModelData()
+    {
         return ModelData.builder()
                  .with(ModProperties.MATERIAL_TEXTURE_PROPERTY, textureDataCache)
                  .build();

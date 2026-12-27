@@ -70,6 +70,7 @@ public final class MineColoniesClientFabric implements ClientModInitializer
         MinecraftForge.EVENT_BUS.register(ModParticleTypesInitializer.ClientRegistration.class);
         MinecraftForge.EVENT_BUS.register(TextureReloadListener.class);
         com.minecolonies.fabric.client.ClientItemDecorations.register();
+        com.minecolonies.fabric.client.RackBakedModel.register();
 
         registerModelLayers();
         registerRenderers();

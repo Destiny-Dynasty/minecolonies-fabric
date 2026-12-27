@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.datalistener;
 
+import net.minecraft.world.item.Item;
 import com.google.gson.*;
 import com.minecolonies.api.items.CheckedNbtKey;
 import com.minecolonies.api.util.ItemStackUtils;
@@ -34,11 +35,13 @@ public class ItemNbtListener extends SimpleJsonResourceReloadListener
     @Override
     protected void apply(final Map<ResourceLocation, JsonElement> jsonElementMap, final @NotNull ResourceManager resourceManager, final @NotNull ProfilerFiller profiler)
     {
-        ItemStackUtils.CHECKED_NBT_KEYS.clear();
+        final HashMap<Item, Set<CheckedNbtKey>> rules = new HashMap<>();
         for (final Map.Entry<ResourceLocation, JsonElement> entry : jsonElementMap.entrySet())
         {
-            tryParse(entry);
+            tryParse(entry, rules);
         }
+        ItemStackUtils.replaceMatchingRules(rules);
+        Log.getLogger().debug("Read {} item NBT matching rules", rules.size());
     }
 
     /**
@@ -46,7 +49,7 @@ public class ItemNbtListener extends SimpleJsonResourceReloadListener
      *
      * @param entry
      */
-    private void tryParse(final Map.Entry<ResourceLocation, JsonElement> entry)
+    private void tryParse(final Map.Entry<ResourceLocation, JsonElement> entry, final Map<Item, Set<CheckedNbtKey>> rules)
     {
         for (final JsonElement element : entry.getValue().getAsJsonArray())
         {
@@ -63,11 +66,11 @@ public class ItemNbtListener extends SimpleJsonResourceReloadListener
                         set.add(deserializeKeyFromJson(subElement.getAsJsonObject()));
                     }
 
-                    ItemStackUtils.CHECKED_NBT_KEYS.put(FabricRegistries.ITEMS.getValue(itemLoc), set);
+                    rules.put(FabricRegistries.ITEMS.getValue(itemLoc), set);
                 }
                 else
                 {
-                    ItemStackUtils.CHECKED_NBT_KEYS.put(FabricRegistries.ITEMS.getValue(itemLoc), new HashSet<>());
+                    rules.put(FabricRegistries.ITEMS.getValue(itemLoc), Collections.emptySet());
                 }
             }
             catch (Exception e)
@@ -75,7 +78,6 @@ public class ItemNbtListener extends SimpleJsonResourceReloadListener
                 Log.getLogger().warn("Could not nbt comparator for:" + entry.getKey(), e);
             }
         }
-        Log.getLogger().warn("Read " + ItemStackUtils.CHECKED_NBT_KEYS.size() + " items with their nbt keys for compatibility.");
     }
 
     private static CheckedNbtKey deserializeKeyFromJson(final JsonObject jsonObject)

@@ -48,7 +48,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -112,6 +111,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
      * Create the combined inv wrapper for the building.
      */
     private LazyOptional<CombinedItemHandler> combinedInv;
+    private boolean incompleteInventory;
 
     /**
      * Pending blueprint future.
@@ -301,6 +301,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void setColony(final IColony c)
     {
+        if (colony != c) invalidateContainers();
         colony = c;
         colonyId = c.getID();
         setChanged();
@@ -373,6 +374,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void setBuilding(final IBuilding b)
     {
+        if (building != b) invalidateContainers();
         building = b;
     }
 
@@ -497,7 +499,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void tick()
     {
-        invalidateContainers();
+        if (incompleteInventory) invalidateContainers();
         if (!getLevel().isClientSide && colonyId == 0)
         {
             final IColony tempColony = IColonyManager.getInstance().getColonyByPosFromWorld(getLevel(), this.getPosition());
@@ -639,6 +641,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     /** Container registration can change between two transfers in the same tick. */
     public void invalidateContainers()
     {
+        incompleteInventory = false;
         if (combinedInv != null)
         {
             combinedInv.invalidate();
@@ -650,49 +653,49 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public <T> LazyOptional<T> getCapability(@NotNull final Capability<T> capability, @Nullable final Direction side)
     {
-        if (!remove && capability == ForgeCapabilities.ITEM_HANDLER && getBuilding() != null)
-        {
-            if (combinedInv == null)
-            {
-                //Add additional containers
-                final Set<IItemHandlerModifiable> handlers = new LinkedHashSet<>();
-                final Level world = colony.getWorld();
-                if (world != null)
-                {
-                    for (final BlockPos pos : building.getContainerSnapshot())
-                    {
-                        if (WorldUtil.isBlockLoaded(world, pos) && !pos.equals(this.worldPosition))
-                        {
-                            final BlockEntity te = world.getBlockEntity(pos);
-                            if (te != null)
-                            {
-                                if (te instanceof AbstractTileEntityRack)
-                                {
-                                    handlers.add(((AbstractTileEntityRack) te).getInventory());
-                                    ((AbstractTileEntityRack) te).setBuildingPos(this.getBlockPos());
-                                }
-                                else if (te instanceof Container container)
-                                {
-                                    // Vanilla containers are valid building storage too. Keep
-                                    // them in the combined handler so request delivery and the
-                                    // worker AI see the same inventory as direct chest retrieval.
-                                    handlers.add(new InvWrapper(container));
-                                }
-                                else
-                                {
-                                    building.removeContainerPosition(pos);
-                                }
-                            }
-                        }
-                    }
-                }
-                handlers.add(this.getInventory());
+        if (isRemoved()) return LazyOptional.empty();
+        if (capability != ForgeCapabilities.ITEM_HANDLER || getBuilding() == null) return super.getCapability(capability, side);
+        if (combinedInv != null) return combinedInv.cast();
 
-                combinedInv = LazyOptional.of(() -> new CombinedItemHandler(building.getSchematicName(), handlers.toArray(new IItemHandlerModifiable[0])));
+        final Level world = building.getColony().getWorld();
+        if (world == null) return LazyOptional.empty();
+        final List<BlockPos> positions = building.getContainerSnapshot();
+        final List<IItemHandlerModifiable> handlers = new ArrayList<>(positions.size());
+        boolean incomplete = world.isClientSide;
+        for (final BlockPos pos : positions)
+        {
+            if (pos.equals(worldPosition)) continue;
+            if (!WorldUtil.isBlockLoaded(world, pos))
+            {
+                incomplete = true;
+                continue;
             }
-            return (LazyOptional<T>) combinedInv;
+
+            final BlockEntity te = world.getBlockEntity(pos);
+            if (te == null || te.isRemoved())
+            {
+                incomplete = true;
+                continue;
+            }
+            if (te instanceof AbstractTileEntityRack rack)
+            {
+                handlers.add(rack.getInventory());
+                rack.setBuildingPos(worldPosition);
+            }
+            else if (te instanceof Container container)
+            {
+                handlers.add(new InvWrapper(container));
+            }
+            else
+            {
+                building.removeContainerPosition(pos);
+            }
         }
-        return super.getCapability(capability, side);
+
+        handlers.add(getInventory());
+        incompleteInventory = incomplete;
+        combinedInv = LazyOptional.ofValue(new CombinedItemHandler(building.getSchematicName(), handlers.toArray(IItemHandlerModifiable[]::new)));
+        return combinedInv.cast();
     }
 
     @Nullable

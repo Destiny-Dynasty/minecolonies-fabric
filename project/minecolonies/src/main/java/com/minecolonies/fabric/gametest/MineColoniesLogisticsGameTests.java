@@ -103,6 +103,9 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
           && rack.getFreeSlots() == 24 && rack.getCount(first, false, false) == 32 && rack.getCount(second, false, false) == 16
           && rack.getCount(first, true, true) == 48, "Simulation or compatibility key changed rack contents");
         final CompoundTag saved = rack.saveWithFullMetadata();
+        helper.assertTrue(saved.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).size() == 11
+            && saved.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(9).getBoolean("empty"),
+          "Rack did not preserve interior holes and omit just the empty suffix");
         inv.extractItem(0, 16, false);
         inv.extractItem(10, 3, false);
         inv.insertItem(5, second, false);
@@ -117,6 +120,16 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
         for (int slot = 0; slot < inv.getSlots(); ++slot) inv.extractItem(slot, 64, false);
         helper.assertTrue(rack.getFreeSlots() == 27 && rack.isEmpty()
           && rack.getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) == RackType.DEFAULT, "Empty rack retained contents");
+        rack.expandTo(3);
+        final CompoundTag empty = rack.getUpdateTag();
+        helper.assertTrue(empty.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).isEmpty(), "Sent redundant empty slots");
+        rack.getInventory().setStackInSlot(53, first);
+        final CompoundTag fullWidth = rack.getUpdateTag();
+        rack.load(empty);
+        helper.assertTrue(rack.getInventory().getSlots() == 54 && rack.getFreeSlots() == 54 && rack.isEmpty(), "Last slot was not cleared");
+        rack.load(fullWidth);
+        helper.assertTrue(rack.getInventory().getSlots() == 54 && ItemStack.matches(first, rack.getInventory().getStackInSlot(53)),
+            "Last slot of expanded rack was lost");
         helper.succeed();
     }
 

@@ -1,12 +1,10 @@
 package com.minecolonies.api.tileentities;
 
-import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyManager;
+import net.minecraft.world.item.ItemStack;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
-import com.minecolonies.fabric.inventory.ItemStackHandler;
 
 import static com.minecolonies.api.colony.requestsystem.requestable.deliveryman.AbstractDeliverymanRequestable.getPlayerActionPriority;
 
@@ -35,39 +33,10 @@ public class TileEntityStash extends TileEntityColonyBuilding
     }
 
     @Override
-    public ItemStackHandler createInventory(final int slots)
+    public void updateWarehouseIfAvailable(final ItemStack stack)
     {
-        return new NotifyingRackInventory(slots);
-    }
-
-    /**
-     * An {@link ItemStackHandler} that notifies the container TileEntity when it's inventory has changed.
-     */
-    public class NotifyingRackInventory extends RackInventory
-    {
-        public NotifyingRackInventory(final int defaultSize)
-        {
-            super(defaultSize);
-        }
-
-        @Override
-        protected void onContentsChanged(final int slot)
-        {
-            super.onContentsChanged(slot);
-
-            if (level != null && !level.isClientSide && IColonyManager.getInstance().isCoordinateInAnyColony(level, worldPosition))
-            {
-                final IColony colony = IColonyManager.getInstance().getClosestColony(level, worldPosition);
-                if (colony != null)
-                {
-                    final IBuilding building = colony.getBuildingManager().getBuilding(worldPosition);
-                    if (!isEmpty() && building != null)
-                    {
-                        // Note that createPickupRequest will make sure to only create on request per building.
-                        building.createPickupRequest(getPlayerActionPriority(true));
-                    }
-                }
-            }
-        }
+        if (stack.isEmpty() || level == null || level.isClientSide || isRemoved()) return;
+        final IBuilding building = getBuilding();
+        if (building != null) building.createPickupRequest(getPlayerActionPriority(true));
     }
 }

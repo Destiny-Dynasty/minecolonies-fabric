@@ -18,7 +18,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.Level;
@@ -28,8 +27,6 @@ import org.jetbrains.annotations.NotNull;
 
 import java.time.Duration;
 import java.util.*;
-import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.TranslationConstants.MESSAGE_LOCATING_ITEMS;
 import static com.minecolonies.api.util.constant.WindowConstants.*;
@@ -43,7 +40,9 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
     /**
      * List of all item stacks in the warehouse.
      */
-    List<ItemStorage> allItems = new ArrayList<>();
+    private final List<InventoryRow> allItems = new ArrayList<>();
+
+    private record InventoryRow(ItemStorage item, String name, int distance) {}
 
     /**
      * Resource scrolling list.
@@ -115,7 +114,8 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
     private void locate(final Button button)
     {
         final int row = stackList.getListElementIndexByPane(button);
-        final ItemStorage storage = allItems.get(row);
+        if (row < 0 || row >= allItems.size() || Minecraft.getInstance().level == null) return;
+        final ItemStorage storage = allItems.get(row).item();
         final Set<BlockPos> containerList = new HashSet<>(building.getContainerList());
         containerList.add(building.getID());
         HighlightManager.clearHighlightsForKey("inventoryHighlight");
@@ -125,6 +125,7 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
 
         for (BlockPos blockPos : containerList)
         {
+            if (!Minecraft.getInstance().level.hasChunkAt(blockPos)) continue;
             final BlockEntity rack = Minecraft.getInstance().level.getBlockEntity(blockPos);
             if (rack instanceof TileEntityRack)
             {
@@ -194,77 +195,47 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
      */
     private void updateResources()
     {
-        final Set<BlockPos> containerList = new HashSet<>(building.getContainerList());
-
-        final Map<ItemStorage, Integer> storedItems = new HashMap<>();
         final Level world = building.getColony().getWorld();
-        containerList.add(building.getPosition());
-
-        for (final BlockPos blockPos : containerList)
+        if (world == null) return;
+        final Set<BlockPos> positions = new HashSet<>(building.getContainerList());
+        positions.add(building.getPosition());
+        final Map<ItemStorage, Integer> storedItems = new HashMap<>();
+        for (final BlockPos pos : positions)
         {
-            final BlockEntity rack = world.getBlockEntity(blockPos);
-            if (rack instanceof TileEntityRack)
+            if (world.hasChunkAt(pos) && world.getBlockEntity(pos) instanceof TileEntityRack rack)
             {
-                final Map<ItemStorage, Integer> rackStorage = ((TileEntityRack) rack).getAllContent();
-
-                for (final Map.Entry<ItemStorage, Integer> entry : rackStorage.entrySet())
-                {
-                    if (storedItems.containsKey(entry.getKey()))
-                    {
-                        storedItems.put(entry.getKey(), storedItems.get(entry.getKey()) + entry.getValue());
-                    }
-                    else
-                    {
-                        storedItems.put(entry.getKey(), entry.getValue());
-                    }
-                }
+                rack.getAllContent().forEach((item, count) -> storedItems.merge(item, count, Integer::sum));
             }
         }
 
-        final List<ItemStorage> filterItems = new ArrayList<>();
-        storedItems.forEach((storage, amount) -> {
-            storage.setAmount(amount);
-            filterItems.add(storage);
-        });
-        final Predicate<ItemStorage> filterPredicate = stack -> filter.isEmpty()
-                                                                  || stack.getItemStack().getDescriptionId().toLowerCase(Locale.US).contains(filter.toLowerCase(Locale.US))
-                                                                  || getString(stack.getItemStack())
-                                                                       .toLowerCase(Locale.US)
-                                                                       .contains(filter.toLowerCase(Locale.US));
-
+        final String query = filter.toLowerCase(Locale.ROOT);
         allItems.clear();
-        if (filter.isEmpty())
+        for (final Map.Entry<ItemStorage, Integer> entry : storedItems.entrySet())
         {
-            allItems.addAll(filterItems);
+            final ItemStack stack = entry.getKey().getItemStack();
+            if (!query.isEmpty() && !stack.getDescriptionId().toLowerCase(Locale.ROOT).contains(query)
+              && !getString(stack).toLowerCase(Locale.ROOT).contains(query)) continue;
+            // The map keys also hold each rack's physical slot counts. A combined GUI total
+            // must never be written to one of those keys.
+            final ItemStorage item = new ItemStorage(stack.copyWithCount(1), entry.getValue(), false);
+            final String name = stack.getHoverName().getString();
+            final int distance = sortDescriptor == NO_SORT && !query.isEmpty() ? StringUtils.getLevenshteinDistance(name, filter) : 0;
+            allItems.add(new InventoryRow(item, name, distance));
         }
-        else
-        {
-            allItems.addAll(filterItems.stream().filter(filterPredicate).collect(Collectors.toList()));
-        }
-        allItems.sort(Comparator.comparingInt(s1 -> StringUtils.getLevenshteinDistance(s1.getItemStack().getHoverName().getString(), filter)));
 
-        final Comparator<ItemStorage> compareByName = Comparator.comparing((ItemStorage o) -> o.getItemStack().getHoverName().getString());
-        final Comparator<ItemStorage> compareByCount = Comparator.comparingInt(ItemStorage::getAmount);
+        final Comparator<InventoryRow> name = Comparator.comparing(InventoryRow::name);
+        final Comparator<InventoryRow> amount = Comparator.comparingInt(row -> row.item().getAmount());
         switch (sortDescriptor)
         {
-            case NO_SORT:
-                break;
-            case ASC_SORT:
-                allItems.sort(compareByName);
-                break;
-            case DESC_SORT:
-                allItems.sort(compareByName.reversed());
-                break;
-            case COUNT_ASC_SORT:
-                allItems.sort(compareByCount);
-                break;
-            case COUNT_DESC_SORT:
-                allItems.sort(compareByCount.reversed());
-                break;
-            default:
-                break;
+            case ASC_SORT -> allItems.sort(name);
+            case DESC_SORT -> allItems.sort(name.reversed());
+            case COUNT_ASC_SORT -> allItems.sort(amount);
+            case COUNT_DESC_SORT -> allItems.sort(amount.reversed());
+            default ->
+            {
+                if (!query.isEmpty()) allItems.sort(Comparator.comparingInt(InventoryRow::distance));
+            }
         }
-
         updateResourceList();
     }
 
@@ -290,9 +261,25 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
     {
         stackList.enable();
 
-        //Creates a dataProvider for the unemployed stackList.
         stackList.setDataProvider(new ScrollingList.DataProvider()
         {
+            private double scrollY = stackList.getScrollY();
+            private int width = stackList.getWidth();
+            private int height = stackList.getHeight();
+            private boolean exact = Screen.hasShiftDown();
+
+            @Override
+            public boolean shouldUpdate()
+            {
+                if (scrollY == stackList.getScrollY() && width == stackList.getWidth() && height == stackList.getHeight()
+                  && exact == Screen.hasShiftDown()) return false;
+                scrollY = stackList.getScrollY();
+                width = stackList.getWidth();
+                height = stackList.getHeight();
+                exact = Screen.hasShiftDown();
+                return true;
+            }
+
             /**
              * The number of rows of the list.
              * @return the number.
@@ -311,23 +298,13 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
             @Override
             public void updateElement(final int index, @NotNull final Pane rowPane)
             {
-                final ItemStorage resource = allItems.get(index);
-                final Text resourceLabel = rowPane.findPaneOfTypeByID("ressourceStackName", Text.class);
-                final String name = resource.getItemStack().getHoverName().getString();
-                resourceLabel.setText(Component.literal(name.substring(0, Math.min(17, name.length()))));
-                final Text qtys = rowPane.findPaneOfTypeByID("quantities", Text.class);
-                if (!Screen.hasShiftDown())
-                {
-                    qtys.setText(Component.literal(Utils.format(resource.getAmount())));
-                }
-                else
-                {
-                    qtys.setText(Component.literal(Integer.toString(resource.getAmount())));
-                }
-                final Item imagesrc = resource.getItemStack().getItem();
-                final ItemStack image = new ItemStack(imagesrc, 1);
-                image.setTag(resource.getItemStack().getTag());
-                rowPane.findPaneOfTypeByID(RESOURCE_ICON, ItemIcon.class).setItem(image);
+                final InventoryRow row = allItems.get(index);
+                final String name = row.name();
+                rowPane.findPaneOfTypeByID("ressourceStackName", Text.class).setText(Component.literal(name.substring(0, Math.min(17, name.length()))));
+                final int count = row.item().getAmount();
+                rowPane.findPaneOfTypeByID("quantities", Text.class).setText(Component.literal(exact ? Integer.toString(count) : Utils.format(count)));
+                final ItemIcon image = rowPane.findPaneOfTypeByID(RESOURCE_ICON, ItemIcon.class);
+                if (image.getItem() != row.item().getItemStack()) image.setItem(row.item().getItemStack());
             }
         });
     }

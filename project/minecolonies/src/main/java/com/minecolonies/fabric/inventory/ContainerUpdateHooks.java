@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.inventory;
 
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerBlockEntityEvents;
 import com.minecolonies.coremod.colony.buildings.modules.WarehouseModule;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingWareHouse;
 import com.minecolonies.api.tileentities.TileEntityRack;
@@ -48,10 +50,35 @@ public final class ContainerUpdateHooks
 
     public static void registerServerTick()
     {
+        ServerBlockEntityEvents.BLOCK_ENTITY_LOAD.register(ContainerUpdateHooks::onInventoryLifecycle);
+        ServerBlockEntityEvents.BLOCK_ENTITY_UNLOAD.register(ContainerUpdateHooks::onInventoryLifecycle);
         ServerTickEvents.END_SERVER_TICK.register(server ->
         {
             for (final ServerLevel level : server.getAllLevels()) of(level).flush(level);
         });
+    }
+
+    /** A slot change keeps its handler. A replacement, unload or resize retires it immediately. */
+    public static void onInventoryLifecycle(final BlockEntity entity, final ServerLevel level)
+    {
+        if (!(entity instanceof Container || entity instanceof TileEntityRack)) return;
+        final long position = entity.getBlockPos().asLong();
+        if (level.getServer().isSameThread()) of(level).invalidate(level, position);
+        else level.getServer().execute(() -> of(level).invalidate(level, position));
+    }
+
+    private void invalidate(final ServerLevel level, final long position)
+    {
+        final List<Owner> registered = owners.get(position);
+        if (registered == null) return;
+        for (final Owner owner : registered)
+        {
+            // Never load a chunk or unpack the hut while another block entity is being installed.
+            final BlockPos pos = owner.building();
+            final var chunk = WorldUtil.getLoadedChunk(level.getChunkSource(), pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk != null && chunk.getBlockEntities().get(pos) instanceof TileEntityColonyBuilding hut)
+                hut.invalidateContainers();
+        }
     }
 
     public static void track(final IBuilding building, final boolean add)

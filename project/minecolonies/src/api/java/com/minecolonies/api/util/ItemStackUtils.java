@@ -93,7 +93,26 @@ public final class ItemStackUtils
     /**
      * List of the checked nbt sets for itemstack comparisons.
      */
-    public static HashMap<Item, Set<CheckedNbtKey>> CHECKED_NBT_KEYS = new HashMap<>();
+    public static volatile HashMap<Item, Set<CheckedNbtKey>> CHECKED_NBT_KEYS = new HashMap<>();
+    private static volatile int matchingRevision;
+
+    public static void replaceMatchingRules(final HashMap<Item, Set<CheckedNbtKey>> rules)
+    {
+        CHECKED_NBT_KEYS = rules;
+        ++matchingRevision;
+    }
+
+    /** Racks group stacks using compatibility datapack rules, which can change during a reload. */
+    public static boolean ignoresAllTags(final Item item)
+    {
+        final Set<CheckedNbtKey> keys = CHECKED_NBT_KEYS.get(item);
+        return keys != null && keys.isEmpty();
+    }
+
+    public static int getMatchingRevision()
+    {
+        return matchingRevision;
+    }
 
     /**
      * True if this stack is a standard food item (has at least some healing and some saturation, not purely for effects).

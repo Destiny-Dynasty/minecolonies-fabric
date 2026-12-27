@@ -1,5 +1,7 @@
 package com.minecolonies.api.util;
 
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
+import net.minecraft.world.Container;
 import it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenCustomHashMap;
 import it.unimi.dsi.fastutil.Hash;
 import com.minecolonies.fabric.inventory.SidedInvWrapper;
@@ -825,6 +827,45 @@ public class InventoryUtils
                  .sum();
     }
 
+    /** Only for positions explicitly registered as building storage. Never treats a machine as a chest. */
+    public static boolean isStorageContainer(@Nullable final BlockEntity entity)
+    {
+        return entity instanceof ChestBlockEntity || entity instanceof BarrelBlockEntity;
+    }
+
+    private static int countBuilding(final IBuilding provider, @Nullable final ItemStorage key,
+      @Nullable final Predicate<ItemStack> predicate, final int limit)
+    {
+        final Level world = provider.getColony().getWorld();
+        if (world == null) return 0;
+        int total = 0;
+        for (final BlockPos pos : provider.getContainerSnapshot())
+        {
+            if (!WorldUtil.isBlockLoaded(world, pos)) continue;
+            final BlockEntity entity = world.getBlockEntity(pos);
+            if (entity instanceof TileEntityRack rack)
+            {
+                total += key == null ? rack.getItemCount(predicate) : rack.getCount(key);
+            }
+            else if (isStorageContainer(entity))
+            {
+                final Container storage = (Container) entity;
+                for (int slot = 0, size = storage.getContainerSize(); slot < size; ++slot)
+                {
+                    final ItemStack stack = storage.getItem(slot);
+                    if (stack.isEmpty()) continue;
+                    if (key == null ? predicate.test(stack) : ItemStackUtils.compareItemStacksIgnoreStackSize(
+                      stack, key.getItemStack(), !key.ignoreDamageValue(), !key.ignoreNBT()))
+                    {
+                        total += stack.getCount();
+                    }
+                }
+            }
+            if (total > limit) return key != null ? Integer.MAX_VALUE : total;
+        }
+        return total;
+    }
+
     /**
      * Check if a building has more than a count in stack. Return the count it has if it has less.
      *
@@ -834,31 +875,7 @@ public class InventoryUtils
      */
     public static int hasBuildingEnoughElseCount(@NotNull final IBuilding provider, @NotNull final ItemStorage stack, final int count)
     {
-        int totalCount = 0;
-        final Level world = provider.getColony().getWorld();
-
-        for (final BlockPos pos : provider.getContainerSnapshot())
-        {
-            if (WorldUtil.isBlockLoaded(world, pos))
-            {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack)
-                {
-                    totalCount += ((TileEntityRack) entity).getCount(stack);
-                }
-                else if (entity instanceof ChestBlockEntity)
-                {
-                    totalCount += getItemCountInProvider(CapabilityHooks.asProvider(entity), itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack.getItemStack(), !stack.ignoreDamageValue(), !stack.ignoreNBT() ));
-                }
-
-                if (totalCount > count)
-                {
-                    return Integer.MAX_VALUE;
-                }
-            }
-        }
-
-        return totalCount;
+        return countBuilding(provider, stack, null, count);
     }
 
     /**
@@ -870,31 +887,7 @@ public class InventoryUtils
      */
     public static int hasBuildingEnoughElseCount(@NotNull final IBuilding provider, @NotNull final Predicate<ItemStack> stack, final int count)
     {
-        int totalCount = 0;
-        final Level world = provider.getColony().getWorld();
-
-        for (final BlockPos pos : provider.getContainerSnapshot())
-        {
-            if (WorldUtil.isBlockLoaded(world, pos))
-            {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack)
-                {
-                    totalCount += ((TileEntityRack) entity).getItemCount(stack);
-                }
-                else if (entity instanceof ChestBlockEntity)
-                {
-                    totalCount += getItemCountInProvider(CapabilityHooks.asProvider(entity), stack);
-                }
-
-                if (totalCount > count)
-                {
-                    return totalCount;
-                }
-            }
-        }
-
-        return totalCount;
+        return countBuilding(provider, null, stack, count);
     }
 
     /**
@@ -925,26 +918,7 @@ public class InventoryUtils
      */
     public static int getCountFromBuilding(@NotNull final IBuilding provider, @NotNull final ItemStorage stack)
     {
-        int totalCount = 0;
-        final Level world = provider.getColony().getWorld();
-
-        for (final BlockPos pos : provider.getContainerSnapshot())
-        {
-            if (WorldUtil.isBlockLoaded(world, pos))
-            {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack)
-                {
-                    totalCount += ((TileEntityRack) entity).getCount(stack);
-                }
-                else if (entity instanceof ChestBlockEntity)
-                {
-                    totalCount += getItemCountInProvider(CapabilityHooks.asProvider(entity), itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack.getItemStack()));
-                }
-            }
-        }
-
-        return totalCount;
+        return countBuilding(provider, stack, null, Integer.MAX_VALUE);
     }
 
     /**
@@ -954,22 +928,25 @@ public class InventoryUtils
      */
     public static int countEmptySlotsInBuilding(final IBuilding ownBuilding)
     {
-        int totalCount = 0;
+        int total = 0;
         final Level world = ownBuilding.getColony().getWorld();
-
+        if (world == null) return 0;
         for (final BlockPos pos : ownBuilding.getContainerSnapshot())
         {
-            if (WorldUtil.isBlockLoaded(world, pos))
+            if (!WorldUtil.isBlockLoaded(world, pos)) continue;
+            final BlockEntity entity = world.getBlockEntity(pos);
+            if (entity instanceof TileEntityRack rack)
             {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack)
-                {
-                    totalCount += ((TileEntityRack) entity).getFreeSlots();
-                }
+                total += rack.getFreeSlots();
+            }
+            else if (isStorageContainer(entity))
+            {
+                final Container storage = (Container) entity;
+                for (int slot = 0, size = storage.getContainerSize(); slot < size; ++slot)
+                    if (storage.getItem(slot).isEmpty()) ++total;
             }
         }
-
-        return totalCount;
+        return total;
     }
 
     /**
@@ -981,26 +958,7 @@ public class InventoryUtils
      */
     public static int getCountFromBuilding(@NotNull final IBuilding provider, @NotNull final Predicate<ItemStack> predicate)
     {
-        int totalCount = 0;
-        final Level world = provider.getColony().getWorld();
-
-        for (final BlockPos pos : provider.getContainerSnapshot())
-        {
-            if (WorldUtil.isBlockLoaded(world, pos))
-            {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack)
-                {
-                    totalCount += ((TileEntityRack) entity).getItemCount(predicate);
-                }
-                else if (entity instanceof ChestBlockEntity)
-                {
-                    totalCount += getItemCountInProvider(CapabilityHooks.asProvider(entity), predicate);
-                }
-            }
-        }
-
-        return totalCount;
+        return countBuilding(provider, null, predicate, Integer.MAX_VALUE);
     }
 
     /**
@@ -1014,33 +972,34 @@ public class InventoryUtils
     public static int getCountFromBuildingWithLimit(@NotNull final IBuilding provider, @NotNull final Predicate<ItemStack> predicate, final Function<ItemStack, Integer> limit)
     {
         final Level world = provider.getColony().getWorld();
-
+        if (world == null) return 0;
         final Map<ItemStorage, Integer> allMatching = new HashMap<>();
-
         for (final BlockPos pos : provider.getContainerSnapshot())
         {
-            if (WorldUtil.isBlockLoaded(world, pos))
+            if (!WorldUtil.isBlockLoaded(world, pos)) continue;
+            final BlockEntity entity = world.getBlockEntity(pos);
+            if (entity instanceof TileEntityRack rack)
             {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack)
+                for (final Map.Entry<ItemStorage, Integer> entry : rack.getAllContent().entrySet())
                 {
-                    for (final Map.Entry<ItemStorage, Integer> entry : ((TileEntityRack) entity).getAllContent().entrySet())
-                    {
-                        if (predicate.test(entry.getKey().getItemStack()))
-                        {
-                            allMatching.put(entry.getKey(), allMatching.getOrDefault(entry.getKey(), 0) + entry.getValue());
-                        }
-                    }
+                    if (predicate.test(entry.getKey().getItemStack())) allMatching.merge(entry.getKey(), entry.getValue(), Integer::sum);
+                }
+            }
+            else if (isStorageContainer(entity))
+            {
+                final Container storage = (Container) entity;
+                for (int slot = 0, size = storage.getContainerSize(); slot < size; ++slot)
+                {
+                    final ItemStack stack = storage.getItem(slot);
+                    if (!stack.isEmpty() && predicate.test(stack)) allMatching.merge(new ItemStorage(stack), stack.getCount(), Integer::sum);
                 }
             }
         }
-
         int totalCount = 0;
         for (final Map.Entry<ItemStorage, Integer> entry : allMatching.entrySet())
         {
             totalCount += Math.min(limit.apply(entry.getKey().getItemStack()), entry.getValue());
         }
-
         return totalCount;
     }
 
