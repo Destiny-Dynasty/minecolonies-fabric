@@ -72,49 +72,58 @@ public class GuardBuildingModule extends WorkAtHomeBuildingModule implements IBu
     @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
-        // Give the other assignment module also a chance.
-        if (random.nextInt(building.getModuleSnapshot(GuardBuildingModule.class).size()) == 0)
+        // The roles share a single hiring limit. Let one module visit each
+        // eligible role once, including towers with only one enabled role.
+        final var roles = building.getModuleSnapshot(GuardBuildingModule.class);
+        if (roles.isEmpty() || roles.get(0) != this || isFull() || building.getBuildingLevel() <= 0 || !building.isBuilt()) return;
+        final int start = random.nextInt(roles.size());
+        final boolean promote = building.getSetting(HIRE_TRAINEE).getValue();
+
+        // Resolve trainees before a different role takes the last vacancy.
+        // A successful role must not take another worker in the same tick.
+        int hired = 0;
+        if (promote)
         {
-            return;
-        }
-
-        boolean hiredFromTraining = false;
-
-        // If we have no active worker, attempt to grab one from the appropriate trainer
-        if (building.getSetting(HIRE_TRAINEE).getValue() && !isFull() && ((building.getBuildingLevel() > 0 && building.isBuilt()))
-              && ((this.getHiringMode() == HiringMode.DEFAULT && !building.getColony().isManualHiring()) || this.getHiringMode() == HiringMode.AUTO))
-        {
-            ICitizenData trainingCitizen = null;
-            int maxSkill = 0;
-
-            for (ICitizenData trainee : colony.getCitizenManager().getCitizenSnapshot())
+            for (int i = 0; i < roles.size() && !isFull(); ++i)
             {
-                if (trainee.getJob() == null)
-                {
-                    continue;
-                }
-                if ((getJobEntry().equals(ModJobs.archer.get()) && trainee.getJob().getJobRegistryEntry().equals(ModJobs.archerInTraining.get())
-                       || getJobEntry().equals(ModJobs.knight.get()) && trainee.getJob().getJobRegistryEntry().equals(ModJobs.knightInTraining.get()))
-                      && trainee.getCitizenSkillHandler().getLevel(getPrimarySkill()) > maxSkill)
-                {
-                    maxSkill = trainee.getCitizenSkillHandler().getLevel(getPrimarySkill());
-                    trainingCitizen = trainee;
-                }
-            }
-
-            if (trainingCitizen != null)
-            {
-                hiredFromTraining = true;
-                trainingCitizen.setJob(null);
-                assignCitizen(trainingCitizen);
+                final var role = roles.get((start + i) % roles.size());
+                if (role.automatic(colony) && role.promoteTrainee(colony)) hired |= 1 << i;
             }
         }
-
-        //If we hired, we may have more than one to hire, so let's skip the superclass until next time.
-        if (!hiredFromTraining)
+        for (int i = 0; i < roles.size() && !isFull(); ++i)
         {
-            super.onColonyTick(colony);
+            final var role = roles.get((start + i) % roles.size());
+            if ((hired & (1 << i)) != 0 || !role.automatic(colony)) continue;
+            final ICitizenData candidate = colony.getCitizenManager().getJoblessCitizen();
+            if (candidate == null) return;
+            role.assignCitizen(candidate);
         }
+    }
+
+    private boolean automatic(final IColony colony)
+    {
+        return getHiringMode() == HiringMode.AUTO || getHiringMode() == HiringMode.DEFAULT && !colony.isManualHiring();
+    }
+
+    private boolean promoteTrainee(final IColony colony)
+    {
+        final var training = getJobEntry() == ModJobs.archer.get() ? ModJobs.archerInTraining.get()
+          : getJobEntry() == ModJobs.knight.get() ? ModJobs.knightInTraining.get() : null;
+        if (training == null) return false;
+        ICitizenData best = null;
+        int highest = -1;
+        for (final ICitizenData candidate : colony.getCitizenManager().getCitizenSnapshot())
+        {
+            final var job = candidate.getJob();
+            if (job == null || candidate.isChild() || job.getJobRegistryEntry() != training) continue;
+            final int level = candidate.getCitizenSkillHandler().getLevel(getPrimarySkill());
+            if (level > highest)
+            {
+                highest = level;
+                best = candidate;
+            }
+        }
+        return best != null && assignWorker(best, true);
     }
 
     @Override

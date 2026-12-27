@@ -8,7 +8,6 @@ import com.minecolonies.api.colony.jobs.registry.JobEntry;
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.util.BlockPosUtil;
 import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.network.chat.Component;
 import com.minecolonies.api.util.MessageUtils;
 
 import java.util.function.Function;
@@ -28,31 +27,27 @@ public class WorkAtHomeBuildingModule extends WorkerBuildingModule implements IA
     }
 
     @Override
-    public boolean assignCitizen(final ICitizenData citizen)
+    void onAssignment(final ICitizenData citizen)
     {
-        if (super.assignCitizen(citizen) && citizen != null)
+        super.onAssignment(citizen);
+        // Set new home, since guards are housed at their workerbuilding.
+        final IBuilding oldHome = citizen.getHomeBuilding();
+        if (oldHome != null && !oldHome.getID().equals(building.getID()))
         {
-            // Set new home, since guards are housed at their workerbuilding.
-            final IBuilding oldHome = citizen.getHomeBuilding();
-            if (oldHome != null && !oldHome.getID().equals(building.getID()))
+            if (oldHome.hasModule(LivingBuildingModule.class) && !oldHome.hasModule(WorkAtHomeBuildingModule.class))
             {
-                if (oldHome.hasModule(LivingBuildingModule.class) && !oldHome.hasModule(WorkAtHomeBuildingModule.class))
-                {
-                    final MutableComponent jobComponent = MessageUtils.format(citizen.getJob().getJobRegistryEntry().getTranslationKey()).create();
-                    final MutableComponent buildingComponent = MessageUtils.format(oldHome.getBuildingDisplayName()).create();
-                    MessageUtils.format("com.minecolonies.coremod.gui.workerhuts.assignedbed",
-                        citizen.getName(),
-                        jobComponent,
-                        buildingComponent,
-                        BlockPosUtil.getString(oldHome.getID()))
-                      .sendTo(oldHome.getColony()).forAllPlayers();
-                }
-                if (oldHome.hasModule(LivingBuildingModule.class)) oldHome.getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(citizen);
+                final MutableComponent jobComponent = MessageUtils.format(citizen.getJob().getJobRegistryEntry().getTranslationKey()).create();
+                final MutableComponent buildingComponent = MessageUtils.format(oldHome.getBuildingDisplayName()).create();
+                MessageUtils.format("com.minecolonies.coremod.gui.workerhuts.assignedbed",
+                    citizen.getName(),
+                    jobComponent,
+                    buildingComponent,
+                    BlockPosUtil.getString(oldHome.getID()))
+                  .sendTo(oldHome.getColony()).forAllPlayers();
             }
-            citizen.setHomeBuilding(building);
-            return true;
+            if (oldHome.hasModule(LivingBuildingModule.class)) oldHome.getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(citizen);
         }
-        return false;
+        citizen.setHomeBuilding(building);
     }
 
     @Override

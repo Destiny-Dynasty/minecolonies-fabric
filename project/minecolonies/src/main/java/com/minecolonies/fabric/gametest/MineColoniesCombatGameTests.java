@@ -1,5 +1,11 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.nbt.CompoundTag;
+import com.minecolonies.coremod.colony.managers.ReproductionManager;
+import com.minecolonies.coremod.colony.buildings.modules.WorkAtHomeBuildingModule;
+import com.minecolonies.coremod.colony.buildings.AbstractBuildingGuards;
+import com.minecolonies.api.colony.buildings.ModBuildings;
+import com.minecolonies.api.colony.buildings.HiringMode;
 import com.minecolonies.coremod.colony.CitizenData;
 import com.minecolonies.coremod.colony.buildings.modules.settings.GuardTaskSetting;
 import net.minecraft.server.level.ServerPlayer;
@@ -238,6 +244,74 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         tower.setBlueprintPath("military/guardtower1.blueprint");
         final BuildingGuardTower guards = (BuildingGuardTower) colony.getBuildingManager().addNewBuilding(tower, level);
         return guards;
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_promotion")
+    public void promotionMovesWorkAndHousingOnceAndRespectsHiringModes(final GameTestHelper helper)
+    {
+        final BuildingGuardTower tower = createGuardTower(helper, helper.makeMockServerPlayerInLevel());
+        final var colony = tower.getColony();
+        final var roster = colony.getCitizenManager();
+        tower.setBuildingLevel(1);
+        tower.onUpgradeComplete(1);
+        final var roles = tower.getModuleSnapshot(GuardBuildingModule.class);
+        final var archer = tower.getModuleMatching(GuardBuildingModule.class, role -> role.getJobEntry() == ModJobs.archer.get());
+        for (final var role : roles) role.setHiringMode(HiringMode.LOCKED);
+        final var trainees = tower.getSetting(AbstractBuildingGuards.HIRE_TRAINEE);
+        if (!trainees.getValue()) trainees.trigger();
+
+        final var school = ModBuildings.archery.get().produceBuilding(tower.getID().east(8), colony);
+        school.setBuildingLevel(1);
+        final var trainer = school.getFirstModuleOccurance(WorkAtHomeBuildingModule.class);
+        final var trainee = roster.createAndRegisterCivilianData();
+        helper.assertTrue(trainer.assignCitizen(trainee) && trainee.getHomeBuilding() == school, "Trainee housing was not attached");
+        final var before = trainer.getAssignmentSnapshot();
+        final var other = roster.createAndRegisterCivilianData();
+        helper.assertTrue(roster.getJoblessCitizen() == other && roster.getEmployedCount() == 1, "Incorrect initial workforce");
+        for (final var role : roles) role.onColonyTick(colony);
+        helper.assertTrue(trainee.getWorkBuilding() == school && tower.getAssignedCitizenSnapshot().isEmpty(), "Locked role stole a worker");
+
+        archer.setHiringMode(HiringMode.AUTO);
+        for (final var role : roles) role.onColonyTick(colony);
+        helper.assertTrue(archer.hasAssignedCitizen(trainee) && trainee.getWorkBuilding() == tower && trainee.getHomeBuilding() == tower
+            && trainee.getJob().getJobRegistryEntry() == ModJobs.archer.get(), "A trainee lost housing, job or priority on promotion");
+        helper.assertTrue(!trainer.hasAssignedCitizen() && before.size() == 1 && trainer.getAssignmentSnapshot().isEmpty()
+            && roster.getEmployedCount() == 1 && roster.getJoblessCitizen() == other, "Promotion duplicated a job or invalidated an active traversal");
+        final var previous = trainee.getJob();
+        helper.assertTrue(!archer.assignCitizen(other) && trainee.getJob() == previous, "Tower capacity was exceeded");
+        trainee.setJob(null);
+        helper.assertTrue(roster.getEmployedCount() == 0 && !archer.hasAssignedCitizen() && trainee.getHomeBuilding() == null,
+          "Firing left the tower occupied");
+        other.setIsChild(true);
+        trainee.setIsChild(true);
+        helper.assertTrue(roster.getJoblessCitizen() == null, "Child offered to a worker module");
+        other.setIsChild(false);
+        helper.assertTrue(roster.getJoblessCitizen() == other, "Mature citizen was not made available");
+        for (final var role : roles) role.onColonyTick(colony);
+        helper.assertTrue(archer.hasAssignedCitizen(other) && roster.getEmployedCount() == 1, "An empty tower did not hire an adult");
+        roster.removeCivilian(other);
+        helper.assertTrue(roster.getEmployedCount() == 0 && roster.getJoblessCitizen() == null && !archer.hasAssignedCitizen(),
+          "Departed citizen still employed");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_birth_timer")
+    public void birthTimerSurvivesReloadAndRejectsInvalidData(final GameTestHelper helper)
+    {
+        final var colony = createGuardTower(helper, helper.makeMockServerPlayerInLevel()).getColony();
+        final var manager = (ReproductionManager) colony.getReproductionManager();
+        final var tag = new CompoundTag();
+        tag.putInt("nextBirthAttemptTicks", 2080);
+        manager.read(tag);
+        manager.onColonyTick(colony);
+        manager.write(tag);
+        helper.assertTrue(tag.getInt("nextBirthAttemptTicks") == 1580, "The remaining birth interval was reset");
+        tag.putInt("nextBirthAttemptTicks", Integer.MAX_VALUE);
+        manager.read(tag);
+        manager.read(new CompoundTag());
+        manager.write(tag);
+        helper.assertTrue(tag.getInt("nextBirthAttemptTicks") == 1580, "Invalid legacy timer prevented new attempts");
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_growth")

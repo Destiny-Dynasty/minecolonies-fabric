@@ -153,7 +153,7 @@ public class Colony implements IColony
     /**
      * Reproduction manager of the colony.
      */
-    private final IReproductionManager reproductionManager = new ReproductionManager(this);
+    private final ReproductionManager reproductionManager = new ReproductionManager(this);
 
     /**
      * Event description manager of the colony.
@@ -731,6 +731,7 @@ public class Colony implements IColony
         permissions.loadPermissions(compound);
 
         citizenManager.read(compound.getCompound(TAG_CITIZEN_MANAGER));
+        reproductionManager.read(compound.getCompound(TAG_CITIZEN_MANAGER));
         visitorManager.read(compound);
         buildingManager.read(compound.getCompound(TAG_BUILDING_MANAGER));
 
@@ -890,6 +891,7 @@ public class Colony implements IColony
 
         final CompoundTag citizenCompound = new CompoundTag();
         citizenManager.write(citizenCompound);
+        reproductionManager.write(citizenCompound);
         compound.put(TAG_CITIZEN_MANAGER, citizenCompound);
 
         visitorManager.write(compound);

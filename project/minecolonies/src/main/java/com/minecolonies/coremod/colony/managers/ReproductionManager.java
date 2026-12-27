@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import net.minecraft.nbt.CompoundTag;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.advancements.AdvancementTriggers;
 import com.minecolonies.api.colony.ICitizen;
@@ -33,7 +34,7 @@ import static com.minecolonies.coremod.colony.CitizenData.SUFFIXES;
 public class ReproductionManager implements IReproductionManager
 {
     /**
-     * The time in seconds before the initial try to spawn. 5 minutes between each attempt.
+     * Minimum initial wait in ticks (five minutes).
      */
     private static final int MIN_TIME_BEFORE_SPAWNTRY = 20 * 60 * 5;
 
@@ -60,7 +61,8 @@ public class ReproductionManager implements IReproductionManager
     /**
      * Random function for the manager to use.
      */
-    private Random random = new Random();
+    private final Random random = new Random();
+    private static final String NEXT_BIRTH_ATTEMPT = "nextBirthAttemptTicks";
 
     /**
      * Create a new reproduction manager.
@@ -75,11 +77,32 @@ public class ReproductionManager implements IReproductionManager
     @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
-        if ( (childCreationTimer -= MAX_TICKRATE) <= 0)
-        {
-            childCreationTimer = (MIN_TIME_BEFORE_SPAWNTRY + random.nextInt(CHILD_SPAWN_INTERVAL)) * (colony.getCitizenManager().getCurrentCitizenCount() / Math.max(4, colony.getCitizenManager().getMaxCitizens()));
-            trySpawnChild();
-        }
+        childCreationTimer -= MAX_TICKRATE;
+        if (childCreationTimer > 0) return;
+
+        final var citizens = colony.getCitizenManager();
+        childCreationTimer = nextInterval(MIN_TIME_BEFORE_SPAWNTRY + random.nextInt(CHILD_SPAWN_INTERVAL),
+          citizens.getCurrentCitizenCount(), citizens.getMaxCitizens());
+        trySpawnChild();
+    }
+
+    static int nextInterval(final int interval, final int population, final int capacity)
+    {
+        // Scale by occupancy *before* dividing. Integer division of the
+        // fraction alone was zero for every colony with room to grow.
+        if (population <= 0 || population >= capacity) return interval;
+        return Math.max(MAX_TICKRATE, (int) ((long) interval * population / Math.max(4, capacity)));
+    }
+
+    public void write(final CompoundTag tag)
+    {
+        tag.putInt(NEXT_BIRTH_ATTEMPT, childCreationTimer);
+    }
+
+    public void read(final CompoundTag tag)
+    {
+        final int remaining = tag.getInt(NEXT_BIRTH_ATTEMPT);
+        if (remaining > 0 && remaining <= MIN_TIME_BEFORE_SPAWNTRY + CHILD_SPAWN_INTERVAL) childCreationTimer = remaining;
     }
 
     /**
@@ -106,13 +129,13 @@ public class ReproductionManager implements IReproductionManager
             final List<ICitizenData> assignedCitizens = module.getAssignedCitizen();
             assignedCitizens.removeIf(ICitizen::isChild);
 
-            final ICitizenData newCitizen = colony.getCitizenManager().createAndRegisterCivilianData();
             ICitizenData firstParent;
             ICitizenData secondParent;
             if (!assignedCitizens.isEmpty())
             {
                 firstParent = assignedCitizens.get(random.nextInt(assignedCitizens.size()));
                 secondParent = firstParent.getPartner();
+                if (secondParent == firstParent || secondParent != null && secondParent.isChild()) secondParent = null;
                 if (secondParent == null)
                 {
                     assignedCitizens.removeIf(cit -> cit.getPartner() != null || cit.getName().equals(firstParent.getName()) || cit.isRelatedTo(firstParent) || cit.isChild());
@@ -144,6 +167,13 @@ public class ReproductionManager implements IReproductionManager
                 secondParent = null;
             }
 
+            final ICitizenData newCitizen = colony.getCitizenManager().createAndRegisterCivilianData();
+            newCitizen.setIsChild(true);
+            if (!module.assignCitizen(newCitizen))
+            {
+                colony.getCitizenManager().removeCivilian(newCitizen);
+                return;
+            }
             if (secondParent != null)
             {
                 firstParent.setPartner(secondParent.getId());
@@ -151,8 +181,6 @@ public class ReproductionManager implements IReproductionManager
             }
 
             newCitizen.getCitizenSkillHandler().init(colony, firstParent, secondParent, random);
-            newCitizen.setIsChild(true);
-
             final List<String> possibleSuffixes = new ArrayList<>();
             if (firstParent != null)
             {
@@ -171,7 +199,6 @@ public class ReproductionManager implements IReproductionManager
             newCitizen.setParents(firstParent == null ? "" : firstParent.getName(), secondParent == null ? "" : secondParent.getName());
             newCitizen.generateName(random, firstParent == null ? "" : firstParent.getName(), secondParent == null ? "" : secondParent.getName(), colony.getCitizenNameFile());
 
-            module.assignCitizen(newCitizen);
 
             for (final int sibling : newCitizen.getSiblings())
             {
@@ -217,6 +244,7 @@ public class ReproductionManager implements IReproductionManager
 
         for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
         {
+            if (data.isChild()) continue;
             if (data.isFemale())
             {
                 hasFemale = true;
@@ -234,6 +262,7 @@ public class ReproductionManager implements IReproductionManager
 
         for (final ICivilianData data : colony.getVisitorManager().getCivilianDataMap().values())
         {
+            if (data.isChild()) continue;
             if (data.isFemale())
             {
                 hasFemale = true;

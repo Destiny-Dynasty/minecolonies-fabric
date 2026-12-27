@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.ICitizenDataManager;
@@ -58,6 +59,36 @@ public class CitizenManager implements ICitizenManager
     @NotNull
     private final Map<Integer, ICitizenData> citizens = new HashMap<>();
     private List<ICitizenData> snapshot;
+
+    // Preserve the encounter order used by getCitizenSnapshot. Several empty
+    // work places in one colony tick should not each walk all employed adults.
+    private int nextJobless;
+    private final IntOpenHashSet employed = new IntOpenHashSet();
+
+    private void invalidateMembers()
+    {
+        snapshot = null;
+        nextJobless = 0;
+    }
+
+    @Override
+    public void onEmploymentChanged(final ICitizenData citizen)
+    {
+        final int id = citizen.getId();
+        if (citizens.get(id) != citizen) return;
+        if (citizen.getJob() != null) employed.add(id);
+        else
+        {
+            employed.remove(id);
+            if (!citizen.isChild()) nextJobless = 0;
+        }
+    }
+
+    @Override
+    public int getEmployedCount()
+    {
+        return employed.size();
+    }
 
     /**
      * Variables to determine if citizens have to be updated on the client side.
@@ -172,7 +203,8 @@ public class CitizenManager implements ICitizenManager
     {
         citizens.forEach((id, citizen) -> citizen.getEntity().ifPresent(e -> e.remove(Entity.RemovalReason.DISCARDED)));
         citizens.clear();
-        snapshot = null;
+        employed.clear();
+        invalidateMembers();
         nextFreeId = 1;
         //  Citizens before Buildings, because Buildings track the Citizens
         citizens.putAll(NBTUtils.streamCompound(compound.getList(TAG_CITIZENS, Tag.TAG_COMPOUND))
@@ -180,7 +212,8 @@ public class CitizenManager implements ICitizenManager
                           .collect(Collectors.toMap(ICitizenData::getId, Function.identity())));
 
         // Update child state after loading citizen data
-        snapshot = null;
+        invalidateMembers();
+        for (final ICitizenData member : citizens.values()) onEmploymentChanged(member);
         colony.updateHasChilds();
     }
 
@@ -268,7 +301,7 @@ public class CitizenManager implements ICitizenManager
         {
             citizenData = createAndRegisterCivilianData();
 
-            if (getMaxCitizens() >= getCurrentCitizenCount() && !force)
+            if (!force && getCurrentCitizenCount() >= Math.min(maxCitizensFromResearch(), MineColonies.getConfig().getServer().maxCitizenPerColony.get()))
             {
                 if (maxCitizensFromResearch() <= getCurrentCitizenCount())
                 {
@@ -293,12 +326,7 @@ public class CitizenManager implements ICitizenManager
         }
         entity.getCitizenColonyHandler().registerWithColony(citizenData.getColony().getID(), citizenData.getId());
 
-        int employed = 0;
-        for (final ICitizenData member : getCitizenSnapshot())
-        {
-            if (member.getJob() != null) employed++;
-        }
-        colony.getProgressManager().progressCitizenSpawn(citizens.size(), employed);
+        colony.getProgressManager().progressCitizenSpawn(citizens.size(), getEmployedCount());
         markDirty();
         return citizenData;
     }
@@ -316,7 +344,8 @@ public class CitizenManager implements ICitizenManager
         final CitizenData citizenData = new CitizenData(nextCitizenId(), colony);
         citizenData.initForNewCivilian();
         citizens.put(citizenData.getId(), citizenData);
-        snapshot = null;
+        invalidateMembers();
+        onEmploymentChanged(citizenData);
 
         return citizenData;
     }
@@ -332,7 +361,8 @@ public class CitizenManager implements ICitizenManager
         final ICitizenData citizenData = deserializeCitizen(compoundNBT);
         citizenData.onResurrect();
         citizens.put(citizenData.getId(), citizenData);
-        snapshot = null;
+        invalidateMembers();
+        onEmploymentChanged(citizenData);
         if (citizenData.isChild()) colony.updateHasChilds();
         spawnOrCreateCitizen(citizenData, world, spawnPos);
 
@@ -353,8 +383,8 @@ public class CitizenManager implements ICitizenManager
         if (citizens.get(citizen.getId()) != citizen) return;
         citizens.remove(citizen.getId());
         if (citizen.getId() > 0) nextFreeId = Math.min(nextFreeId, citizen.getId());
-        snapshot = null;
-
+        employed.remove(citizen.getId());
+        invalidateMembers();
         for (@NotNull final IBuilding building : colony.getBuildingManager().getBuildings().values())
         {
             for (final AbstractAssignedCitizenModule assignedCitizenModule : building.getModuleSnapshot(AbstractAssignedCitizenModule.class))
@@ -377,14 +407,13 @@ public class CitizenManager implements ICitizenManager
     @Override
     public ICitizenData getJoblessCitizen()
     {
-        for (@NotNull final ICitizenData citizen : citizens.values())
+        final var members = getCitizenSnapshot();
+        while (nextJobless < members.size())
         {
-            if (citizen.getWorkBuilding() == null && !citizen.isChild())
-            {
-                return citizen;
-            }
+            final ICitizenData citizen = members.get(nextJobless);
+            if (!citizen.isChild() && citizen.getJob() == null) return citizen;
+            nextJobless++;
         }
-
         return null;
     }
 
@@ -409,7 +438,7 @@ public class CitizenManager implements ICitizenManager
                     final LivingBuildingModule module = b.getFirstModuleOccurance(LivingBuildingModule.class);
                     if (HiringMode.LOCKED.equals(module.getHiringMode()))
                     {
-                        newMaxCitizens += module.getAssignedCitizen().size();
+                        newMaxCitizens += module.assignedCount();
                     }
                     else
                     {
@@ -418,7 +447,7 @@ public class CitizenManager implements ICitizenManager
                 }
             }
         }
-        if (getMaxCitizens() != newMaxCitizens || getPotentialMaxCitizens() != potentialMax + newMaxCitizens)
+        if (maxCitizens != newMaxCitizens || potentialMaxCitizens != potentialMax + newMaxCitizens)
         {
             setMaxCitizens(newMaxCitizens);
             setPotentialMaxCitizens(potentialMax + newMaxCitizens);

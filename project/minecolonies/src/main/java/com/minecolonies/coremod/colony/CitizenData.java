@@ -865,6 +865,7 @@ public class CitizenData implements ICitizenData
             previous.onRemoval();
         }
         this.job = job;
+        if (colony != null) colony.getCitizenManager().onEmploymentChanged(this);
         if (current != null) current.getCitizenJobHandler().onJobChanged(job);
         markDirty(0);
     }
@@ -1100,6 +1101,7 @@ public class CitizenData implements ICitizenData
     {
         if (this.isChild == isChild) return;
         this.isChild = isChild;
+        if (colony != null) colony.getCitizenManager().onEmploymentChanged(this);
         if (!isChild) childGrowthTicks = 0;
         final var citizen = entity.get();
         if (citizen != null) citizen.setIsChild(isChild);

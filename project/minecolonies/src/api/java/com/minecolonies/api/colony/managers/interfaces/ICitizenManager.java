@@ -54,6 +54,19 @@ public interface ICitizenManager extends IEntityManager
     @Nullable
     ICitizenData getJoblessCitizen();
 
+    /** Reindex a registered citizen after a job or age transition. */
+    default void onEmploymentChanged(final ICitizenData citizen)
+    {
+    }
+
+    /** Citizens employed, including those whose entity is currently unloaded. */
+    default int getEmployedCount()
+    {
+        int employed = 0;
+        for (final ICitizenData citizen : getCitizenSnapshot()) if (citizen.getJob() != null) ++employed;
+        return employed;
+    }
+
     /**
      * Recalculates how many citizen can be in the colony.
      */

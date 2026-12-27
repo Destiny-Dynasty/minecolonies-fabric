@@ -76,17 +76,19 @@ public class WorkerBuildingModule extends AbstractAssignedCitizenModule
     @Override
     public boolean assignCitizen(final ICitizenData citizen)
     {
+        return assignWorker(citizen, false);
+    }
+
+    /** Attach a valid replacement first. CitizenData detaches the old job on a successful handover. */
+    final boolean assignWorker(final ICitizenData citizen, final boolean promotion)
+    {
         if (citizen == null || citizen.getColony() != building.getColony() || assignedCitizen.contains(citizen) || isFull()) return false;
-        IJob<?> job = citizen.getJob();
-        if (job != null && !jobEntry.equals(job.getJobRegistryEntry())) return false;
-        if (job != null && job.getWorkModule() != null && job.getWorkModule() != this)
-        {
-            // Changing workplaces closes the previous request store. Reusing it would leave a dead queue.
-            citizen.setJob(null);
-            job = null;
-        }
-        if (job == null) job = createJob(citizen);
-        return job != null && job.assignTo(this) && super.assignCitizen(citizen);
+        final IJob<?> previous = citizen.getJob();
+        final boolean sameRole = previous != null && jobEntry.equals(previous.getJobRegistryEntry());
+        if (previous != null && !sameRole && !promotion) return false;
+        final IJob<?> next = sameRole && (previous.getWorkModule() == null || previous.getWorkModule() == this) ? previous : createJob(citizen);
+        if (next == null || !next.assignTo(this)) return false;
+        return super.assignCitizen(citizen);
     }
 
     @Override
@@ -179,9 +181,7 @@ public class WorkerBuildingModule extends AbstractAssignedCitizenModule
             module.updateWorkerAvailableForRecipes();
         }
         citizen.getJob().onLevelUp();
-        building.getColony()
-          .getProgressManager()
-          .progressEmploy((int) building.getColony().getCitizenManager().getCitizenSnapshot().stream().filter(citizenData -> citizenData.getJob() != null).count());
+        building.getColony().getProgressManager().progressEmploy(building.getColony().getCitizenManager().getEmployedCount());
     }
 
     @Override

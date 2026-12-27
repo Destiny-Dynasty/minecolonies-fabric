@@ -514,18 +514,9 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     {
         for (final IBuilding building : buildings.values())
         {
-            if (building.hasModule(LivingBuildingModule.class))
-            {
-                final LivingBuildingModule module = building.getFirstModuleOccurance(LivingBuildingModule.class);
-                if (HiringMode.LOCKED.equals(module.getHiringMode()))
-                {
-                    continue;
-                }
-                if (module.getAssignedCitizen().size() < module.getModuleMax())
-                {
-                    return building;
-                }
-            }
+            if (building.isDeconstructed() || !building.isBuilt() || !building.hasModule(LivingBuildingModule.class)) continue;
+            final var module = building.getFirstModuleOccurance(LivingBuildingModule.class);
+            if (module.getHiringMode() != HiringMode.LOCKED && !module.isFull()) return building;
         }
         return null;
     }
