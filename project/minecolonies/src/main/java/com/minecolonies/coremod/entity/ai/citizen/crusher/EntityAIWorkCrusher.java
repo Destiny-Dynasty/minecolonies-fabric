@@ -155,11 +155,11 @@ public class EntityAIWorkCrusher extends AbstractEntityAICrafting<JobCrusher, Bu
                 }
                 if (currentRequest != null)
                 {
-                    currentRequest.addDelivery(currentRecipeStorage.getPrimaryOutput());
+                    currentRequest.addDelivery(currentRecipeStorage.getPrimaryOutput().copy());
+                    job.setCraftCounter(job.getCraftCounter() + 1);
                 }
 
                 worker.swing(InteractionHand.MAIN_HAND);
-                job.setCraftCounter(job.getCraftCounter() + 1);
 
                 worker.decreaseSaturationForContinuousAction();
                 worker.getCitizenExperienceHandler().addExperience(0.1);
@@ -230,32 +230,8 @@ public class EntityAIWorkCrusher extends AbstractEntityAICrafting<JobCrusher, Bu
             return START_WORKING;
         }
 
-        final IAIState check = crush();
-        if (check == getState())
-        {
-            if (job.getCraftCounter() >= job.getMaxCraftingCount())
-            {
-                incrementActionsDone(getActionRewardForCraftingSuccess());
-                currentRecipeStorage = null;
-                resetValues();
-
-                if (inventoryNeedsDump())
-                {
-                    if (job.getMaxCraftingCount() == 0 && job.getProgress() == 0 && job.getCraftCounter() == 0 && currentRequest != null)
-                    {
-                        job.finishRequest(true);
-                    }
-                }
-            }
-        }
-        else
-        {
-            currentRequest = null;
-            job.finishRequest(false);
-            incrementActionsDoneAndDecSaturation();
-            resetValues();
-        }
-
-        return getState();
+        final IAIState next = crush();
+        if (next != CRAFT) return next;
+        return job.getCraftCounter() >= job.getMaxCraftingCount() ? finishCraftingBatch() : CRAFT;
     }
 }

@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.level.block.LiquidBlock;
+import com.minecolonies.coremod.colony.jobs.JobConcreteMixer;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingConcreteMixer;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
 import net.minecraft.world.entity.animal.Cow;
@@ -4599,6 +4602,99 @@ public final class MineColoniesGameTests implements FabricGameTest
                     + "; courierWheat=" + countItem(courier, Items.WHEAT)
                     + "; warehouseWheat=" + warehouseRack.getCount(new ItemStack(Items.WHEAT), true, false)
                     + "; farmerNavigationDone=" + farmerCitizen.getNavigation().isDone());
+            }
+        });
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_fabric_mixer", timeoutTicks = 900)
+    public void mixerRecoversBothRequestedBlocksAndLeavesTheOtherColor(final GameTestHelper helper)
+    {
+        helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack discovery interrupted");
+        final ServerLevel level = helper.getLevel();
+        final BlockPos town = new BlockPos(2, 1, 2);
+        final BlockPos hut = new BlockPos(10, 1, 2);
+        for (int x = 0; x < 16; ++x)
+        {
+            for (int z = 0; z < 6; ++z) helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+        }
+        helper.setBlock(town, ModBlocks.blockHutTownHall);
+        helper.setBlock(hut, ModBlocks.blockHutConcreteMixer);
+        final IColony colony = IColonyManager.getInstance().createColony(level, helper.absolutePos(town),
+          helper.makeMockServerPlayerInLevel(), "Mixer GameTest", Constants.DEFAULT_STYLE);
+        final BlockPos site = helper.absolutePos(hut);
+        for (final var pos : List.of(helper.absolutePos(town), site))
+        {
+            final TileEntityColonyBuilding tile = (TileEntityColonyBuilding) level.getBlockEntity(pos);
+            tile.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+            tile.setBlueprintPath(pos.equals(site) ? "craftsmanship/luxury/concretemixer1.blueprint" : "fundamentals/townhall1.blueprint");
+            tile.setSchematicName(pos.equals(site) ? "concretemixer1" : "townhall1");
+            helper.assertTrue(colony.getBuildingManager().addNewBuilding(tile, level) != null, "Could not register workshop fixture");
+        }
+        final var mixer = (BuildingConcreteMixer) colony.getBuildingManager().getBuilding(site);
+        ChunkDataHelper.staticClaimInRange(colony.getID(), true, helper.absolutePos(town), 4, level, true);
+        final BlockPos blue = site.west(), first = site.east(), second = site.south();
+        final var shallow = Blocks.WATER.defaultBlockState().setValue(LiquidBlock.LEVEL, 7);
+        final var deeper = Blocks.WATER.defaultBlockState().setValue(LiquidBlock.LEVEL, 4);
+        mixer.registerBlockPosition(shallow, blue, level);
+        mixer.registerBlockPosition(deeper, first, level);
+        mixer.registerBlockPosition(deeper, second, level);
+        mixer.registerBlockPosition(deeper, second, level);
+        level.setBlock(blue, Blocks.BLUE_CONCRETE.defaultBlockState(), 3);
+        level.setBlock(first, Blocks.WATER.defaultBlockState(), 3);
+        level.setBlock(second, deeper, 3);
+        final var saved = mixer.serializeNBT();
+        mixer.deserializeNBT(saved);
+        helper.assertTrue(second.equals(mixer.getBlockToPlace()) && blue.equals(mixer.getBlockToMine()),
+          "The shallowest occupied position masked a free channel, or a water source was selected");
+
+        final var module = mixer.getFirstModuleOccurance(BuildingConcreteMixer.CraftingModule.class);
+        module.checkForWorkerSpecificRecipes();
+        final IRecipeStorage recipe = module.getFirstRecipe(new ItemStack(Items.RED_CONCRETE));
+        helper.assertTrue(recipe != null, "Missing powder recipe");
+        final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, site.above());
+        final WorkerBuildingModule assignment = mixer.getModuleMatching(WorkerBuildingModule.class,
+          entry -> entry.getJobEntry() == ModJobs.concreteMixer.get());
+        helper.assertTrue(assignment != null && assignment.assignCitizen(citizen), "Mixer rejected assignment");
+        final var worker = citizen.getEntity().orElseThrow();
+        final JobConcreteMixer job = citizen.getJob(JobConcreteMixer.class);
+        final var inventory = worker.getInventoryCitizen();
+        for (int i = 0; i < inventory.getSlots(); ++i) inventory.setStackInSlot(i, ItemStack.EMPTY);
+        inventory.setStackInSlot(0, new ItemStack(Items.STONE_PICKAXE));
+        inventory.setStackInSlot(1, new ItemStack(Items.RED_CONCRETE_POWDER, 2));
+        inventory.setStackInSlot(2, new ItemStack(Items.RED_CONCRETE));
+        worker.getCitizenItemHandler().setMainHeldItem(0);
+        worker.setPos(site.getX() + 0.5D, site.getY() + 1.0D, site.getZ() + 0.5D);
+        final var manager = colony.getRequestManager();
+        final var token = manager.createRequest(mixer.getRequester(), new PublicCrafting(recipe.getPrimaryOutput(), 2, recipe.getToken()));
+        final IRequest<?> task = manager.getRequestForToken(token);
+        manager.assignRequest(token);
+        helper.assertTrue(job.getCurrentTask() == task, "Could not schedule pending mixer task " + task.getState());
+        helper.assertTrue(!WorkerUtil.placeConcretePowder(worker, first, 1) && inventory.getStackInSlot(1).getCount() == 2,
+          "Placing into a source consumed powder");
+        level.setBlock(first, deeper, 3);
+        helper.assertTrue(WorkerUtil.placeConcretePowder(worker, first, 1) && WorkerUtil.placeConcretePowder(worker, second, 1)
+                && inventory.getStackInSlot(1).isEmpty() && mixer.outputBlockCountInWorld(recipe.getPrimaryOutput()) == 2
+                && first.equals(mixer.getBlockToMine(recipe.getPrimaryOutput())),
+          "Wrong hardened color, duplicate worksite, or incorrect powder debit");
+        final var mixerAI = job.getWorkerAI();
+        mixerAI.resetAI();
+        final int[] ticks = {0};
+        helper.onEachTick(() ->
+        {
+            mixerAI.tick();
+            helper.assertTrue(level.getBlockState(blue).is(Blocks.BLUE_CONCRETE), "Red order mined a blue block");
+            if (task.getState() == RequestState.COMPLETED || task.getState() == RequestState.RESOLVED || task.getState() == RequestState.RECEIVED)
+            {
+                helper.assertTrue(!job.ownsTask(token) && mixer.outputBlockCountInWorld(recipe.getPrimaryOutput()) == 0
+                      && countItem(mixer, Items.RED_CONCRETE) == 3 && countItem(worker, Items.RED_CONCRETE) == 0
+                      && task.getDeliveries().size() == 1 && task.getDeliveries().get(0).getCount() == 2
+                      && task.getDeliveries().get(0).is(Items.RED_CONCRETE),
+                  "The finished task counted old stock, lost output, or completed before unloading");
+                helper.succeed();
+            }
+            else if (++ticks[0] > 860 || task.getState() == RequestState.FAILED)
+            {
+                helper.assertTrue(false, "Mixer stalled " + mixerAI.getState() + " / " + task.getState() + " / " + job.getCraftCounter());
             }
         });
     }

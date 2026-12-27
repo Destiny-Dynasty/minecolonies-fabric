@@ -1,6 +1,5 @@
 package com.minecolonies.api.crafting;
 
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import com.minecolonies.fabric.inventory.IItemHandlerModifiable;
@@ -35,7 +34,7 @@ final class CraftingInventory
             for (int i = 0; i < end; ++i)
             {
                 final ItemStack stack = handler.getStackInSlot(i);
-                if (stack.isEmpty() || !ItemStackUtils.compareItemStacksIgnoreStackSize(stack, input.getItemStack(), false, !input.ignoreNBT())) continue;
+                if (!IRecipeStorage.matchesIngredient(input, stack, tool)) continue;
                 final Slot existing = lookup(handler, i);
                 final int reserved = existing == null ? 0 : existing.take;
                 if (reserved >= stack.getCount()) continue;

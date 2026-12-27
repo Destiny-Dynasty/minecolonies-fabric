@@ -1,19 +1,19 @@
 package com.minecolonies.coremod.entity.ai.citizen.concrete;
 
+import org.jetbrains.annotations.Nullable;
+import com.minecolonies.api.items.ModTags;
+import com.minecolonies.api.crafting.IRecipeStorage;
+import com.minecolonies.coremod.util.WorkerUtil;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingConcreteMixer;
 import com.minecolonies.coremod.colony.jobs.JobConcreteMixer;
 import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAICrafting;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.ConcretePowderBlock;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.core.Direction;
 import net.minecraft.core.BlockPos;
-import com.minecolonies.fabric.capability.ForgeCapabilities;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.function.Predicate;
@@ -30,9 +30,7 @@ public class EntityAIConcreteMixer extends AbstractEntityAICrafting<JobConcreteM
      * Predicate to check if concrete powder is in inv.
      */
     private static final Predicate<ItemStack> CONCRETE =
-      stack -> !stack.isEmpty() 
-            && stack.getItem() instanceof BlockItem 
-            && ((BlockItem) stack.getItem()).getBlock() instanceof ConcretePowderBlock;
+      stack -> !stack.isEmpty() && stack.getItem() instanceof BlockItem item && item.getBlock() instanceof ConcretePowderBlock;
 
     /**
      * Constructor for the Concrete mason. Defines the tasks the Concrete mason executes.
@@ -53,42 +51,14 @@ public class EntityAIConcreteMixer extends AbstractEntityAICrafting<JobConcreteM
     @Override
     protected IAIState decide()
     {
-        // This needs to only run on concrete powder that isn't earmarked for delivery. 
-        // We need an 'output' inventory to protect those from processing here. 
-        /*
-        if (!job.hasTask())
-        {
-            final IAIState state = mixConcrete();
-            if (state != CRAFT)
-            {
-                return state;
-            }
-            return START_WORKING;
-        }
-        */
-
         if (job.getCurrentTask() == null)
         {
-            return START_WORKING;
+            final IAIState next = mixConcrete(null);
+            return next == CRAFT ? START_WORKING : next;
         }
-
-        if (walkTo == null && walkToBuilding())
-        {
-            return START_WORKING;
-        }
-
-        if (job.getActionsDone() > 0)
-        {
-            // Wait to dump before continuing.
-            return getState();
-        }
-
-        if (currentRequest != null && currentRecipeStorage != null)
-        {
-            return QUERY_ITEMS;
-        }
-
-        return GET_RECIPE;
+        if (walkTo == null && walkToBuilding()) return START_WORKING;
+        if (job.getActionsDone() > 0) return getState();
+        return getNextCraftingState();
     }
 
     @Override
@@ -102,132 +72,94 @@ public class EntityAIConcreteMixer extends AbstractEntityAICrafting<JobConcreteM
      *
      * @return next state.
      */
-    private IAIState mixConcrete()
+    private IAIState mixConcrete(@Nullable final ItemStack expected)
     {
-        int slot = -1;
+        // Recover a matching batch first, even if the last powder was spent before a restart.
+        final BlockPos ready = building.getBlockToMine(expected);
+        if (ready != null) return collectConcrete(ready, expected);
 
-        if(currentRequest != null && currentRecipeStorage != null)
+        final Predicate<ItemStack> powder;
+        if (expected != null)
         {
-            ItemStack inputStack = currentRecipeStorage.getCleanedInput().get(0).getItemStack();
-            if(CONCRETE.test(inputStack))
-            {
-                slot = InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), s -> ItemStackUtils.compareItemStacksIgnoreStackSize(s, inputStack));
-            }
-            else
-            {
-                return START_WORKING;
-            }
+            if (currentRecipeStorage == null || currentRecipeStorage.getCleanedInput().size() != 1) return GET_RECIPE;
+            final var input = currentRecipeStorage.getCleanedInput().get(0);
+            if (!CONCRETE.test(input.getItemStack())) return GET_RECIPE;
+            powder = stack -> IRecipeStorage.matchesIngredient(input, stack, false);
         }
         else
-        { 
-            slot = InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), CONCRETE);
-        }
-
-        if (slot != -1)
         {
-            final ItemStack stack = worker.getInventoryCitizen().getStackInSlot(slot);
-            final Block block = ((BlockItem) stack.getItem()).getBlock();
-            final BlockPos posToPlace = building.getBlockToPlace();
-            if (posToPlace != null)
+            powder = CONCRETE;
+        }
+        final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(), powder);
+        if (slot >= 0)
+        {
+            final BlockPos pos = building.getBlockToPlace();
+            if (pos != null)
             {
-                if (walkToBlock(posToPlace))
+                if (walkToBlock(pos))
                 {
-                    walkTo = posToPlace;
+                    walkTo = pos;
                     return START_WORKING;
                 }
-                walkTo = null; 
-                if (InventoryUtils.attemptReduceStackInItemHandler(worker.getInventoryCitizen(), stack, 1))
-                {
-                    world.setBlock(posToPlace, block.defaultBlockState().updateShape(Direction.DOWN, block.defaultBlockState(), world, posToPlace, posToPlace), 0x03);
-                }
+                walkTo = null;
+                WorkerUtil.placeConcretePowder(worker, pos, slot);
                 return START_WORKING;
             }
-        }
-
-        final BlockPos pos = building.getBlockToMine();
-        if (pos != null)
-        {
-            if (walkToBlock(pos))
+            // An earlier color may occupy the whole basin. Empty one spot without crediting the new order.
+            final BlockPos other = expected == null ? null : building.getBlockToMine();
+            if (other != null)
             {
-                walkTo = pos;
-                return START_WORKING;
+                final IAIState state = collectConcrete(other, null);
+                return state == CRAFT ? START_WORKING : state;
             }
             walkTo = null;
-            if (mineBlock(pos))
-            {
-                this.resetActionsDone();
-                return CRAFT;
-            }
             return START_WORKING;
         }
-
-        if (InventoryUtils.hasItemInItemHandler(building.getCapability(ForgeCapabilities.ITEM_HANDLER).orElseGet(null), CONCRETE))
+        walkTo = null;
+        if (expected != null) return QUERY_ITEMS;
+        if (InventoryUtils.hasItemInProvider(building, CONCRETE))
         {
             needsCurrently = new Tuple<>(CONCRETE, STACKSIZE);
             return GATHERING_REQUIRED_MATERIALS;
         }
-        else
-        {
-            incrementActionsDone();
-        }
-
+        incrementActionsDone();
         return START_WORKING;
+    }
+
+    private IAIState collectConcrete(final BlockPos pos, @Nullable final ItemStack expected)
+    {
+        if (walkToBlock(pos))
+        {
+            walkTo = pos;
+            return START_WORKING;
+        }
+        walkTo = null;
+        final ItemStack item = new ItemStack(world.getBlockState(pos).getBlock());
+        if (expected != null && !ItemStack.isSameItemSameTags(item, expected)) return START_WORKING;
+        if (!InventoryUtils.canInsertAll(getInventory(), item)) return INVENTORY_FULL;
+        final int before = InventoryUtils.getItemCountInItemHandler(getInventory(), item.getItem());
+        if (!mineBlock(pos) || InventoryUtils.getItemCountInItemHandler(getInventory(), item.getItem()) <= before) return START_WORKING;
+        resetActionsDone();
+        return CRAFT;
     }
 
     @Override
     protected IAIState craft()
     {
-        if (currentRecipeStorage == null)
-        {
-            return START_WORKING;
-        }
-
-        if (currentRequest == null && job.getCurrentTask() != null)
-        {
-            return GET_RECIPE;
-        }
-
-        if (walkTo == null && walkToBuilding())
-        {
-            return getState();
-        }
-
-        if (currentRequest == null || !job.isCurrentTask(currentRequest))
-        {
-            currentRequest = null;
-            incrementActionsDone(getActionRewardForCraftingSuccess());
-            currentRecipeStorage = null;
-            return START_WORKING;
-        }
-
+        if (currentRecipeStorage == null) return START_WORKING;
+        if (currentRequest == null || !job.isCurrentTask(currentRequest)) return GET_RECIPE;
         final ItemStack concrete = currentRecipeStorage.getPrimaryOutput();
-        if (concrete.getItem() instanceof BlockItem && ((BlockItem) concrete.getItem()).getBlock() instanceof ConcretePowderBlock)
+        if (!(concrete.getItem() instanceof BlockItem item) || !item.getBlock().defaultBlockState().is(ModTags.concreteBlock)
+              || currentRecipeStorage.getCleanedInput().size() != 1 || !CONCRETE.test(currentRecipeStorage.getCleanedInput().get(0).getItemStack()))
         {
             return super.craft();
         }
-
-        final IAIState mixState = mixConcrete();
-        if (mixState == getState())
-        {
-            currentRequest.addDelivery(new ItemStack(concrete.getItem(), 1));
-            job.setCraftCounter(job.getCraftCounter() + 1);
-            if (job.getCraftCounter() >= job.getMaxCraftingCount())
-            {
-                incrementActionsDone(getActionRewardForCraftingSuccess());
-                currentRecipeStorage = null;
-                resetValues();
-
-                if (inventoryNeedsDump())
-                {
-                    if (job.getMaxCraftingCount() == 0 && job.getCraftCounter() == 0 && currentRequest != null)
-                    {
-                        job.finishRequest(true);
-                        worker.getCitizenExperienceHandler().addExperience(currentRequest.getRequest().getCount() / 2.0);
-                    }
-                }
-            }
-        }
-
-        return mixState;
+        final IAIState next = mixConcrete(concrete);
+        if (next != CRAFT) return next;
+        if (!job.isCurrentTask(currentRequest)) return START_WORKING;
+        currentRequest.addDelivery(concrete.copyWithCount(1));
+        job.setCraftCounter(job.getCraftCounter() + 1);
+        if (job.getCraftCounter() >= job.getMaxCraftingCount()) return finishCraftingBatch();
+        return QUERY_ITEMS;
     }
 }

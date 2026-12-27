@@ -1,5 +1,10 @@
 package com.minecolonies.coremod.util;
 
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.block.ConcretePowderBlock;
+import net.minecraft.world.item.context.DirectionalPlaceContext;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.core.Direction;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.util.BlockInfo;
@@ -398,26 +403,46 @@ public final class WorkerUtil
         for (int slot = 0; slot < inventory.getSlots(); ++slot)
         {
             if (!inventory.getStackInSlot(slot).is(item)) continue;
-            final ItemStack payment = inventory.extractItem(slot, 1, false);
-            if (payment.isEmpty()) continue;
-            boolean placed = false;
-            try
-            {
-                // Updates may retain the position past this call. Never hand them a scan cursor.
-                placed = WorldUtil.setBlockState(world, pos.immutable(), state);
-                if (placed) worker.swing(worker.getUsedItemHand());
-                return placed;
-            }
-            finally
-            {
-                if (!placed)
-                {
-                    final ItemStack remainder = inventory.insertItem(slot, payment, false);
-                    if (!remainder.isEmpty()) worker.getCitizenItemHandler().entityDropItem(remainder);
-                }
-            }
+            return placeReservedBlock(worker, pos, state, slot);
         }
         return false;
+    }
+
+    /** Use the placement context, including the liquid at the target itself, to select the hardened state. */
+    public static boolean placeConcretePowder(final AbstractEntityCitizen worker, final BlockPos pos, final int slot)
+    {
+        final Level level = worker.level();
+        if (level.isClientSide || level.isOutsideBuildHeight(pos) || !WorldUtil.isBlockLoaded(level, pos)) return false;
+        final ItemStack stack = worker.getInventoryCitizen().getStackInSlot(slot);
+        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item) || !(item.getBlock() instanceof ConcretePowderBlock powder)) return false;
+        final var current = level.getBlockState(pos);
+        if (!current.is(Blocks.WATER) || !current.getFluidState().is(Fluids.FLOWING_WATER) || current.getFluidState().isSource()) return false;
+        final var placement = new DirectionalPlaceContext(level, pos, Direction.DOWN, stack, Direction.UP);
+        final BlockState result = powder.getStateForPlacement(placement);
+        return result != null && result.is(ModTags.concreteBlock) && placeReservedBlock(worker, pos, result, slot);
+    }
+
+    private static boolean placeReservedBlock(final AbstractEntityCitizen worker, final BlockPos pos, final BlockState state, final int slot)
+    {
+        final InventoryCitizen inventory = worker.getInventoryCitizen();
+        final ItemStack payment = inventory.extractItem(slot, 1, false);
+        if (payment.isEmpty()) return false;
+        boolean placed = false;
+        try
+        {
+            // Updates may retain the position past this call. Never hand them a scan cursor.
+            placed = WorldUtil.setBlockState(worker.level(), pos.immutable(), state);
+            if (placed) worker.swing(worker.getUsedItemHand());
+            return placed;
+        }
+        finally
+        {
+            if (!placed)
+            {
+                final ItemStack remainder = inventory.insertItem(slot, payment, false);
+                if (!remainder.isEmpty()) worker.getCitizenItemHandler().entityDropItem(remainder);
+            }
+        }
     }
 
     /**

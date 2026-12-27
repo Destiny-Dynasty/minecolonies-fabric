@@ -1,5 +1,6 @@
 package com.minecolonies.api.crafting;
 
+import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.util.constant.IToolType;
@@ -83,6 +84,36 @@ public interface IRecipeStorage
      * @return true if possible, else false.
      */
     boolean canFullFillRecipe(final int qty, final Map<ItemStorage, Integer> existingRequirements, @NotNull final List<IItemHandler> citizen, @NotNull final IBuilding building);
+
+    default boolean isCraftingTool(final ItemStorage input)
+    {
+        if (!input.getItemStack().isDamageableItem()) return false;
+        for (final ItemStack tool : getCraftingTools())
+        {
+            if (matchesIngredient(input, tool, true)) return true;
+        }
+        return false;
+    }
+
+    /** A reused tool acquires Damage while all other recipe NBT constraints still apply. */
+    static boolean matchesIngredient(final ItemStorage input, final ItemStack candidate, final boolean tool)
+    {
+        if (candidate.isEmpty() || !candidate.is(input.getItem())) return false;
+        final ItemStack expected = input.getItemStack();
+        if (input.ignoreNBT() || ItemStackUtils.compareItemStacksIgnoreStackSize(candidate, expected, false, true)) return true;
+        if (!tool || !candidate.isDamageableItem() || ItemStackUtils.CHECKED_NBT_KEYS.containsKey(candidate.getItem())) return false;
+        final var left = expected.getTag();
+        final var right = candidate.getTag();
+        final int leftSize = left == null ? 0 : left.size() - (left.contains("Damage") ? 1 : 0);
+        final int rightSize = right == null ? 0 : right.size() - (right.contains("Damage") ? 1 : 0);
+        if (leftSize != rightSize) return false;
+        if (leftSize == 0) return true;
+        for (final String key : left.getAllKeys())
+        {
+            if (!key.equals("Damage") && !left.get(key).equals(right.get(key))) return false;
+        }
+        return true;
+    }
 
     default boolean fullFillRecipe(@NotNull final Level world, @NotNull final IItemHandler... inventories)
     {

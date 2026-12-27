@@ -1,6 +1,5 @@
 package com.minecolonies.api.crafting;
 
-import com.google.common.collect.ImmutableList;
 import com.ldtteam.structurize.items.ModItems;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -26,7 +25,6 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * Class used to represent a recipe in minecolonies.
@@ -74,10 +72,11 @@ public class RecipeStorage implements IRecipeStorage
     private final List<ItemStack> secondaryOutputs;
 
     /**
-     * Tools not consumed but damanged for the recipe.
+     * Tools damaged by the recipe.
      */
     @NotNull
     private final List<ItemStack> tools;
+    private final List<ItemStack> toolsAndSecondaryOutputs;
 
     /**
      * The intermediate required for the recipe (e.g furnace).
@@ -142,7 +141,30 @@ public class RecipeStorage implements IRecipeStorage
         this.cleanedInput = List.copyOf(calculateCleanedInput());
         this.primaryOutput = primaryOutput;
         this.alternateOutputs = altOutputs != null ? List.copyOf(altOutputs) : List.of();
-        this.secondaryOutputs = secOutputs != null && !secOutputs.isEmpty() ? secOutputs.stream().filter(i -> i.getItem() != ModItems.buildTool.get()).collect(Collectors.toList()): this.calculateSecondaryOutputs();
+        final List<ItemStack> returns;
+        if (secOutputs == null || secOutputs.isEmpty())
+        {
+            returns = calculateSecondaryOutputs();
+        }
+        else
+        {
+            returns = new ArrayList<>(secOutputs.size());
+            for (final ItemStack stack : secOutputs)
+            {
+                if (!stack.isEmpty() && !stack.is(ModItems.buildTool.get())) returns.add(stack);
+            }
+        }
+        final List<ItemStack> reusable = new ArrayList<>();
+        if (!returns.isEmpty()) extractTools(returns, reusable);
+        this.tools = List.copyOf(reusable);
+        this.secondaryOutputs = List.copyOf(returns);
+        if (tools.isEmpty()) toolsAndSecondaryOutputs = secondaryOutputs;
+        else if (secondaryOutputs.isEmpty()) toolsAndSecondaryOutputs = tools;
+        else
+        {
+            reusable.addAll(returns);
+            toolsAndSecondaryOutputs = List.copyOf(reusable);
+        }
         this.gridSize = gridSize;
         this.intermediate = intermediate == null ? Blocks.AIR : intermediate;
         this.token = token;
@@ -159,8 +181,6 @@ public class RecipeStorage implements IRecipeStorage
 
         this.lootTable = lootTable;
         this.requiredTool = requiredTool;
-        this.tools = new ArrayList<>();
-        this.calculateTools();
     }
 
     @Override
@@ -243,16 +263,17 @@ public class RecipeStorage implements IRecipeStorage
     /**
      * Calculate tools from comparing inputs and outputs. 
      */
-    private void calculateTools()
+    private void extractTools(final List<ItemStack> returns, final List<ItemStack> reusable)
     {
-        for(ItemStorage item : getCleanedInput())
+        for (final ItemStorage item : cleanedInput)
         {
-            for(ItemStack result: getSecondaryOutputs())
+            if (!item.getItemStack().isDamageableItem()) continue;
+            for (int index = 0; index < returns.size(); ++index)
             {
-                if(ItemStackUtils.compareItemStacksIgnoreStackSize(item.getItemStack(), result, false, true) && result.isDamageableItem())
+                final ItemStack result = returns.get(index);
+                if (result.isDamageableItem() && IRecipeStorage.matchesIngredient(item, result, true))
                 {
-                    tools.add(result);
-                    secondaryOutputs.remove(result);
+                    reusable.add(returns.remove(index));
                     break;
                 }
             }
@@ -284,11 +305,9 @@ public class RecipeStorage implements IRecipeStorage
         final List<IItemHandler> handlers = Arrays.asList(inventories);
         for (final ItemStorage storage : cleanedInput)
         {
-            final ItemStack stack = storage.getItemStack();
-            final int availableCount = InventoryUtils.getItemCountInItemHandlers(handlers,
-              itemStack -> !ItemStackUtils.isEmpty(itemStack)
-                             && ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, false, !storage.ignoreNBT()));
-
+            final boolean tool = isCraftingTool(storage);
+            final Predicate<ItemStack> matches = stack -> IRecipeStorage.matchesIngredient(storage, stack, tool);
+            final int availableCount = InventoryUtils.getItemCountInItemHandlers(handlers, matches);
             if (!canFulfillItemStorage(qty, existingRequirements, availableCount, storage))
             {
                 return false;
@@ -304,12 +323,10 @@ public class RecipeStorage implements IRecipeStorage
 
         for (final ItemStorage storage : items)
         {
-            final ItemStack stack = storage.getItemStack();
-            final int availableCount = InventoryUtils.getItemCountInItemHandlers(citizen,
-              itemStack -> !ItemStackUtils.isEmpty(itemStack)
-                             && ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, false, !storage.ignoreNBT()))
-                                         + InventoryUtils.getCountFromBuilding(building, storage);
-
+            final boolean tool = isCraftingTool(storage);
+            final Predicate<ItemStack> matches = stack -> IRecipeStorage.matchesIngredient(storage, stack, tool);
+            final int availableCount = InventoryUtils.getItemCountInItemHandlers(citizen, matches)
+              + (tool ? InventoryUtils.getCountFromBuilding(building, matches) : InventoryUtils.getCountFromBuilding(building, storage));
             if (!canFulfillItemStorage(qty, existingRequirements, availableCount, storage))
             {
                 return false;
@@ -330,7 +347,7 @@ public class RecipeStorage implements IRecipeStorage
     {
         final ItemStack stack = storage.getItemStack();
         final boolean reused = ItemStackUtils.compareItemStackListIgnoreStackSize(secondaryOutputs, stack, false, !storage.ignoreNBT())
-          || ItemStackUtils.compareItemStackListIgnoreStackSize(tools, stack, false, !storage.ignoreNBT());
+          || isCraftingTool(storage);
         final long needed = (long) storage.getAmount() * (reused ? 1 : qty);
         return availableCount >= needed + existingRequirements.getOrDefault(storage, 0);
     }
@@ -444,9 +461,7 @@ public class RecipeStorage implements IRecipeStorage
         final CraftingInventory inventory = new CraftingInventory(handlers);
         for (final ItemStorage input : cleanedInput)
         {
-            final boolean tool = !tools.isEmpty()
-              && ItemStackUtils.compareItemStackListIgnoreStackSize(tools, input.getItemStack(), false, !input.ignoreNBT());
-            if (!inventory.take(input, tool)) return null;
+            if (!inventory.take(input, isCraftingTool(input))) return null;
         }
         if (!tools.isEmpty() && !inventory.prepareTools(context)) return null;
 
@@ -548,10 +563,7 @@ public class RecipeStorage implements IRecipeStorage
     @Override
     public List<ItemStack> getCraftingToolsAndSecondaryOutputs()
     {
-        final List<ItemStack> results = new ArrayList<>();
-        results.addAll(tools);
-        results.addAll(secondaryOutputs);
-        return results;
+        return toolsAndSecondaryOutputs;
     }
 
     @Override
@@ -571,13 +583,13 @@ public class RecipeStorage implements IRecipeStorage
     @Override
     public List<ItemStack> getCraftingTools()
     {
-        return ImmutableList.copyOf(tools);
+        return tools;
     }
 
     @NotNull
     @Override
     public List<ItemStack> getSecondaryOutputs()
     {
-        return ImmutableList.copyOf(secondaryOutputs);
+        return secondaryOutputs;
     }
 }

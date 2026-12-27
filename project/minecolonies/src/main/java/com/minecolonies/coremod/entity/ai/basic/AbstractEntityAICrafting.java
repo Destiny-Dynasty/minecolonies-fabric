@@ -36,7 +36,6 @@ import com.minecolonies.fabric.network.PacketDistributor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.List;
 import java.util.function.Predicate;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
@@ -231,6 +230,23 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
             return START_WORKING;
         }
 
+        if (currentRequest != currentTask && currentTask.canBeDelivered())
+        {
+            final ItemStack product = currentTask.getRequest().getStack();
+            long remaining = (long) product.getCount() * currentTask.getRequest().getCount();
+            for (final ItemStack delivered : currentTask.getDeliveries())
+            {
+                if (ItemStack.isSameItemSameTags(product, delivered)) remaining -= delivered.getCount();
+            }
+            if (remaining <= 0)
+            {
+                // A save between the last craft and unloading must not manufacture the order again.
+                currentRequest = currentTask;
+                currentRecipeStorage = null;
+                resetValues();
+                return INVENTORY_FULL;
+            }
+        }
         final ICraftingBuildingModule module = building.getCraftingModuleForRecipe(
           currentTask.getRequest().getRecipeID(), currentTask.getRequest().getStack());
         if (module == null)
@@ -239,7 +255,13 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
             incrementActionsDone(getActionRewardForCraftingSuccess());
             return START_WORKING;
         }
-        currentRecipeStorage = module.getFirstFulfillableRecipe(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, currentTask.getRequest().getStack()), 1, false);
+        final ItemStack product = currentTask.getRequest().getStack();
+        currentRecipeStorage = module.getFirstFulfillableRecipe(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, product), 1, false);
+        // A resumed order may already have consumed its last raw ingredient.
+        if (currentRecipeStorage == null && getExtendedCount(product) > 0)
+        {
+            currentRecipeStorage = module.getFirstRecipe(product);
+        }
         if (currentRecipeStorage == null)
         {
             job.finishRequest(false);
@@ -254,53 +276,37 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
             return INVENTORY_FULL;
         }
 
-        if (currentRecipeStorage.getRequiredTool() != ToolType.NONE)
+        if (currentRecipeStorage.getRequiredTool() != ToolType.NONE && checkForToolOrWeapon(currentRecipeStorage.getRequiredTool()))
         {
-            if (checkForToolOrWeapon(currentRecipeStorage.getRequiredTool()))
-            {
-                currentRecipeStorage = null;
-                job.finishRequest(false);
-                incrementActionsDone(getActionRewardForCraftingSuccess());
-                return START_WORKING;
-            }
+            currentRecipeStorage = null;
+            return START_WORKING;
         }
 
+        // The saved task counter belongs to the head of this queue. Unrelated stock in the
+        // worker's inventory (including a previous batch of the same product) is not progress.
         currentRequest = currentTask;
-        job.setMaxCraftingCount(currentRequest.getRequest().getCount());
-        final int currentCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, currentRecipeStorage.getPrimaryOutput()));
-        final int inProgressCount = getExtendedCount(currentRecipeStorage.getPrimaryOutput());
-
-        final int countPerIteration = Math.max(1, currentRecipeStorage.getPrimaryOutput().getCount());
-        final int doneOpsCount = currentCount / countPerIteration;
-        final int progressOpsCount = inProgressCount / countPerIteration;
-
-        final int remainingOpsCount = currentRequest.getRequest().getCount() - doneOpsCount - progressOpsCount;
-
-        final List<ItemStorage> input = currentRecipeStorage.getCleanedInput();
-        for (final ItemStorage inputStorage : input)
+        final int operations = currentTask.getRequest().getCount();
+        final int doneOpsCount = job.getMaxCraftingCount() == operations ? Math.max(0, job.getCraftCounter()) : 0;
+        job.setMaxCraftingCount(operations);
+        final int remainingOpsCount = operations - doneOpsCount - operationsInProgress(currentRecipeStorage);
+        if (remainingOpsCount > 0)
         {
-            final ItemStack container = ItemStackUtils.getCraftingRemainingItem(inputStorage.getItemStack());
-            final int remaining;
-            if(!currentRecipeStorage.getCraftingToolsAndSecondaryOutputs().isEmpty() && ItemStackUtils.compareItemStackListIgnoreStackSize(currentRecipeStorage.getCraftingToolsAndSecondaryOutputs(), inputStorage.getItemStack(), false, true))
+            for (final ItemStorage input : currentRecipeStorage.getCleanedInput())
             {
-                remaining = inputStorage.getAmount();
-            }
-            else if (!ItemStackUtils.isEmpty(container) && ItemStackUtils.compareItemStacksIgnoreStackSize(inputStorage.getItemStack(), container , false, true))
-            {
-                remaining = inputStorage.getAmount();
-            }
-            else
-            {
-                remaining = inputStorage.getAmount() * remainingOpsCount;
-            }
-            if (InventoryUtils.getCountFromBuilding(building, itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, inputStorage.getItemStack(), false, true))
-                  + InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, inputStorage.getItemStack(), false, true))
-                  + getExtendedCount(inputStorage.getItemStack())
-                  < remaining)
-            {
-                job.finishRequest(false);
-                incrementActionsDone(getActionRewardForCraftingSuccess());
-                return START_WORKING;
+                final boolean tool = currentRecipeStorage.isCraftingTool(input);
+                final long remaining = requiredItems(currentRecipeStorage, input, remainingOpsCount, tool);
+                final Predicate<ItemStack> matches = stack -> IRecipeStorage.matchesIngredient(input, stack, tool);
+                long available = InventoryUtils.getItemCountInItemHandler(getInventory(), matches);
+                if (available < remaining) available += getExtendedCount(input.getItemStack());
+                if (available < remaining) available += InventoryUtils.getCountFromBuilding(building, matches);
+                if (available < remaining)
+                {
+                    currentRequest = null;
+                    currentRecipeStorage = null;
+                    job.finishRequest(false);
+                    incrementActionsDone(getActionRewardForCraftingSuccess());
+                    return START_WORKING;
+                }
             }
         }
 
@@ -348,47 +354,47 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
      */
     protected IAIState checkForItems(@NotNull final IRecipeStorage storage)
     {
-        final int inProgressCount = getExtendedCount(currentRecipeStorage.getPrimaryOutput());
-        final int countPerIteration = Math.max(1, currentRecipeStorage.getPrimaryOutput().getCount());
-        final int progressOpsCount = inProgressCount / countPerIteration;
-
-        final List<ItemStorage> input = storage.getCleanedInput();
-        for (final ItemStorage inputStorage : input)
+        final int operations = job.getMaxCraftingCount() <= 0 ? 1
+                                 : job.getMaxCraftingCount() - job.getCraftCounter() - operationsInProgress(storage);
+        if (operations <= 0) return CRAFT;
+        for (final ItemStorage input : storage.getCleanedInput())
         {
-            final ItemStack inputStack = inputStorage.getItemStack();
-            final Predicate<ItemStack> predicate = stack -> !stack.isEmpty()
-              && ItemStackUtils.compareItemStacksIgnoreStackSize(stack, inputStack, false, !inputStorage.ignoreNBT());
-            final int invCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), predicate);
-            final ItemStack container = ItemStackUtils.getCraftingRemainingItem(inputStorage.getItemStack());
-            final int remaining;
-            if(!currentRecipeStorage.getCraftingToolsAndSecondaryOutputs().isEmpty() && ItemStackUtils.compareItemStackListIgnoreStackSize(currentRecipeStorage.getCraftingToolsAndSecondaryOutputs(), inputStorage.getItemStack(), false, true))
+            final boolean tool = storage.isCraftingTool(input);
+            final Predicate<ItemStack> matches = stack -> IRecipeStorage.matchesIngredient(input, stack, tool);
+            final long required = requiredItems(storage, input, operations, tool);
+            if (InventoryUtils.getItemCountInItemHandler(getInventory(), matches) >= required) continue;
+            if (required <= Integer.MAX_VALUE && InventoryUtils.hasItemInProvider(building, matches))
             {
-                remaining = inputStorage.getAmount();
+                needsCurrently = new Tuple<>(matches, (int) required);
+                return GATHERING_REQUIRED_MATERIALS;
             }
-            else if(!ItemStackUtils.isEmpty(container) && ItemStackUtils.compareItemStacksIgnoreStackSize(inputStorage.getItemStack(), container , false, true))
-            {
-                remaining = inputStorage.getAmount();
-            }
-            else
-            {
-                remaining = inputStorage.getAmount() * Math.max(job.getMaxCraftingCount(), 1);
-            }
-
-            if (invCount <= 0 || invCount + ((job.getCraftCounter() + progressOpsCount) * inputStorage.getAmount())
-                  < remaining)
-            {
-                if (InventoryUtils.hasItemInProvider(building, predicate))
-                {
-                    needsCurrently = new Tuple<>(predicate, remaining);
-                    return GATHERING_REQUIRED_MATERIALS;
-                }
-                currentRecipeStorage = null;
-                currentRequest = null;
-                return GET_RECIPE;
-            }
+            currentRecipeStorage = null;
+            currentRequest = null;
+            return GET_RECIPE;
         }
-
         return CRAFT;
+    }
+
+    private int operationsInProgress(final IRecipeStorage recipe)
+    {
+        final ItemStack output = recipe.getPrimaryOutput();
+        return getExtendedCount(output) / Math.max(1, output.getCount());
+    }
+
+    private static long requiredItems(final IRecipeStorage recipe, final ItemStorage input, final int operations, final boolean tool)
+    {
+        if (tool || operations == 1) return input.getAmount();
+        final var returns = recipe.getSecondaryOutputs();
+        if (!returns.isEmpty() && ItemStackUtils.compareItemStackListIgnoreStackSize(returns, input.getItemStack(), false, !input.ignoreNBT()))
+        {
+            return input.getAmount();
+        }
+        final ItemStack container = ItemStackUtils.getCraftingRemainingItem(input.getItemStack());
+        if (!container.isEmpty() && ItemStackUtils.compareItemStacksIgnoreStackSize(input.getItemStack(), container, false, true))
+        {
+            return input.getAmount();
+        }
+        return (long) input.getAmount() * operations;
     }
 
     /**
@@ -419,16 +425,24 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
         if (currentRecipeStorage.getRequiredTool() != ToolType.NONE)
         {
             toolSlot = InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), stack -> ItemStackUtils.isTool(stack, currentRecipeStorage.getRequiredTool()));
+            if (toolSlot < 0)
+            {
+                job.setProgress(0);
+                return GET_RECIPE;
+            }
         }
+        final var input = currentRecipeStorage.getCleanedInput();
+        final ItemStack held = input.isEmpty() ? ItemStack.EMPTY : input.get(worker.getRandom().nextInt(input.size())).getItemStack().copy();
+
         if (toolSlot >= 0)
         {
             worker.getInventoryCitizen().setHeldItem(InteractionHand.MAIN_HAND, toolSlot);
             worker.setItemInHand(InteractionHand.MAIN_HAND, worker.getInventoryCitizen().getStackInSlot(toolSlot));
-            worker.setItemInHand(InteractionHand.OFF_HAND, currentRecipeStorage.getCleanedInput().get(worker.getRandom().nextInt(currentRecipeStorage.getCleanedInput().size())).getItemStack().copy());
+            worker.setItemInHand(InteractionHand.OFF_HAND, held);
         }
         else
         {
-            worker.setItemInHand(InteractionHand.MAIN_HAND, currentRecipeStorage.getCleanedInput().get(worker.getRandom().nextInt(currentRecipeStorage.getCleanedInput().size())).getItemStack().copy());
+            worker.setItemInHand(InteractionHand.MAIN_HAND, held);
             worker.setItemInHand(InteractionHand.OFF_HAND, currentRecipeStorage.getPrimaryOutput().copy());
         }
         hitBlockWithToolInHand(building.getPosition());
@@ -442,72 +456,39 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
             return START_WORKING;
         }
 
-        if (job.getProgress() >= getRequiredProgressForMakingRawMaterial())
+        if (job.getProgress() < getRequiredProgressForMakingRawMaterial()) return getState();
+        final IAIState check = checkForItems(currentRecipeStorage);
+        if (check != CRAFT) return check;
+        if (!currentRecipeStorage.fullfillRecipe(getLootContext(), ImmutableList.of(worker.getItemHandlerCitizen())))
         {
-            final IAIState check = checkForItems(currentRecipeStorage);
-            if (check == CRAFT)
-            {
-                if (!currentRecipeStorage.fullfillRecipe(getLootContext(), ImmutableList.of(worker.getItemHandlerCitizen())))
-                {
-                    currentRequest = null;
-                    incrementActionsDone(getActionRewardForCraftingSuccess());
-                    job.finishRequest(false);
-                    resetValues();
-                    return START_WORKING;
-                }
-
-                currentRequest.addDelivery(currentRecipeStorage.getPrimaryOutput());
-                job.setCraftCounter(job.getCraftCounter() + 1);
-                if (toolSlot != -1)
-                {
-                    worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
-                }
-
-                if (job.getCraftCounter() >= job.getMaxCraftingCount())
-                {
-                    incrementActionsDone(getActionRewardForCraftingSuccess());
-                    final ICraftingBuildingModule module = building.getCraftingModuleForRecipe(
-                      currentRecipeStorage.getToken(), currentRecipeStorage.getPrimaryOutput());
-                    if (module != null)
-                    {
-                        module.improveRecipe(currentRecipeStorage, job.getCraftCounter(), worker.getCitizenData());
-                    }
-
-                    currentRecipeStorage = null;
-                    resetValues();
-
-                    if (inventoryNeedsDump() && job.getMaxCraftingCount() == 0 && job.getProgress() == 0 && job.getCraftCounter() == 0 && currentRequest != null)
-                    {
-                        worker.getCitizenExperienceHandler().addExperience(currentRequest.getRequest().getCount() / 2.0);
-                    }
-                    return INVENTORY_FULL;
-                }
-                else if (toolSlot >= 0 && worker.getInventoryCitizen().getHeldItem(InteractionHand.MAIN_HAND).isEmpty())
-                {
-                    // tool broke, abort crafting
-                    currentRequest = null;
-                    job.finishRequest(false);
-                    incrementActionsDoneAndDecSaturation();
-                    resetValues();
-                    return START_WORKING;
-                }
-                else
-                {
-                    job.setProgress(0);
-                    return GET_RECIPE;
-                }
-            }
-            else
-            {
-                currentRequest = null;
-                job.finishRequest(false);
-                incrementActionsDoneAndDecSaturation();
-                resetValues();
-            }
-            return START_WORKING;
+            // No ingredients were lost. Free space and re-evaluate the same task after unloading.
+            currentRecipeStorage = null;
+            job.setProgress(0);
+            return INVENTORY_FULL;
         }
+        currentRequest.addDelivery(currentRecipeStorage.getPrimaryOutput().copy());
+        job.setCraftCounter(job.getCraftCounter() + 1);
+        if (toolSlot >= 0) worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
+        if (job.getCraftCounter() >= job.getMaxCraftingCount())
+        {
+            final ICraftingBuildingModule module = building.getCraftingModuleForRecipe(
+              currentRecipeStorage.getToken(), currentRecipeStorage.getPrimaryOutput());
+            if (module != null) module.improveRecipe(currentRecipeStorage, job.getCraftCounter(), worker.getCitizenData());
+            return finishCraftingBatch();
+        }
+        job.setProgress(0);
+        return GET_RECIPE;
+    }
 
-        return getState();
+    /** Unload first. Only afterDump may resolve the order, count the items and award experience. */
+    protected final IAIState finishCraftingBatch()
+    {
+        incrementActionsDone(getActionRewardForCraftingSuccess());
+        currentRecipeStorage = null;
+        needsCurrently = null;
+        walkTo = null;
+        resetValues();
+        return INVENTORY_FULL;
     }
 
     public void hitBlockWithToolInHand(@Nullable final BlockPos blockPos)

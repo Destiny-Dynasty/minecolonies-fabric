@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.jobs.registry.JobEntry;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
@@ -46,15 +47,9 @@ public class BuildingConcreteMixer extends AbstractBuilding
      */
     private static final int WATER_DEPTH_SUPPORT = 5;
 
-    /**
-     * Water position list.
-     */
-    private final Map<Integer, List<BlockPos>> waterPos = new HashMap<>();
-
-    /**
-     * The minimum found water level
-     */
-    private int minWaterLevel = WATER_DEPTH_SUPPORT;
+    /** Original depths set placement order. The live block is always checked on use. */
+    private final Map<BlockPos, Integer> waterPos = new LinkedHashMap<>();
+    private BlockPos[] waterTargets;
 
     /**
      * Instantiates a new concrete mason building.
@@ -71,42 +66,53 @@ public class BuildingConcreteMixer extends AbstractBuilding
     @Override
     public void registerBlockPosition(@NotNull final BlockState blockState, @NotNull final BlockPos pos, @NotNull final Level world)
     {
-        if (!blockState.getFluidState().isEmpty() && (blockState.isAir() || blockState.getBlock() == Blocks.WATER))
+        final int depth = flowDepth(blockState);
+        if (depth > 0 && depth <= WATER_DEPTH_SUPPORT)
         {
-            if (blockState.getFluidState().getType() == Fluids.FLOWING_WATER && blockState.getFluidState().getAmount() <= WATER_DEPTH_SUPPORT)
-            {
-                final List<BlockPos> fluidPos = waterPos.getOrDefault(blockState.getFluidState().getAmount(), new ArrayList<>());
-                if (!fluidPos.contains(pos))
-                {
-                    fluidPos.add(pos);
-                }
-                waterPos.put(blockState.getFluidState().getAmount(), fluidPos);
-                minWaterLevel = Math.min(minWaterLevel, blockState.getFluidState().getAmount());
-            }
+            final Integer old = waterPos.put(pos.immutable(), depth);
+            if (old == null || old != depth) waterTargets = null;
         }
-
         super.registerBlockPosition(blockState, pos, world);
+    }
+
+    private static int flowDepth(final BlockState state)
+    {
+        if (!state.is(Blocks.WATER)) return 0;
+        final var fluid = state.getFluidState();
+        return fluid.is(Fluids.FLOWING_WATER) && !fluid.isSource() ? fluid.getAmount() : 0;
+    }
+
+    private BlockPos[] targets()
+    {
+        if (waterTargets == null)
+        {
+            final BlockPos[] targets = waterPos.keySet().toArray(BlockPos[]::new);
+            Arrays.sort(targets, Comparator.comparingInt(waterPos::get));
+            waterTargets = targets;
+        }
+        return waterTargets;
     }
 
     @Override
     public CompoundTag serializeNBT()
     {
         final CompoundTag compound = super.serializeNBT();
-
-        @NotNull final ListTag waterMap = new ListTag();
-        for (@NotNull final Map.Entry<Integer, List<BlockPos>> entry : waterPos.entrySet())
+        final ListTag waterMap = new ListTag();
+        ListTag positions = null;
+        int previous = 0;
+        for (final BlockPos pos : targets())
         {
-            final CompoundTag waterCompound = new CompoundTag();
-
-            waterCompound.putInt(TAG_LEVEL, entry.getKey());
-
-            @NotNull final ListTag waterList = new ListTag();
-            for (@NotNull final BlockPos pos : entry.getValue())
+            final int depth = waterPos.get(pos);
+            if (depth != previous)
             {
-                waterList.add(NbtUtils.writeBlockPos(pos));
+                final CompoundTag entry = new CompoundTag();
+                entry.putInt(TAG_LEVEL, depth);
+                positions = new ListTag();
+                entry.put(TAG_WATER, positions);
+                waterMap.add(entry);
+                previous = depth;
             }
-            waterCompound.put(TAG_WATER, waterList);
-            waterMap.add(waterCompound);
+            positions.add(NbtUtils.writeBlockPos(pos));
         }
         compound.put(TAG_WATER, waterMap);
         return compound;
@@ -116,28 +122,23 @@ public class BuildingConcreteMixer extends AbstractBuilding
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
-
         waterPos.clear();
-        final ListTag waterMapList = compound.getList(TAG_WATER, Tag.TAG_COMPOUND);
-        for (int i = 0; i < waterMapList.size(); ++i)
+        waterTargets = null;
+        final ListTag entries = compound.getList(TAG_WATER, Tag.TAG_COMPOUND);
+        for (int i = 0; i < entries.size(); ++i)
         {
-            final CompoundTag waterCompound = waterMapList.getCompound(i);
-            final int level = waterCompound.getInt(TAG_LEVEL);
-            minWaterLevel = Math.min(minWaterLevel, level);
-
-            final ListTag waterTagList = waterCompound.getList(TAG_WATER, Tag.TAG_COMPOUND);
-            final List<BlockPos> water = new ArrayList<>();
-            for (int j = 0; j < waterTagList.size(); ++j)
+            final CompoundTag entry = entries.getCompound(i);
+            final int depth = entry.getInt(TAG_LEVEL);
+            if (depth < 1 || depth > WATER_DEPTH_SUPPORT) continue;
+            final ListTag positions = entry.getList(TAG_WATER, Tag.TAG_COMPOUND);
+            for (int j = 0; j < positions.size(); ++j)
             {
-                final CompoundTag waterSubCompound = waterTagList.getCompound(j);
-
-                final BlockPos waterPos = NbtUtils.readBlockPos(waterSubCompound);
-                if (!water.contains(waterPos))
+                final CompoundTag pos = positions.getCompound(j);
+                if (pos.contains("X", Tag.TAG_ANY_NUMERIC) && pos.contains("Y", Tag.TAG_ANY_NUMERIC) && pos.contains("Z", Tag.TAG_ANY_NUMERIC))
                 {
-                    water.add(waterPos);
+                    waterPos.merge(NbtUtils.readBlockPos(pos), depth, Math::min);
                 }
             }
-            waterPos.put(level, water);
         }
     }
 
@@ -162,17 +163,23 @@ public class BuildingConcreteMixer extends AbstractBuilding
     @Nullable
     public BlockPos getBlockToMine()
     {
-        for (int i = 1; i <= minWaterLevel; i++)
+        return getBlockToMine(null);
+    }
+
+    /** Null is used for idle cleanup only. A crafting task must mine the requested color. */
+    @Nullable
+    public BlockPos getBlockToMine(@Nullable final ItemStack expected)
+    {
+        if (expected != null && !(expected.getItem() instanceof BlockItem)) return null;
+        final var block = expected == null ? null : ((BlockItem) expected.getItem()).getBlock();
+        final Level level = colony.getWorld();
+        if (level == null) return null;
+        for (final BlockPos pos : targets())
         {
-            for (final BlockPos pos : waterPos.getOrDefault(i, Collections.emptyList()))
-            {
-                if (colony.getWorld().getBlockState(pos).is(ModTags.concreteBlock))
-                {
-                    return pos;
-                }
-            }
+            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
+            final BlockState state = level.getBlockState(pos);
+            if ((block == null || state.is(block)) && state.is(ModTags.concreteBlock)) return pos;
         }
-        
         return null;
     }
 
@@ -184,18 +191,14 @@ public class BuildingConcreteMixer extends AbstractBuilding
     @Nullable
     public BlockPos getBlockToPlace()
     {
-        for (int i = 1; i <= minWaterLevel; i++)
+        final Level level = colony.getWorld();
+        if (level == null) return null;
+        for (final BlockPos pos : targets())
         {
-            for (final BlockPos pos : waterPos.getOrDefault(i, Collections.emptyList()))
-            {
-                final BlockState state = colony.getWorld().getBlockState(pos);
-                if (!state.getFluidState().isEmpty() && state.getBlock() == Blocks.WATER)
-                {
-                    return pos;
-                }
-            }
+            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
+            final int depth = flowDepth(level.getBlockState(pos));
+            if (depth > 0 && depth <= WATER_DEPTH_SUPPORT) return pos;
         }
- 
         return null;
     }
 
@@ -207,21 +210,14 @@ public class BuildingConcreteMixer extends AbstractBuilding
      */
     public int outputBlockCountInWorld(final ItemStack primaryOutput)
     {
+        final Level level = colony.getWorld();
+        if (level == null || !(primaryOutput.getItem() instanceof BlockItem item)
+              || !item.getBlock().defaultBlockState().is(ModTags.concreteBlock)) return 0;
         int count = 0;
-        if (primaryOutput.getItem() instanceof BlockItem)
+        for (final BlockPos pos : targets())
         {
-            for (int i = 1; i <= minWaterLevel; i++)
-            {
-                for (final BlockPos pos : waterPos.getOrDefault(i, Collections.emptyList()))
-                {
-                    if (((BlockItem) primaryOutput.getItem()).getBlock() == colony.getWorld().getBlockState(pos).getBlock())
-                    {
-                        count++;
-                    }
-                }
-            }
+            if (WorldUtil.isBlockLoaded(level, pos) && level.getBlockState(pos).is(item.getBlock())) ++count;
         }
-
         return count;
     }
 
