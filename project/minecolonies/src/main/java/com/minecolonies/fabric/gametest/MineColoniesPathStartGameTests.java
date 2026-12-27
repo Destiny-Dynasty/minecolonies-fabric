@@ -439,7 +439,6 @@ public final class MineColoniesPathStartGameTests implements FabricGameTest
         }
         final Villager mob = mobAt(helper, 1.5D, 1.0D, 1.5D);
         final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(mob, level);
-        nav.setStuckHandler(ignored -> {});
         final BlockPos target = helper.absolutePos(new BlockPos(3, 1, 1));
         final AtomicReference<PathResult<AbstractPathJob>> result = new AtomicReference<>();
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, target), "Waiting for path terrain"))

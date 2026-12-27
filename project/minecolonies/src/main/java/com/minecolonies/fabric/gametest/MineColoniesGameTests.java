@@ -1,5 +1,10 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
+import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
+import com.minecolonies.api.entity.pathfinding.PathingStuckHandler;
+import com.minecolonies.coremod.colony.requestsystem.resolvers.BuildingRequestResolver;
+import com.minecolonies.fabric.capability.ForgeCapabilities;
 import com.minecolonies.api.inventory.container.ContainerBuildingInventory;
 import net.minecraft.world.item.SuspiciousStewItem;
 import net.minecraft.world.item.DyeColor;
@@ -1634,6 +1639,142 @@ public final class MineColoniesGameTests implements FabricGameTest
         first.job().setWorkOrder(null);
         first.builder().searchWorkOrder();
         helper.assertTrue(first.job().getWorkOrder() == priority, "Reserved job did not resume");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_stuck_cooldown", setupTicks = 4)
+    public void stationaryCitizenGetsOneRepathBeforeEscalating(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var worker = (EntityCitizen) setup.citizen().getEntity().orElseThrow();
+        worker.setCanBeStuck(true);
+        final BlockPos start = helper.absolutePos(new BlockPos(1, 1, 1));
+        worker.setPos(start.getX() + .5, start.getY(), start.getZ() + .5);
+        final BlockPos goal = start.east(11);
+        final List<Node> nodes = new java.util.ArrayList<>();
+        for (int i = 0; i <= 11; ++i) nodes.add(new Node(start.getX() + i, start.getY(), start.getZ()));
+        final Path blocked = new Path(nodes, goal, true);
+        final int[] stops = {0}, retreats = {0};
+        final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(worker, helper.getLevel())
+        {
+            @Override public Path getPath() { return blocked; }
+            @Override public BlockPos getDestination() { return goal; }
+            @Override public BlockPos getDesiredPos() { return goal; }
+            @Override public void stop() { ++stops[0]; }
+            @Override public PathResult<AbstractPathJob> moveAwayFromXYZ(final BlockPos from, final double distance, final double speed, final boolean safe)
+            {
+                ++retreats[0];
+                return null;
+            }
+        };
+        final PathingStuckHandler recovery = PathingStuckHandler.createStuckHandler().withTeleportSteps(6);
+        // Feed the same blocked path back immediately, as an AI retry may do after stop().
+        for (int i = 0; i < 155; ++i) recovery.checkStuck(nav);
+        helper.assertTrue(stops[0] == 1 && retreats[0] == 0 && recovery.isStuck() && worker.blockPosition().equals(start),
+          "First repath escalated before the retry had time to move: " + stops[0] + "/" + retreats[0]);
+        for (int i = 0; i < 60; ++i) recovery.checkStuck(nav);
+        helper.assertTrue(stops[0] == 2 && retreats[0] == 1 && worker.blockPosition().equals(start),
+          "Expected one delayed retreat and no immediate teleport");
+        for (int i = 1; i <= 9; ++i)
+        {
+            worker.setPos(start.getX() + i + .5, start.getY(), start.getZ() + .5);
+            blocked.setNextNodeIndex(i + 1);
+            for (int sample = 0; sample < 5; ++sample) recovery.checkStuck(nav);
+        }
+        helper.assertTrue(!recovery.isStuck() && stops[0] == 2 && retreats[0] == 1, "Progress did not reset recovery");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_hut_deliveries", setupTicks = 4)
+    public void hutDeliveriesRequireAvailablePhysicalSupply(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var builder = setup.builder();
+        final var manager = setup.colony().getRequestManager();
+        final var level = helper.getLevel();
+        final BlockPos rackPos = helper.absolutePos(new BlockPos(4, 1, 3));
+        final BlockPos barrelPos = helper.absolutePos(new BlockPos(6, 1, 3));
+        level.setBlockAndUpdate(rackPos, ModBlocks.blockRack.defaultBlockState());
+        level.setBlockAndUpdate(barrelPos, Blocks.BARREL.defaultBlockState());
+        final TileEntityRack rack = (TileEntityRack) level.getBlockEntity(rackPos);
+        final var barrel = (net.minecraft.world.level.block.entity.BarrelBlockEntity) level.getBlockEntity(barrelPos);
+        builder.addContainerPosition(rackPos);
+        rack.setBuildingPos(builder.getID());
+        final ItemStack supply = new ItemStack(Items.HEART_OF_THE_SEA);
+        final var token = builder.createRequest(setup.citizen(), new Stack(supply.copyWithCount(7)), false);
+        final var request = manager.getRequestForToken(token);
+        helper.assertTrue(request != null && request.getState() == RequestState.IN_PROGRESS, "No pending request for absent stock");
+        barrel.setItem(0, supply.copyWithCount(31));
+        rack.getInventory().setStackInSlot(0, supply.copyWithCount(4));
+        builder.overruleNextOpenRequestWithStack(supply.copyWithCount(64));
+        helper.assertTrue(request.getState() == RequestState.IN_PROGRESS && request.getDeliveries().isEmpty(),
+          "Counted the same rack twice, used an unregistered barrel, or trusted a transfer packet");
+        final var demand = new StandardRequests.ItemStackListRequest(builder.getRequester(),
+          StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN), new StackList(List.of(supply), "Barrel stock", 7, 6));
+        helper.assertTrue(BuildingRequestResolver.selectDeliveries(builder, demand).isEmpty(), "Stock below minimum became deliverable");
+        builder.addContainerPosition(barrelPos);
+        final var selected = BuildingRequestResolver.selectDeliveries(builder, demand);
+        helper.assertTrue(selected.stream().mapToInt(ItemStack::getCount).sum() == 7
+            && InventoryUtils.getCountFromBuilding(builder, s -> s.is(Items.HEART_OF_THE_SEA)) == 35,
+          "Barrel membership or delivery cap was ignored");
+        barrel.setItem(0, ItemStack.EMPTY);
+        helper.assertTrue(BuildingRequestResolver.selectDeliveries(builder, demand).isEmpty(), "Withdrawn stock was still available");
+        builder.applyInventoryTransfer(() -> {
+            rack.getInventory().setStackInSlot(1, supply.copyWithCount(8));
+            helper.assertTrue(request.getState() == RequestState.IN_PROGRESS, "Slot callback prematurely completed the transfer");
+            return 8;
+        });
+        builder.overruleNextOpenRequestWithStack(supply);
+        helper.assertTrue(request.getState() == RequestState.COMPLETED && request.getDeliveries().stream().mapToInt(ItemStack::getCount).sum() == 7
+            && rack.getInventory().getStackInSlot(1).getCount() == 8,
+          "Split delivery did not complete with exactly seven items without mutating inventory: " + request.getState());
+        helper.assertTrue(!manager.getPlayerResolver().hasAssignedRequest(token) && !manager.getRetryingRequestResolver().hasAssignedRequest(token),
+          "Completed request remained queued");
+        demand.setParent(StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN));
+        helper.assertTrue(BuildingRequestResolver.selectDeliveries(builder, demand).isEmpty(), "Orphan requested supplies");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_hut_inventory", setupTicks = 4)
+    public void hutReusesHandlersUntilContainersActuallyChange(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var builder = setup.builder();
+        final var hut = (TileEntityColonyBuilding) builder.getTileEntity();
+        final var level = helper.getLevel();
+        final BlockPos rackPos = helper.absolutePos(new BlockPos(4, 1, 3));
+        final BlockPos chestPos = helper.absolutePos(new BlockPos(6, 1, 3));
+        level.setBlockAndUpdate(rackPos, ModBlocks.blockRack.defaultBlockState());
+        level.setBlockAndUpdate(chestPos, Blocks.CHEST.defaultBlockState());
+        final TileEntityRack rack = (TileEntityRack) level.getBlockEntity(rackPos);
+        final var chest = (ChestBlockEntity) level.getBlockEntity(chestPos);
+        builder.addContainerPosition(rackPos);
+        builder.addContainerPosition(chestPos);
+        final var capability = ForgeCapabilities.ITEM_HANDLER;
+        final var original = builder.getCapability(capability, null);
+        helper.assertTrue(original.orElseThrow().getSlots() == 81, "Missing initial storage");
+        chest.setItem(0, new ItemStack(Items.COAL, 21));
+        rack.getInventory().setStackInSlot(0, new ItemStack(Items.BRICK, 5));
+        hut.tick();
+        helper.assertTrue(builder.getCapability(capability, null) == original
+          && InventoryUtils.getItemCountInItemHandler(original.orElseThrow(), s -> s.is(Items.COAL)) == 21
+          && InventoryUtils.getItemCountInItemHandler(original.orElseThrow(), s -> s.is(Items.BRICK)) == 5,
+          "An ordinary inventory mutation dropped or rebuilt the combined view");
+        rack.expandTo(2);
+        helper.assertTrue(!original.isPresent(), "Resize did not invalidate the hut");
+        final var resized = builder.getCapability(capability, null);
+        helper.assertTrue(resized.orElseThrow().getSlots() == 99, "Hut kept pre-upgrade handler");
+        level.removeBlockEntity(chestPos);
+        helper.assertTrue(!resized.isPresent(), "Removing a chest kept its handler live");
+        final var replacement = new ChestBlockEntity(chestPos, level.getBlockState(chestPos));
+        level.setBlockEntity(replacement);
+        replacement.setItem(0, new ItemStack(Items.COAL, 2));
+        final var replaced = builder.getCapability(capability, null);
+        helper.assertTrue(InventoryUtils.getItemCountInItemHandler(replaced.orElseThrow(), s -> s.is(Items.COAL)) == 2,
+          "Hut read the previous chest at the same position");
+        builder.removeContainerPosition(chestPos);
+        helper.assertTrue(!replaced.isPresent() && builder.getCapability(capability, null).orElseThrow().getSlots() == 72,
+          "Container deregistration left stale slots");
         helper.succeed();
     }
 
@@ -3587,6 +3728,21 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Removing the chest left an obsolete container in the warehouse");
         chest.clearContent();
         level.removeBlock(chestPos, false);
+        level.setBlockAndUpdate(chestPos, Blocks.BARREL.defaultBlockState());
+        final var barrel = (net.minecraft.world.level.block.entity.BarrelBlockEntity) level.getBlockEntity(chestPos);
+        barrel.setItem(1, new ItemStack(Items.EMERALD, 5));
+        helper.assertTrue(!deliveryAI.gatherIfInTileEntity(barrel, new ItemStack(Items.EMERALD, 2)),
+          "The courier took items from an unregistered barrel");
+        warehouse.addContainerPosition(chestPos);
+        helper.assertTrue(warehouseTile.hasMatchingItemStackInWarehouse(new ItemStack(Items.EMERALD), 3, false, 2)
+            && !warehouseTile.hasMatchingItemStackInWarehouse(new ItemStack(Items.EMERALD), 4, false, 2)
+            && deliveryAI.gatherIfInTileEntity(barrel, new ItemStack(Items.EMERALD, 2))
+            && barrel.getItem(1).getCount() == 3 && countItem(courier, Items.EMERALD) == 2,
+          "Registered barrel was inaccessible or ignored a reserve");
+        warehouse.removeContainerPosition(chestPos);
+        barrel.clearContent();
+        level.removeBlock(chestPos, false);
+        InventoryUtils.removeStackFromItemHandler(courier.getInventoryCitizen(), new ItemStack(Items.EMERALD), 2);
 
         // The reserve spans both slots. The old calculation kept the deliverable amount and sent the reserve.
         rack.getInventory().setStackInSlot(1, new ItemStack(Items.GOLD_INGOT));
@@ -13323,13 +13479,13 @@ public final class MineColoniesGameTests implements FabricGameTest
         });
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 240)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_decoration", timeoutTicks = 240)
     public void clientToServerDecorationBuildRequestCreatesWorkOrder(final GameTestHelper helper)
     {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack discovery was interrupted");
         final ServerLevel level = helper.getLevel();
         BlockPos relativeTownHall = null;
-        for (int offset = 65536; offset <= 81920 && relativeTownHall == null; offset += 256)
+        for (int offset = 196608; offset <= 212992 && relativeTownHall == null; offset += 256)
         {
             final BlockPos candidate = new BlockPos(offset, 1, offset);
             if (IColonyManager.getInstance().isFarEnoughFromColonies(level, helper.absolutePos(candidate)))
@@ -13345,22 +13501,31 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.setBlock(relativeTownHall, ModBlocks.blockHutTownHall);
         helper.setBlock(relativeDecoration.below(), Blocks.STONE);
 
-        final ServerPlayer owner = makeNonCreativeServerPlayer(level);
+        final ServerPlayer owner = makeNonCreativeServerPlayer(level, "decoration-owner");
+        owner.setPos(townHall.getX() + 0.5, townHall.getY() + 2, townHall.getZ() + 0.5);
+        owner.setNoGravity(true);
         final IColony colony = IColonyManager.getInstance().createColony(
           level, townHall, owner, "Fabric C2S Decoration Colony", Constants.DEFAULT_STYLE);
         helper.assertTrue(colony != null, "C2S decoration fixture colony was not created");
         // Keep the far-away blueprint footprint resident while the async server callback validates it.
         final int decorationChunkX = decoration.getX() >> 4;
         final int decorationChunkZ = decoration.getZ() >> 4;
-        for (int chunkX = decorationChunkX - 6; chunkX <= decorationChunkX + 6; chunkX++)
+        final List<net.minecraft.world.level.ChunkPos> forced = new ArrayList<>();
+        final Runnable release = () ->
         {
-            for (int chunkZ = decorationChunkZ - 6; chunkZ <= decorationChunkZ + 6; chunkZ++)
+            for (final var pos : forced) level.setChunkForced(pos.x, pos.z, false);
+            forced.clear();
+        };
+        helper.runAfterDelay(220, release);
+        for (int chunkX = decorationChunkX - 2; chunkX <= decorationChunkX + 2; chunkX++)
+        {
+            for (int chunkZ = decorationChunkZ - 2; chunkZ <= decorationChunkZ + 2; chunkZ++)
             {
-                level.setChunkForced(chunkX, chunkZ, true);
+                if (level.setChunkForced(chunkX, chunkZ, true)) forced.add(new net.minecraft.world.level.ChunkPos(chunkX, chunkZ));
                 level.getChunk(chunkX, chunkZ);
             }
         }
-        ChunkDataHelper.staticClaimInRange(colony.getID(), true, decoration, 4, level, true);
+        ChunkDataHelper.staticClaimInRange(colony.getID(), true, decoration, 2, level, true);
         helper.assertTrue(IColonyManager.getInstance().getColonyByPosFromDim(level.dimension(), decoration) == colony,
           "C2S decoration fixture target was not inside the owner colony");
         helper.assertTrue(colony.getPermissions().hasPermission(owner, Action.MANAGE_HUTS),
@@ -13388,7 +13553,8 @@ public final class MineColoniesGameTests implements FabricGameTest
             packet.release();
         }
 
-        helper.runAfterDelay(160, () ->
+        // The blueprint is resolved on the I/O executor. Wait for the server callback.
+        helper.succeedWhen(() ->
         {
             final WorkOrderDecoration order = colony.getWorkManager().getWorkOrdersOfType(WorkOrderDecoration.class).stream()
               .filter(candidate -> candidate.getLocation().equals(decoration))
@@ -13411,7 +13577,7 @@ public final class MineColoniesGameTests implements FabricGameTest
               "DecorationBuildRequest message created the wrong target level: " + order.getTargetLevel());
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "DecorationBuildRequest envelope remained in the split-packet cache");
-            helper.succeed();
+            release.run();
         });
     }
 

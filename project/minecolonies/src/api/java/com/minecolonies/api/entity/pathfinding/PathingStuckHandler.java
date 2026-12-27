@@ -168,6 +168,9 @@ public class PathingStuckHandler implements IStuckHandler
         final BlockPos currentDestination = hasSafeDestination ? safeDestination : navigationDestination;
         if (currentDestination == null)
         {
+            // A new path must provide its own movement samples. Keep the action
+            // cooldown across a stop/repath for the same goal.
+            if (lastPositionSample != null) resetMovementStuckTracking();
             return;
         }
 
@@ -234,9 +237,12 @@ public class PathingStuckHandler implements IStuckHandler
             {
                 // A path cursor can advance while collision keeps the entity in place.
                 // Drop the path and let the worker AI plan a fresh route after five seconds without movement.
-                if (physicallyStationary)
+                if (physicallyStationary && stuckLevel <= 0 && stationaryTicks == STATIONARY_TICKS_BEFORE_REPATH
+                    && ticksSincePositionSample == 0)
                 {
-                    stuckLevel = Math.max(0, stuckLevel);
+                    // Expedite the initial repath only. Remaining stationary for another
+                    // tick is not a new obstruction and must not skip the recovery delays.
+                    stuckLevel = 0;
                     delayToNextUnstuckAction = 0;
                 }
                 tryUnstuck(navigator);
@@ -378,6 +384,7 @@ public class PathingStuckHandler implements IStuckHandler
             MinecoloniesAIMetrics.recordStuckRecovery();
             stuckLevel++;
             delayToNextUnstuckAction = 100;
+            resetMovementStuckTracking();
             navigator.getOurEntity().stopRiding();
             navigator.stop();
             return;
@@ -400,6 +407,7 @@ public class PathingStuckHandler implements IStuckHandler
             }
 
             navigator.stop();
+            resetMovementStuckTracking();
             navigator.moveAwayFromXYZ(navigator.getOurEntity().blockPosition(), 10, 1.0f, false);
             return;
         }
@@ -520,7 +528,7 @@ public class PathingStuckHandler implements IStuckHandler
         if (movementSqr < MIN_MOVEMENT_PER_SAMPLE_SQR)
         {
             stationaryTicks += STUCK_POSITION_SAMPLE_INTERVAL;
-            if (debugLogging)
+            if (debugLogging && com.minecolonies.api.util.CitizenAIDiagnostics.shouldLog(navigator.getOurEntity()))
             {
                 final var entity = navigator.getOurEntity();
                 final var path = navigator.getPath();
