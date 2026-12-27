@@ -118,7 +118,7 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
         final ItemStorage storage = allItems.get(row).item();
         final Set<BlockPos> containerList = new HashSet<>(building.getContainerList());
         containerList.add(building.getID());
-        HighlightManager.clearHighlightsForKey("inventoryHighlight");
+        HighlightManager.clearGroup("inventoryHighlight");
 
         MessageUtils.format(MESSAGE_LOCATING_ITEMS).sendTo(Minecraft.getInstance().player);
         close();
@@ -136,7 +136,7 @@ public class WindowHutAllInventory extends AbstractWindowSkeleton
                     // mixing equation: alpha | red part | green part 
                     final int color = 0x80000000 | (Mth.clamp((int) (0xff * (2.0f - count / 32.0f)), 0, 255) << 16)
                         | (Mth.clamp((int) (0xff * count / 32.0f), 0, 255) << 8);
-                    HighlightManager.addHighlight("inventoryHighlight" + blockPos,
+                    HighlightManager.addToGroup("inventoryHighlight", blockPos.asLong(),
                       new TimedBoxRenderData(blockPos)
                         .setDuration(Duration.ofSeconds(60))
                         .addText("" + count)

@@ -162,7 +162,10 @@ public class WindowQuestLog extends AbstractWindowSkeleton
         void trackQuest(final Button button)
         {
             final int row = questsList.getListElementIndexByPane(button);
-            module.trackQuest(questItems.get(row));
+            if (row >= 0 && row < questItems.size())
+            {
+                module.trackQuest(questItems.get(row));
+            }
         }
     }
 }

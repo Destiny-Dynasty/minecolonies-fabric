@@ -2218,9 +2218,17 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         return combatTracker;
     }
 
+    private boolean questHighlighted;
+
+    /** A local quest marker must never overwrite server effects or the entity's glowing tag. */
+    public void setQuestHighlighted(final boolean highlighted)
+    {
+        this.questHighlighted = highlighted;
+    }
+
     @Override
     public boolean isCurrentlyGlowing()
     {
-        return level().isClientSide() ? hasGlowingTag() : super.isCurrentlyGlowing();
+        return super.isCurrentlyGlowing() || (level().isClientSide() && (questHighlighted || hasGlowingTag()));
     }
 }

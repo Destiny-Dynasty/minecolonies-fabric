@@ -67,7 +67,7 @@ public class WindowSupplies extends AbstractBlueprintManipulationWindow
 
         if (!type.equals(WindowSupplies.type))
         {
-            HighlightManager.clearHighlightsForKey(RENDER_BOX_CATEGORY);
+            HighlightManager.clearGroup(RENDER_BOX_CATEGORY);
             RenderingCache.removeBlueprint("supplies");
         }
         else if (RenderingCache.getOrCreateBlueprintPreviewData("supplies").getBlueprint() == null)
@@ -121,7 +121,7 @@ public class WindowSupplies extends AbstractBlueprintManipulationWindow
     @Override
     protected void cancelClicked()
     {
-        HighlightManager.clearHighlightsForKey(RENDER_BOX_CATEGORY);
+        HighlightManager.clearGroup(RENDER_BOX_CATEGORY);
         RenderingCache.removeBlueprint("supplies");
         close();
     }
@@ -178,7 +178,7 @@ public class WindowSupplies extends AbstractBlueprintManipulationWindow
             }
         }
 
-        HighlightManager.clearHighlightsForKey(RENDER_BOX_CATEGORY);
+        HighlightManager.clearGroup(RENDER_BOX_CATEGORY);
         if (!placementErrorList.isEmpty())
         {
             MessageUtils.format(WARNING_SUPPLY_BUILDING_BAD_BLOCKS).sendTo(Minecraft.getInstance().player);
@@ -186,7 +186,7 @@ public class WindowSupplies extends AbstractBlueprintManipulationWindow
             int i = 0;
             for (final PlacementError error : placementErrorList)
             {
-                HighlightManager.addHighlight(RENDER_BOX_CATEGORY + i++, new TimedBoxRenderData(error.getPos())
+                HighlightManager.addToGroup(RENDER_BOX_CATEGORY, i++, new TimedBoxRenderData(error.getPos())
                   .addText(Component.translatable(PARTIAL_WARNING_SUPPLY_BUILDING_ERROR + error.getType().toString().toLowerCase()).getString())
                   .setColor(0x80FF0000)
                   .setDuration(Duration.ofSeconds(60)));

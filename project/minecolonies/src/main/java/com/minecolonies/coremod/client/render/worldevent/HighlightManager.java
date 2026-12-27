@@ -3,9 +3,7 @@ package com.minecolonies.coremod.client.render.worldevent;
 import com.minecolonies.coremod.client.render.worldevent.highlightmanager.IHighlightRenderData;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 public class HighlightManager
@@ -15,11 +13,6 @@ public class HighlightManager
      */
     private static final Map<String, HighlightRenderDataContainer> HIGHLIGHT_ITEMS = new HashMap<>();
 
-    /**
-     * Highlights positions
-     *
-     * @param context rendering context
-     */
     static boolean hasHighlights()
     {
         return !HIGHLIGHT_ITEMS.isEmpty();
@@ -27,6 +20,7 @@ public class HighlightManager
 
     static void cleanup()
     {
+        HIGHLIGHT_ITEMS.values().forEach(item -> item.data.discard());
         HIGHLIGHT_ITEMS.clear();
     }
 
@@ -39,27 +33,37 @@ public class HighlightManager
 
         final long worldTime = context.clientLevel.getGameTime();
 
-        List<HighlightRenderDataContainer> itemsToRemove = new ArrayList<>();
-        for (final HighlightRenderDataContainer renderDataContainer : HIGHLIGHT_ITEMS.values())
+        final var entries = HIGHLIGHT_ITEMS.values().iterator();
+        while (entries.hasNext())
         {
-            renderDataContainer.attemptStart(context);
-            IHighlightRenderData renderData = renderDataContainer.data;
-
-            if (renderDataContainer.isExpired(worldTime))
+            final HighlightRenderDataContainer item = entries.next();
+            item.attemptStart(context);
+            if (item.isExpired(worldTime))
             {
-                renderData.stopRender(context);
-                itemsToRemove.add(renderDataContainer);
+                entries.remove();
+                item.data.stopRender(context);
             }
             else
             {
-                renderData.render(context);
+                item.data.render(context);
             }
         }
+    }
 
-        for (HighlightRenderDataContainer container : itemsToRemove)
-        {
-            HIGHLIGHT_ITEMS.remove(container.key);
-        }
+    /** Clear one search or placement without disturbing overlapping names or quest markers. */
+    public static void clearGroup(final String group)
+    {
+        final String prefix = group + "/";
+        HIGHLIGHT_ITEMS.entrySet().removeIf(entry -> {
+            if (!entry.getKey().startsWith(prefix)) return false;
+            entry.getValue().data.discard();
+            return true;
+        });
+    }
+
+    public static void addToGroup(final String group, final long id, final IHighlightRenderData data)
+    {
+        addHighlight(group + "/" + id, data);
     }
 
     /**
@@ -69,7 +73,8 @@ public class HighlightManager
      */
     public static void clearHighlightsForKey(final String key)
     {
-        HIGHLIGHT_ITEMS.remove(key);
+        final HighlightRenderDataContainer previous = HIGHLIGHT_ITEMS.remove(key);
+        if (previous != null) previous.data.discard();
     }
 
     /**
@@ -80,7 +85,8 @@ public class HighlightManager
      */
     public static void addHighlight(final String key, final IHighlightRenderData data)
     {
-        HIGHLIGHT_ITEMS.put(key, new HighlightRenderDataContainer(key, data));
+        final HighlightRenderDataContainer previous = HIGHLIGHT_ITEMS.put(key, new HighlightRenderDataContainer(data));
+        if (previous != null) previous.data.discard();
     }
 
     /**
@@ -89,11 +95,6 @@ public class HighlightManager
     private static class HighlightRenderDataContainer
     {
         /**
-         * The key for this renderer.
-         */
-        private final String key;
-
-        /**
          * The data for this renderer.
          */
         private final IHighlightRenderData data;
@@ -101,14 +102,13 @@ public class HighlightManager
         /**
          * The time at which the highlighter was started.
          */
-        private long startTime = 0;
+        private long startTime = Long.MIN_VALUE;
 
         /**
          * Default constructor.
          */
-        private HighlightRenderDataContainer(String key, IHighlightRenderData data)
+        private HighlightRenderDataContainer(final IHighlightRenderData data)
         {
-            this.key = key;
             this.data = data;
         }
 
@@ -134,7 +134,7 @@ public class HighlightManager
          */
         private void attemptStart(final WorldEventContext context)
         {
-            if (startTime == 0)
+            if (startTime == Long.MIN_VALUE)
             {
                 startTime = context.clientLevel.getGameTime();
                 data.startRender(context);

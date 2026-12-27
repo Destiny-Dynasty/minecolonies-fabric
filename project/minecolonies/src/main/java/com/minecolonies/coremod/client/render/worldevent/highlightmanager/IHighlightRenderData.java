@@ -23,7 +23,13 @@ public interface IHighlightRenderData
     /**
      * Indicate the render data it should stop rendering.
      */
-    default void stopRender(final WorldEventContext context) {}
+    default void stopRender(final WorldEventContext context)
+    {
+        discard();
+    }
+
+    /** Release state on replacement, cancellation or disconnect, even outside a render pass. */
+    default void discard() {}
 
     /**
      * Get the duration of the highlight.

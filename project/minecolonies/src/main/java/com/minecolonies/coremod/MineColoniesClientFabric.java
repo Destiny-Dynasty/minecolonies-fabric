@@ -1,5 +1,7 @@
 package com.minecolonies.coremod;
 
+import com.ldtteam.structurize.util.WorldRenderMacros;
+import com.minecolonies.coremod.client.render.worldevent.RenderTypes;
 import com.minecolonies.coremod.client.render.worldevent.ColonyBorderRenderer;
 import com.minecolonies.apiimp.initializer.ModContainerInitializers;
 import com.minecolonies.apiimp.initializer.ModParticleTypesInitializer;
@@ -74,6 +76,9 @@ public final class MineColoniesClientFabric implements ClientModInitializer
 
         registerModelLayers();
         registerRenderers();
+        // Keep both line types in fixed buffers. WorldEventContext flushes them once per pass.
+        WorldRenderMacros.putBufferTail(RenderTypes.LINES_INSIDE_BLOCKS);
+        WorldRenderMacros.putBufferTail(RenderTypes.LINES_OUTSIDE_BLOCKS);
         registerBuiltinItemRenderers();
         registerParticles();
         registerReloadListeners();

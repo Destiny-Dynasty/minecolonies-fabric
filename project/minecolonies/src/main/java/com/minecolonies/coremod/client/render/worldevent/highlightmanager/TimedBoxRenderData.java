@@ -3,8 +3,6 @@ package com.minecolonies.coremod.client.render.worldevent.highlightmanager;
 import com.ldtteam.structurize.util.WorldRenderMacros;
 import com.minecolonies.coremod.client.render.worldevent.ColonyWorldRenderMacros;
 import com.minecolonies.coremod.client.render.worldevent.WorldEventContext;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.AABB;
 
@@ -26,6 +24,8 @@ public class TimedBoxRenderData implements IHighlightRenderData
      * Position where to render the box.
      */
     private final BlockPos pos;
+    private final AABB bounds;
+    private final AABB visibilityBounds;
 
     /**
      * How long the box should stay.
@@ -42,20 +42,22 @@ public class TimedBoxRenderData implements IHighlightRenderData
      */
     public TimedBoxRenderData(final BlockPos pos)
     {
-        this.pos = pos;
+        this.pos = pos.immutable();
+        this.bounds = new AABB(this.pos);
+        this.visibilityBounds = bounds.inflate(0.025);
     }
 
     @Override
     public void render(final WorldEventContext context)
     {
-        final MultiBufferSource.BufferSource buffer = Minecraft.getInstance().renderBuffers().bufferSource();
-        ColonyWorldRenderMacros.renderLineBox(context.poseStack, buffer, new AABB(pos), 0.025f, argbColor, true);
+        final var frustum = context.renderContext == null ? null : context.renderContext.frustum();
+        if (frustum != null && !frustum.isVisible(visibilityBounds)) return;
+
+        ColonyWorldRenderMacros.renderLineBox(context.poseStack, context.bufferSource, bounds, 0.025f, argbColor, true);
         if (!text.isEmpty())
         {
-            WorldRenderMacros.renderDebugText(pos, text, context.poseStack, true, 3, buffer);
+            WorldRenderMacros.renderDebugText(pos, text, context.poseStack, true, 3, context.bufferSource);
         }
-        ColonyWorldRenderMacros.endRenderLineBox(buffer);
-        buffer.endBatch();
     }
 
     @Override

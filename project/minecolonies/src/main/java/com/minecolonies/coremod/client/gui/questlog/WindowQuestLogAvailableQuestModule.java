@@ -42,7 +42,8 @@ public class WindowQuestLogAvailableQuestModule implements WindowQuestLogQuestMo
     @Override
     public void trackQuest(final IQuestInstance quest)
     {
-        HighlightManager.addHighlight(HIGHLIGHT_QUEST_LOG_TRACKER_KEY, new CitizenRenderData(quest.getQuestGiverId(), HIGHLIGHT_QUEST_LOG_TRACKER_DURATION));
+        HighlightManager.addHighlight(HIGHLIGHT_QUEST_LOG_TRACKER_KEY,
+              new CitizenRenderData(quest.getColony().getID(), quest.getQuestGiverId(), HIGHLIGHT_QUEST_LOG_TRACKER_DURATION));
     }
 
     /**

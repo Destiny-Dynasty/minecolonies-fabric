@@ -1,11 +1,12 @@
 package com.minecolonies.coremod.client.render.worldevent.highlightmanager;
 
 import com.minecolonies.api.colony.ICitizenDataView;
+import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.coremod.client.render.worldevent.WorldEventContext;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
-import org.jetbrains.annotations.Nullable;
 
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 
 /**
@@ -13,72 +14,58 @@ import java.time.Duration;
  */
 public class CitizenRenderData implements IHighlightRenderData
 {
-    /**
-     * Which citizen should be marked.
-     */
+    private final int colonyId;
     private final int citizenId;
-
-    /**
-     * How long the citizen should be marked.
-     */
     private final Duration duration;
+    private WeakReference<EntityCitizen> highlighted;
+    private long nextLookup;
 
-    /**
-     * Default constructor.
-     */
     public CitizenRenderData(final int citizenId, final Duration duration)
     {
+        this(0, citizenId, duration);
+    }
+
+    public CitizenRenderData(final int colonyId, final int citizenId, final Duration duration)
+    {
+        this.colonyId = colonyId;
         this.citizenId = citizenId;
         this.duration = duration;
     }
 
     @Override
-    public void startRender(final WorldEventContext context)
-    {
-        final EntityCitizen citizenEntity = getCitizenEntity(context);
-        if (citizenEntity != null)
-        {
-            citizenEntity.setGlowingTag(true);
-        }
-    }
-
-    @Override
     public void render(final WorldEventContext context)
     {
-        // No-op
-    }
+        final EntityCitizen current = highlighted == null ? null : highlighted.get();
+        if (current != null && !current.isRemoved() && current.level() == context.clientLevel) return;
+        final long now = context.clientLevel.getGameTime();
+        if (now < nextLookup && nextLookup - now <= 20) return;
+        discard();
+        nextLookup = now + 20;
 
-    @Override
-    public void stopRender(final WorldEventContext context)
-    {
-        final EntityCitizen citizenEntity = getCitizenEntity(context);
-        if (citizenEntity != null)
+        final IColonyView colony = colonyId == 0 ? context.getNearestColony()
+          : IColonyManager.getInstance().getColonyView(colonyId, context.clientLevel.dimension());
+        if (colony == null) return;
+        final ICitizenDataView citizen = colony.getCitizen(citizenId);
+        if (citizen != null && context.clientLevel.getEntity(citizen.getEntityId()) instanceof EntityCitizen entity
+              && entity.getCivilianID() == citizenId && entity.getCitizenColonyHandler().getColonyId() == colony.getID())
         {
-            citizenEntity.setGlowingTag(false);
+            highlighted = new WeakReference<>(entity);
+            entity.setQuestHighlighted(true);
         }
     }
 
     @Override
-    public @Nullable Duration getDuration()
+    public void discard()
+    {
+        final EntityCitizen entity = highlighted == null ? null : highlighted.get();
+        if (entity != null) entity.setQuestHighlighted(false);
+        highlighted = null;
+        nextLookup = 0;
+    }
+
+    @Override
+    public Duration getDuration()
     {
         return duration;
-    }
-
-    @Nullable
-    private EntityCitizen getCitizenEntity(final WorldEventContext context)
-    {
-        final IColonyView colony = context.getNearestColony();
-        if (colony == null)
-        {
-            return null;
-        }
-
-        final ICitizenDataView citizen = colony.getCitizen(citizenId);
-        if (citizen == null)
-        {
-            return null;
-        }
-
-        return colony.getWorld().getEntity(citizen.getEntityId()) instanceof EntityCitizen entityCitizen ? entityCitizen : null;
     }
 }
