@@ -41,7 +41,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.scores.PlayerTeam;
-import com.minecolonies.fabric.common.util.ITeleporter;
 import com.minecolonies.fabric.capability.Capability;
 import com.minecolonies.fabric.capability.ICapabilityProvider;
 import com.minecolonies.fabric.util.LazyOptional;
@@ -399,17 +398,6 @@ public abstract class AbstractEntityRaiderMob extends AbstractFastMinecoloniesEn
         compound.putInt(TAG_COLONY_ID, this.colony == null ? 0 : colony.getID());
         compound.putInt(TAG_EVENT_ID, eventID);
         super.addAdditionalSaveData(compound);
-    }
-
-
-    /**
-     * Prevent raiders from travelling to other dimensions through portals.
-     */
-    @Nullable
-    @Override
-    public Entity changeDimension(@NotNull final ServerLevel serverWorld, @NotNull final ITeleporter teleporter)
-    {
-        return null;
     }
 
     @Override

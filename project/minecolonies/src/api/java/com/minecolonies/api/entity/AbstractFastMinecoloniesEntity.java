@@ -17,6 +17,7 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.RelativeMovement;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -26,6 +27,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Special abstract minecolonies mob that overrides laggy vanilla behaviour.
@@ -219,13 +221,34 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
         return super.getOnPos(offset);
     }
 
-    /**
-     * Prevent citizens and visitors from travelling to other dimensions through portals.
-     */
+    // Colony records, raid events and path jobs belong to one level. Fabric has no
+    // ITeleporter callback. Portals and direct entity teleports use different vanilla paths.
+    @Override
+    public boolean canChangeDimensions()
+    {
+        return false;
+    }
+
+    @Nullable
+    @Override
+    public Entity changeDimension(@NotNull final ServerLevel destination)
+    {
+        return null;
+    }
+
+    @Override
+    public boolean teleportTo(@NotNull final ServerLevel destination, final double x, final double y, final double z,
+        @NotNull final Set<RelativeMovement> relative, final float yaw, final float pitch)
+    {
+        return destination == level() && super.teleportTo(destination, x, y, z, relative, yaw, pitch);
+    }
+
+    /** @deprecated Kept for callers of the original port. */
+    @Deprecated
     @Nullable
     public Entity changeDimension(@NotNull final ServerLevel serverWorld, @NotNull final ITeleporter teleporter)
     {
-        return null;
+        return changeDimension(serverWorld);
     }
 
     @Override

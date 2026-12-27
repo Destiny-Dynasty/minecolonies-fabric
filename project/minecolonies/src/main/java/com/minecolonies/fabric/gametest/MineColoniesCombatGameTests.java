@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import java.util.Set;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.Entity;
@@ -64,6 +66,24 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         {
             return updateInWaterStateAndDoFluidPushing();
         }
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
+    public void colonyEntitiesStayInTheirDimension(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final ServerLevel nether = level.getServer().getLevel(Level.NETHER);
+        helper.assertTrue(nether != null && nether != level, "Missing destination level");
+        final BlockPos pos = helper.absolutePos(new BlockPos(2, 2, 2));
+        for (final Entity mob : new Entity[] {new ContactCitizen(level), ModEntities.BARBARIAN.create(level)})
+        {
+            helper.assertTrue(mob != null && !mob.canChangeDimensions(), "Colony entity can use portals");
+            helper.assertTrue(mob.changeDimension(nether) == null && !mob.isRemoved(), "Portal detached a colony entity");
+            helper.assertTrue(!mob.teleportTo(nether, 0.5, 80, 0.5, Set.of(), 0, 0) && !mob.isRemoved(), "Cross-level teleport duplicated an entity");
+            helper.assertTrue(mob.teleportTo(level, pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, Set.of(), 0, 0)
+                  && mob.blockPosition().equals(pos), "Same-level recovery teleport was blocked");
+        }
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
