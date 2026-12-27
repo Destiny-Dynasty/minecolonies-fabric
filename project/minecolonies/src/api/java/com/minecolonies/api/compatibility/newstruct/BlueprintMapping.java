@@ -8,6 +8,17 @@ import java.util.*;
 public class BlueprintMapping
 {
     /**
+     * Structurize can supply the anchor's file stem during placement. Persist the same
+     * pack-relative name the asynchronous reader expects, including on old saves.
+     */
+    public static String hutPath(final String path)
+    {
+        if (path == null || path.isBlank()) return "";
+        final String relative = path.replace('\\', '/');
+        return relative.endsWith(".blueprint") ? relative : relative + ".blueprint";
+    }
+
+    /**
      * Maps an old style name to a new style name.
      */
     private static Map<String, String> styleMapping = new HashMap<>();

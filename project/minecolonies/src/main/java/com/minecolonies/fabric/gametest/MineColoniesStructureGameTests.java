@@ -521,18 +521,23 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         final TileEntityColonyBuilding tile = (TileEntityColonyBuilding) world.getBlockEntity(pos);
         final String path = "fundamentals/builder1.blueprint";
         tile.setPackName(Constants.STORAGE_STYLE);
-        tile.setBlueprintPath(path);
+        tile.setBlueprintPath("fundamentals\\builder1");
+        helper.assertTrue(path.equals(tile.getBlueprintPath()), "Anchor stem did not resolve to its blueprint");
         tile.setSchematicName("builder1");
         final var building = (AbstractSchematicProvider) colony.getBuildingManager().addNewBuilding(tile, world);
         tile.setColony(colony);
         tile.setBuilding(building);
         building.setBuildingLevel(1);
         building.cachedRotation = -1;
+        building.setBlueprintPath("fundamentals/builder1");
+        helper.assertTrue(path.equals(building.getBlueprintPath()), "Building stored an extensionless anchor");
         final var state = building.serializeNBT();
         helper.assertTrue(!state.contains(NbtTagConstants.TAG_ROTATION) && building.cachedRotation == -1, "Saving decoded an uncached blueprint");
         tile.setSchematicName("outdated");
         building.setTileEntity(tile);
         helper.assertTrue(tile.isRefreshingSchematic(), "No blueprint was requested when attaching an outdated hut");
+        tile.setBlueprintPath("fundamentals/builder1");
+        helper.assertTrue(tile.isRefreshingSchematic(), "Equivalent stem cancelled pending metadata");
         helper.startSequence().thenWaitUntil(() -> helper.assertTrue(!tile.isRefreshingSchematic(),
           "Asynchronous hut refresh did not finish at " + pos)).thenExecute(() -> {
               helper.assertTrue(!tile.isOutdated() && tile.getSchematicName().equals("builder1"),

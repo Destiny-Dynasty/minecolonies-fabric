@@ -471,13 +471,8 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
             path = BlueprintMapping.getPathMapping("", ((AbstractBlockHut) getBlockState().getBlock()).getBlueprintName()) + "1.blueprint";
         }
 
-        if (!path.endsWith(".blueprint"))
-        {
-            path += ".blueprint";
-        }
-
         this.packMeta = packName == null ? "" : packName;
-        this.path = path == null ? "" : path;
+        this.path = BlueprintMapping.hutPath(path);
 
         if (compound.contains(TAG_BUILDING_TYPE))
         {
@@ -612,8 +607,9 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void setBlueprintPath(final String path)
     {
-        if (!Objects.equals(this.path, path)) cancelPendingBlueprint();
-        this.path = path == null ? "" : path;
+        final String location = BlueprintMapping.hutPath(path);
+        if (!this.path.equals(location)) cancelPendingBlueprint();
+        this.path = location;
     }
 
     @Override
@@ -774,12 +770,13 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
         else requestBlueprint(fallbackPack, fallbackPath);
     }
 
-    private void requestBlueprint(final String packName, final String blueprintPath)
+    private void requestBlueprint(final String packName, final String requestedPath)
     {
+        final String blueprintPath = BlueprintMapping.hutPath(requestedPath);
         if (pendingBlueprint != null && pendingBlueprint.pack().equals(packName) && pendingBlueprint.path().equals(blueprintPath)
               && !pendingBlueprint.result().isCancelled()) return;
         cancelPendingBlueprint();
-        if (packName == null || packName.isBlank() || blueprintPath == null || blueprintPath.isBlank()) return;
+        if (packName == null || packName.isBlank() || blueprintPath.isEmpty()) return;
         pendingBlueprint = new BlueprintRequest(packName, blueprintPath, StructurePacks.getBlueprintFuture(packName, blueprintPath));
     }
 

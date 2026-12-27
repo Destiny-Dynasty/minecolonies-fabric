@@ -511,19 +511,13 @@ public abstract class AbstractBlockHut<B extends AbstractBlockHut<B>> extends Ab
                 }
             }
 
-            final String adjusted = path.replace(".blueprint", "");
-            final String num = adjusted.substring(path.replace(".blueprint", "").length() - 2, adjusted.length() - 1);
-
+            // The final digit of the stem is the level, just as for a schematic upgrade.
+            // Do not take digits from a directory or the penultimate character of the name.
+            final int end = path.endsWith(".blueprint") ? path.length() - ".blueprint".length() : path.length();
+            final int level = end > 0 ? Character.digit(path.charAt(end - 1), 10) : -1;
             building.setStructurePack(pack);
             building.setBlueprintPath(path);
-            try
-            {
-                building.setBuildingLevel(Integer.parseInt(num));
-            }
-            catch (final NumberFormatException ex)
-            {
-                building.setBuildingLevel(1);
-            }
+            building.setBuildingLevel(level > 0 && level <= building.getMaxBuildingLevel() ? level : 1);
 
             building.setIsMirrored(settings.mirror != Mirror.NONE);
             building.onUpgradeComplete(building.getBuildingLevel());

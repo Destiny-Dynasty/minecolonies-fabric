@@ -45,18 +45,19 @@ public final class MineColoniesCreativePlacementGameTests implements FabricGameT
         {
             return List.of();
         }
-        return List.of(test("creative_miner_pretty", BuildToolPlacementMessage.HandlerType.Pretty),
-          test("creative_miner_complete", BuildToolPlacementMessage.HandlerType.Complete));
+        return List.of(test("creative_miner_pretty", BuildToolPlacementMessage.HandlerType.Pretty, 1),
+          test("creative_miner_pretty_2", BuildToolPlacementMessage.HandlerType.Pretty, 2),
+          test("creative_miner_complete", BuildToolPlacementMessage.HandlerType.Complete, 1));
     }
 
-    private static TestFunction test(final String name, final BuildToolPlacementMessage.HandlerType type)
+    private static TestFunction test(final String name, final BuildToolPlacementMessage.HandlerType type, final int tier)
     {
         return new TestFunction("minecolonies_creative", name, FabricGameTest.EMPTY_STRUCTURE, 1200, 0, true,
-          helper -> placeMiner(helper, name, type));
+          helper -> placeMiner(helper, name, type, tier));
     }
 
     private static void placeMiner(final GameTestHelper helper, final String name,
-      final BuildToolPlacementMessage.HandlerType type)
+      final BuildToolPlacementMessage.HandlerType type, final int tier)
     {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Pack loading interrupted");
         final var level = helper.getLevel();
@@ -64,7 +65,9 @@ public final class MineColoniesCreativePlacementGameTests implements FabricGameT
         // silently preserving the existing floor.
         final BlockPos center = helper.absolutePos(new BlockPos(8, 1, 8)).atY(120);
         final BlockPos minerPos = center.offset(32, 0, 32);
-        final var blueprint = StructurePacks.getBlueprint("Pagoda", "fundamentals/miner1.blueprint");
+        final String schematic = "miner" + tier;
+        final String path = "fundamentals/" + schematic + ".blueprint";
+        final var blueprint = StructurePacks.getBlueprint("Pagoda", path);
         blueprint.rotateWithMirror(Rotation.CLOCKWISE_90, Mirror.FRONT_BACK, level);
         final BlockPos origin = minerPos.subtract(blueprint.getPrimaryBlockOffset());
         final var solidPositions = blueprint.getBlockInfoAsList().stream()
@@ -105,7 +108,7 @@ public final class MineColoniesCreativePlacementGameTests implements FabricGameT
               "Visible chunk lookup failed in " + FabricLoader.getInstance().getMappingResolver().getCurrentRuntimeNamespace());
             helper.assertTrue(FabricVanillaCompat.getVisibleChunkKeys(level.getChunkSource()).contains(key),
               "Visible chunk keys omitted the loaded miner chunk");
-            final var message = new BuildToolPlacementMessage(type, "", "Pagoda", "fundamentals/miner1.blueprint",
+            final var message = new BuildToolPlacementMessage(type, "", "Pagoda", path,
               minerPos, Rotation.CLOCKWISE_90, Mirror.FRONT_BACK);
             message.world = level;
             message.player = owner;
@@ -154,14 +157,17 @@ public final class MineColoniesCreativePlacementGameTests implements FabricGameT
             helper.assertTrue(building instanceof BuildingMiner, "Creative placement did not register a mine");
             helper.assertTrue(building.getTileEntity() == level.getBlockEntity(minerPos), "Mine lost its block entity");
             helper.assertTrue("Pagoda".equals(building.getStructurePack()), "Mine lost its selected pack");
-            helper.assertTrue("fundamentals/miner1.blueprint".equals(building.getBlueprintPath()), "Mine lost its path");
-            helper.assertTrue(building.getBuildingLevel() == 1 && building.isBuilt(), "Mine is not built at level one");
+            helper.assertTrue(path.equals(building.getBlueprintPath()), "Mine lost its path");
+            final var hut = (TileEntityColonyBuilding) level.getBlockEntity(minerPos);
+            helper.assertTrue(!hut.isRefreshingSchematic() && path.equals(hut.getBlueprintPath())
+              && schematic.equals(hut.getSchematicName()), "Mine did not resolve its anchor metadata");
+            helper.assertTrue(building.getBuildingLevel() == tier && building.isBuilt(), "Mine is not built at level " + tier);
             helper.assertTrue(building.isMirrored(), "Mine lost its mirror setting");
             final Colony restored = Colony.loadColony(colony.getColonyTag().copy(), level);
             final var restoredMine = restored.getBuildingManager().getBuilding(minerPos);
-            helper.assertTrue(restoredMine instanceof BuildingMiner && restoredMine.getBuildingLevel() == 1,
+            helper.assertTrue(restoredMine instanceof BuildingMiner && restoredMine.getBuildingLevel() == tier,
               "Mine did not survive colony NBT reload");
-            helper.assertTrue("fundamentals/miner1.blueprint".equals(restoredMine.getBlueprintPath()),
+            helper.assertTrue(path.equals(restoredMine.getBlueprintPath()),
               "Mine path did not survive colony NBT reload");
             logSuccess(name);
         });

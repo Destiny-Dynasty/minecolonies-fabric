@@ -139,14 +139,15 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
     @Override
     public void setBlueprintPath(final String path)
     {
-        if (!Objects.equals(this.path, path))
+        final String location = BlueprintMapping.hutPath(path);
+        if (!this.path.equals(location))
         {
             cachedRotation = -1;
             retryRotationAt = 0;
         }
-        this.path = path;
+        this.path = location;
         final var tile = getTileEntity();
-        if (tile != null) tile.setBlueprintPath(path);
+        if (tile != null) tile.setBlueprintPath(location);
         markDirty();
     }
 
@@ -233,7 +234,7 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
         }
 
         this.structurePack = packName;
-        this.path = path;
+        this.path = BlueprintMapping.hutPath(path);
 
         if (structurePack == null || structurePack.isEmpty())
         {
