@@ -1,0 +1,13 @@
+// Use only with -I tools/perf/paths.gradle. Production sources and configurations are unchanged.
+allprojects { p ->
+    p.afterEvaluate {
+        if (p.plugins.hasPlugin('fabric-loom') && new File(p.projectDir, 'tools/perf/TickAgent.java').isFile()) {
+            p.tasks.register('writePerfPaths') {
+                dependsOn 'testClasses'
+                doLast {
+                    new File(p.buildDir, 'perf-runtime.txt').setText(p.sourceSets.test.runtimeClasspath.asPath, 'UTF-8')
+                }
+            }
+        }
+    }
+}

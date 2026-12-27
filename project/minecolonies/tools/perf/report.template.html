@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Rendimiento de MineColonies · Fabric 1.20.1</title>
+<style>
+:root{--ink:#193835;--dim:#475f5d;--line:#d6dfd8;--a:#986135;--b:#00715e;--soft:#eff6f0;--paper:#fcfdfa}
+*{box-sizing:border-box}body{margin:0;background:#f0f3ec;color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1176px;padding-inline:32px;margin:auto}
+header{padding:27px 0 36px;background:#133c36;color:#fff}header>div{display:flex;gap:25px;align-items:center;justify-content:space-between}
+svg{width:85px;flex:none}h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,40px);letter-spacing:-1.35px;line-height:1.2;font-weight:660}
+h2{font-size:21px;letter-spacing:-.55px}small,.over{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:1.6px}
+header .over{color:#b6dbb4;margin:0 0 7px}header p{color:#d3e2dc;margin-top:8px}
+main{padding-bottom:32px}section,.controls{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:21px 24px;margin:16px 0;box-shadow:0 2px 1px #22382f04}
+.controls{display:grid;gap:16px;grid-template-columns:1.45fr .85fr 1.1fr;margin-top:-15px}
+label{display:block;font-size:13px;font-weight:650}select{margin-top:5px;width:100%;padding:9px 11px;border-radius:6px;color:var(--ink);border:1px solid #afc2b6;font:15px "Segoe UI",system-ui;background:white}
+button{font:inherit;color:inherit;cursor:pointer}a{color:#065f54;text-underline-offset:3px}
+:is(button,select,a,summary):focus-visible{outline:3px solid #276ce0;outline-offset:2px}
+.legend,.subhead,.links{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.subhead{justify-content:space-between;margin-bottom:7px}.legend{font-size:14px}
+.legend>span:before{content:"";display:inline-block;width:11px;height:11px;margin-right:7px;border-radius:2px}.legend>span:first-child:before,.first{background:var(--a)}.legend>span:last-child:before,.second{background:var(--b)}
+.muted,footer{color:var(--dim);font-size:14px}.chart{margin-top:16px}
+.bars{display:grid;grid-template-columns:minmax(160px,1.5fr) minmax(110px,4fr) minmax(88px,1fr) minmax(88px,1fr) 90px;align-items:center;gap:13px}
+.barhead{color:var(--dim);font-size:12px;padding:0 13px 7px;font-weight:600}
+.bars>:nth-child(n+3){text-align:right}button.bars{border:1px solid transparent;border-top-color:var(--line);width:100%;background:none;min-height:53px;padding:8px 12px;text-align:left}
+button.bars:hover{background:#f4f7f0}button.bars[aria-pressed=true]{border-color:#6ea497;background:var(--soft);border-radius:6px;position:relative}
+.track{display:grid;gap:4px;background:repeating-linear-gradient(90deg,#dce4dd 0 1px,transparent 1px 25%);padding-block:1px}
+.track span{display:block;height:10px;border-radius:0 2px 2px 0}
+.positive{color:#00664c}.negative{color:#924122}.delta{font-weight:680}
+.caption{padding-top:15px;border-top:1px solid var(--line)}
+.caption p+p{margin-top:5px}.details{overflow-x:auto;margin-top:12px}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:14px;white-space:nowrap}
+td,th{border-bottom:1px solid var(--line);padding:8px 11px}th{background:var(--soft);font-weight:600}
+td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{padding:2px 0 12px}
+.links{margin-bottom:9px;font-size:14px}.links a{font-weight:600}details{margin:8px 0}summary{cursor:pointer;color:#135c50;font-weight:600}
+@media(max-width:760px){
+ main,header>div{padding-inline:14px}section,.controls{padding:15px 13px}.controls{grid-template-columns:1fr 1fr;gap:9px}label:first-child{grid-column:1/-1}
+ svg{display:none}h1{letter-spacing:-.7px}.subhead{gap:3px}.legend{gap:11px}
+ .bars{grid-template-columns:minmax(80px,1fr) 78px 78px 66px;gap:4px;font-size:13px}
+ .bars .track{grid-row:2;grid-column:1/-1;margin:2px 0}.barhead{font-size:11px;padding-inline:6px}.barhead span:nth-child(2){display:none}
+ button.bars{padding:8px 5px}.track span{height:7px}select{font-size:14px;padding:9px 4px}
+}
+@media(max-width:430px){.controls{grid-template-columns:1fr}.bars{grid-template-columns:minmax(68px,1fr) 73px 73px 55px;font-size:12px}.barhead{font-size:11px}.legend{font-size:13px}}
+@media print{body{background:white}section,.controls{break-inside:avoid;box-shadow:none}*{print-color-adjust:exact}.links{display:none}}
+</style>
+</head>
+<body>
+<header><div>
+<div><div class="over">Destiny Dynasty · Fabric 1.20.1</div>
+<h1>Rendimiento de MineColonies</h1>
+<p>Ensayos locales de la rama 1.0.23-port. Elige una prueba y selecciona una fila para ver sus mediciones.</p></div>
+<svg viewBox="0 0 90 78" aria-hidden="true"><path d="M2 53 45 31 88 53 45 75Z" fill="#80b597"/><path d="M2 53 45 75V78L2 56Z" fill="#538871"/>
+<path d="M19 55V27L44 15V66Z" fill="#e0bd84"/><path d="M44 66V17L70 29V54Z" fill="#fbdfaa"/><path d="M26 59V39L36 44V64Z" fill="#73432b"/><path d="M53 54V44L62 40V50Z" fill="#356d66"/><path d="M13 29 30 4 51 24 49 45Z" fill="#cd7344"/><path d="M30 4 56 0 79 25 49 45Z" fill="#ef9b57"/><path d="M13 29 49 45 79 25V30L49 50 13 34Z" fill="#713f2b"/></svg>
+</div></header>
+<main>
+<div class="controls">
+<label>Prueba<select id="dataset"></select></label>
+<label>Hilo<select id="side"></select></label>
+<label>Medida<select id="metric"></select></label>
+</div>
+<section aria-labelledby="heading">
+<div class="subhead"><h2 id="heading"></h2><div class="legend"><span id="left"></span><span id="right"></span></div></div>
+<p class="muted" id="context"></p>
+<div class="chart">
+<div class="bars barhead" aria-hidden="true"><span>Escenario</span><span id="axis"></span><span>Referencia</span><span>Prueba</span><span>Cambio</span></div>
+<div id="rows"></div>
+</div>
+<div class="caption muted"><p id="metricNote"></p><p>Las barras parten de cero. Los valores son medianas por versión y el cambio es la mediana de las diferencias porcentuales por pareja. Si la referencia es cero, el porcentaje queda sin calcular.</p></div>
+</section>
+<section aria-labelledby="detail" aria-live="polite">
+<div class="subhead"><h2 id="detail"></h2><span id="count" class="muted"></span></div>
+<div class="details"><table><thead><tr><th scope="col">Ejecución</th><th scope="col">Valor</th><th scope="col">Muestras</th><th id="rate" scope="col"></th><th scope="col">CPU equipo</th><th scope="col">RAM libre mín.</th><th scope="col">SHA-256 inicial</th></tr></thead><tbody id="results"></tbody></table></div>
+<p class="muted" id="pairNote"></p>
+</section>
+<footer>
+<div class="links"><a id="source">Abrir CSV de esta prueba</a><a href="DATOS.md">Guía de columnas</a><a href="REVISION.md">Cambios de IA</a><a href="EVENTOS.md">Control del bus</a><a href="../../PERFORMANCE_1.0.23.md">Informe completo</a></div>
+<p>Máquina compartida y procesos aislados. Los resultados abarcan varias compilaciones de desarrollo. La memoria asignada mide objetos creados durante la ejecución. El equipo puede liberar esos objetos después.</p>
+</footer>
+</main>
+<script>
+"use strict";
+const data=/*PAIRED_DATA*/;
+const el=id=>document.getElementById(id);
+const names={"0i":"Sin ciudadanos","10i":"10 en reposo","10w":"10 en marcha","50i":"50 en reposo","50w":"50 en marcha","100i":"100 en reposo","100w":"100 en marcha","100t":"300 trayectos",raid:"8 guardias",jobs:"4 constructores",empty:"Mundo vacío",pop:"4 colonias",town:"Poblado",crowd:"48 entidades",away:"Vista lejana",extra:"Escena final"};
+const notes={
+ "poblacion":"El escenario de marcha cambia el destino de cada ciudadano cada 120 ticks. Consulta también los viajes completos.",
+ "clientes-colonia":"Población real en un cliente con servidor integrado. Cámara fija, 1280 × 720, límite de 90 FPS y distancias de 10 y 5 chunks.",
+ "nombres":"Mismo JAR en ambos lados. Se cambia la opción alwaysrendernametag del servidor al generar la partida. Compara también las entidades cargadas.",
+ "viajes":"100 ciudadanos completan tres recorridos cada uno. El límite es de 320 ticks para alcanzar cada extremo.",
+ "oficios":"Cuatro órdenes de construcción y ocho entregas. El seguimiento del trabajo se mantiene hasta terminar la obra.",
+ "incursion":"Incursión de 24 bárbaros. Los guardias deben sobrevivir y despejar la zona.",
+ "poblacion-debug":"Registro de IA habilitado. Las comparaciones usan las parejas completas. La captura adicional sin pareja queda en el CSV."
+};
+const $dataset=el("dataset"),$side=el("side"),$metric=el("metric");
+const metrics={
+ threadBytes:["Asignaciones del hilo","B",0,-1],ms50:["Duración p50","ms",3,-1],ms95:["Duración p95","ms",3,-1],ms99:["Duración p99","ms",3,-1],
+ interval99:["Intervalo p99","ms",3,-1],rate:["Frecuencia","",2,1],cpuMs:["CPU del hilo","ms",3,-1],processCores:["CPU del proceso","núcleos",3,-1],
+ threadMsIncludingGaps:["CPU del hilo con intervalos","ms",3,-1],workerCpuMsPerTick:["CPU de rutas","ms",3,-1],
+ workerBytesPerTick:["Asignaciones de rutas","B",0,-1],paths:["Búsquedas de ruta","",0,0],
+ tracked:["Entidades de ciudadanos en el cliente","",0,0],roster:["Ciudadanos en el padrón del cliente","",0,0],
+ permanent:["Nombres permanentes","",0,0],interactions:["Ciudadanos con avisos disponibles","",0,0],
+ active:["Residentes activos en el cliente","",0,0],alive:["Ciudadanos vivos en el servidor","",0,0],
+ issued:["Órdenes de movimiento","",0,0],reached:["Destinos alcanzados","",0,1],
+ meters:["Distancia observada","bloques",0,0],goals:["Tareas locales de IA","",0,0],delivery50:["Entrega p50","ticks",0,-1],deliveryMax:["Entrega más lenta","ticks",0,-1],
+ blocks:["Bloques colocados","",0,1],deliveries:["Entregas","",0,1],workTicks:["Trabajo completo","ticks",0,-1],
+ travel50:["Viaje p50","ticks",0,-1],travel95:["Viaje p95","ticks",0,-1],travel99:["Viaje p99","ticks",0,-1],
+ arrived:["Viajes completados","",0,1],timeouts:["Viajes caducados","",0,-1],clearedBy:["Fin de incursión","ticks",0,-1],enemies:["Enemigos restantes","",0,-1],
+ sentB:["Bytes enviados","B",0,0],encodedB:["Bytes codificados","B",0,0],encodes:["Codificaciones","",0,0],sends:["Envíos","",0,0],
+ bytesPerEvent:["Asignaciones por evento","B",2,-1],posts:["Eventos publicados","",2,0],busBytes:["Asignaciones del bus","B",0,-1],busUs:["Tiempo en el bus","µs",2,-1],
+ gcMs:["Tiempo de GC","ms",0,-1],gcCount:["Recolecciones","",0,-1],
+ pcCpuMean:["Carga media del equipo","%",1,0],pcCpuMax:["Carga máxima observada del equipo","%",1,0],
+ pcFreeMinGiB:["RAM libre mínima del equipo","GiB",2,0]
+};
+function option(select,key,label){select.add(new Option(label,key))}
+function num(n,places=1){
+ return n==null || !Number.isFinite(n)?"—":n.toLocaleString("es-ES",{maximumFractionDigits:places,useGrouping:"always"});
+}
+function median(numbers){
+ if(!numbers.length || !numbers.every(Number.isFinite))return null;
+ const sorted=numbers.slice().sort((a,b)=>a-b);
+ const mid=Math.floor(numbers.length/2);
+ return sorted.length%2?sorted[mid]:(sorted[mid]+sorted[mid-1])/2;
+}
+function cell(parent,tag,value,cls){
+ const box=document.createElement(tag);
+ if(value!=null)box.textContent=value;
+ if(cls)box.className=cls;
+ parent.append(box);
+ return box;
+}
+let current="";
+function rows(){return data[$dataset.value].rows.filter(r=>r.side===$side.value)}
+function switchTest(){
+ const choice=$side.value;
+ $side.replaceChildren();
+ const sides=new Set(data[$dataset.value].rows.map(r=>r.side));
+ for(const side of ["server","client"])if(sides.has(side))option($side,side,side==="client"?"Cliente":"Servidor");
+ if(sides.has(choice))$side.value=choice;
+ if(["clientes-colonia","nombres"].includes($dataset.value))$side.value="client";
+ current="";
+ switchSide(true);
+}
+function switchSide(reset){
+ const previous=$metric.value;
+ const seen=rows();
+ $metric.replaceChildren();
+ for(const [id,m] of Object.entries(metrics)){
+   if(seen.length && seen.every(r=>Number.isFinite(r.a[id])&&Number.isFinite(r.b[id]))){
+     if($side.value==="client" && ["workerBytesPerTick","workerCpuMsPerTick","paths"].includes(id))continue;
+     if($side.value==="server" && ["tracked","roster","active","goals","permanent","interactions"].includes(id))continue;
+     option($metric,id,m[0]);
+   }
+ }
+ const def=$dataset.value.startsWith("bus-")?"bytesPerEvent":"threadBytes";
+ $metric.value=(!reset && Array.from($metric.options).some(o=>o.value===previous))?previous:def;
+ draw();
+}
+function draw(){
+ const group=$dataset.value, list=rows(), key=$metric.value, client=$side.value==="client", event=group.startsWith("bus-");
+ const [title,units,digits,sign]=metrics[key];
+ const moment=client?"fotograma":"tick";
+ const unit=key==="rate"?(client?"FPS":"TPS"):units;
+ const labelA=group.endsWith("-1.0.1")?"1.0.1":"1.0.22";
+ const labelB=event?"Mismo JAR con el bus nuevo":"Rama 1.0.23";
+ el("left").textContent=group==="nombres"?"Nombres permanentes":labelA;
+ el("right").textContent=group==="nombres"?"Sin nombres permanentes":labelB;
+ const per=["threadBytes","cpuMs","threadMsIncludingGaps","workerCpuMsPerTick","workerBytesPerTick","posts","busBytes","busUs"].includes(key);
+ el("heading").textContent=title+(per?" por "+moment:"")+(unit?" ("+unit+")":"");
+ el("context").textContent=notes[group]||"Solo se sustituye el código de reparto de eventos. Se conservan los receptores y la política de cancelación de cada versión.";
+ el("axis").textContent=client?"Cliente":"Servidor";
+ el("source").href=group+".csv";
+ const table=el("rows");table.replaceChildren();
+ const groups=[...new Set(list.map(r=>r.scene))].map(scene=>{
+    const cases=list.filter(v=>v.scene===scene);
+    const a=median(cases.map(v=>v.a[key])), b=median(cases.map(v=>v.b[key]));
+    const diff=median(cases.map(v=>v.a[key]?100*(v.b[key]/v.a[key]-1):null));
+    return {scene,cases,a,b,diff};
+ });
+ const scale=Math.max(...groups.map(v=>Math.max(v.a,v.b)))||1;
+ if(!groups.some(v=>v.scene===current))current=groups.at(-1).scene;
+ for(const point of groups){
+   const {scene,cases,a,b,diff}=point;
+   const row=cell(table,"button",null,"bars");
+   row.type="button";
+   row.setAttribute("aria-pressed",String(scene===current));
+   row.setAttribute("aria-controls","results");
+   cell(row,"span",names[scene]||scene);
+   const track=cell(row,"span",null,"track");
+   track.setAttribute("aria-hidden","true");
+   cell(track,"span",null,"first").style.width=100*a/scale+"%";
+   cell(track,"span",null,"second").style.width=100*b/scale+"%";
+   cell(row,"span",num(a,digits));
+   cell(row,"span",num(b,digits));
+   const direction=sign*(diff||0);
+   cell(row,"span",diff==null?"—":(diff>0?"+":"")+num(diff,2)+" %","delta "+(direction>0?"positive":direction<0?"negative":""));
+   function select(){
+      current=scene;
+      for(const r of table.children)r.setAttribute("aria-pressed",String(r===row));
+      el("detail").textContent=(names[scene]||scene)+" · "+title;
+      el("count").textContent=cases.length+(cases.length===1?" pareja":" parejas");
+      el("rate").textContent=client?"FPS":"TPS";
+      const body=el("results");
+      body.replaceChildren();
+      for(const c of cases){
+        for(const arm of [c.a,c.b]){
+          const tr=cell(body,"tr");
+          cell(tr,"td",arm.run);
+          cell(tr,"td",num(arm[key],digits)+(unit?" "+unit:""));
+          cell(tr,"td",num(arm.samples,0));
+          cell(tr,"td",num(arm.rate,2));
+          cell(tr,"td",arm.pcCpuMean==null?"—":num(arm.pcCpuMean)+" %");
+          cell(tr,"td",arm.pcFreeMinGiB==null?"—":num(arm.pcFreeMinGiB,2)+" GiB");
+          cell(tr,"td",arm.hash||"Ver control");
+        }
+      }
+      el("pairNote").textContent=event?"La tabla de controles del bus recoge las huellas completas de ambas versiones.":"Las filas alternan la referencia y el cambio para cada pareja. El orden real de arranque alternó entre tandas.";
+   }
+   row.addEventListener("click",select);
+   if(scene===current)select();
+ }
+ const messages={
+  rate:"El servidor tiene un límite de 20 TPS y el cliente de 90 FPS.",
+  interval99:"Incluye la espera entre llamadas. Un servidor estable dedica un intervalo de unos 50 ms a cada tick.",
+  paths:"Los recuentos cubren toda la ventana. Interprétalos junto a las llegadas y los tiempos de viaje.",
+  reached:"Se cuentan llegadas a menos de 1,5 bloques del destino. Las órdenes periódicas pueden cambiar antes de llegar.",
+  bytesPerEvent:"Los bytes de cada envío incluyen el trabajo de los receptores.",
+  sentB:"Se mide el contenido del canal antes de la compresión del transporte.",
+  tracked:"El cliente tiene las entidades a disposición del renderizador. Algunas pueden estar fuera del campo de visión.",
+  permanent:"Se consulta el indicador del nombre en cada ciudadano cargado. El número de nombres que caben en pantalla puede ser menor.",
+  interactions:"Estas interacciones están disponibles en la vista del cliente. La columna no mide cuántos iconos se llegaron a dibujar.",
+  roster:"La vista de la colonia recibe el padrón por red. Es independiente de las entidades cargadas.",
+  goals:"Las tareas de decisión se ejecutan en el servidor. Comprueba también el padrón y las entidades cargadas por el cliente.",
+  active:"Se cuenta el indicador de actividad de cada residente en el cliente. La IA del servidor se evalúa por separado.",
+  pcCpuMean:"Incluye el resto de procesos de la máquina durante la medición.",
+  pcCpuMax:"Muestra más alta del equipo compartido. Un pico ajeno a la partida puede afectar a los tiempos.",
+  pcFreeMinGiB:"Mínimo de memoria física libre en las lecturas de la máquina. Incluye los demás procesos.",
+  workerCpuMsPerTick:"Suma de CPU de los hilos de rutas durante la ventana, repartida entre los ticks.",
+  threadMsIncludingGaps:"Incluye el trabajo del hilo entre llamadas. La CPU se reparte entre las observaciones de la ventana.",
+  cpuMs:"El reloj de CPU tiene resolución limitada en los ticks muy cortos.",
+  processCores:"Se divide el tiempo de CPU de la JVM entre la duración de la ventana."
+ };
+ el("metricNote").textContent=messages[key]||"Todas las filas usan la misma escala dentro de esta vista. Consulta los conteos de progreso para interpretar los tiempos.";
+}
+for(const [key,group] of Object.entries(data))option($dataset,key,group.label);
+$dataset.addEventListener("change",switchTest);
+$side.addEventListener("change",()=>switchSide(false));
+$metric.addEventListener("change",draw);
+switchTest();
+</script>
+</body>
+</html>
