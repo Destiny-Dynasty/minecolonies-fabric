@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.entity.ExperienceOrb;
+import com.minecolonies.coremod.util.ExperienceUtils;
+import com.minecolonies.coremod.colony.jobs.JobChickenHerder;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingTownHall;
 import net.minecraft.world.item.MapItem;
 import net.minecraft.world.item.crafting.ShapedRecipe;
@@ -1631,6 +1634,116 @@ public final class MineColoniesGameTests implements FabricGameTest
         }
         helper.assertTrue(inventory.getStackInSlot(1).is(Items.BLUE_WOOL) && inventory.getStackInSlot(1).getCount() == 1,
           "Shepherd lost wool or collected the wrong color");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_partial_pickups")
+    public void partialDropsKeepExactlyOneRemainder(final GameTestHelper helper)
+    {
+        final var setup = assignHerder(helper, ModBlocks.blockHutShepherd, "shepherd");
+        final var worker = setup.worker();
+        final var inventory = worker.getInventoryCitizen();
+        final var pickup = worker.getCitizenItemHandler();
+        for (int slot = 0; slot < inventory.getSlots(); ++slot) inventory.setStackInSlot(slot, new ItemStack(Items.STONE, 64));
+
+        final var drop = new ItemEntity(helper.getLevel(), worker.getX(), worker.getY(), worker.getZ(), new ItemStack(Items.STONE, 5));
+        helper.getLevel().addFreshEntity(drop);
+        drop.setNoPickUpDelay();
+        pickup.tryPickupItemEntity(drop);
+        helper.assertTrue(drop.isAlive() && drop.getItem().getCount() == 5, "Full inventory lost the drop");
+        inventory.extractItem(0, 2, false);
+        drop.setDefaultPickUpDelay();
+        pickup.pickupItems();
+        helper.assertTrue(drop.getItem().getCount() == 5 && inventory.getStackInSlot(0).getCount() == 62, "Ignored pickup delay");
+        drop.setNoPickUpDelay();
+        pickup.pickupItems();
+        pickup.pickupItems();
+        helper.assertTrue(drop.isAlive() && drop.getItem().getCount() == 3 && inventory.getStackInSlot(0).getCount() == 64,
+          "Partial insertion did not update the original item entity");
+        inventory.setStackInSlot(1, ItemStack.EMPTY);
+        pickup.tryPickupItemEntity(drop);
+        pickup.tryPickupItemEntity(drop);
+        helper.assertTrue(drop.isRemoved() && inventory.getStackInSlot(1).getCount() == 3, "Removed drop was collected twice");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_chicken_pickups")
+    public void apprenticeCanRetryEggsAndIgnoreUnreachableDrops(final GameTestHelper helper)
+    {
+        final var setup = assignHerder(helper, ModBlocks.blockHutChickenHerder, "chickenfarmer");
+        final var worker = setup.worker();
+        final var ai = setup.citizen().getJob(JobChickenHerder.class).getWorkerAI();
+        final var inventory = worker.getInventoryCitizen();
+        final var pickup = worker.getCitizenItemHandler();
+        setup.citizen().getCitizenSkillHandler().init(1);
+        final var drop = new ItemEntity(helper.getLevel(), worker.getX(), worker.getY(), worker.getZ(), new ItemStack(Items.EGG, 3));
+        helper.getLevel().addFreshEntity(drop);
+        helper.spawn(EntityType.CHICKEN, new BlockPos(7, 1, 3));
+        drop.setNeverPickUp();
+        helper.assertTrue(ai.decideWhatToDo() != AIWorkerState.HERDER_PICKUP, "Herder chose a permanent drop");
+        drop.setNoPickUpDelay();
+        helper.assertTrue(ai.decideWhatToDo() == AIWorkerState.HERDER_PICKUP, "Herder ignored a collectible egg");
+        setup.citizen().getRandom().setSeed(0);
+        pickup.tryPickupItemEntity(drop);
+        helper.assertTrue(drop.isAlive() && inventory.isEmpty(), "Failed skill check destroyed a stack of eggs");
+        for (int attempt = 0; attempt < 32 && drop.isAlive(); ++attempt) pickup.tryPickupItemEntity(drop);
+        helper.assertTrue(drop.isRemoved() && inventory.getStackInSlot(0).is(Items.EGG) && inventory.getStackInSlot(0).getCount() == 3,
+          "Low level worker could never collect eggs");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_skill_limits")
+    public void exactExperienceAndTrainingLimitsSurviveReload(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var data = setup.citizen();
+        final var skills = data.getCitizenSkillHandler();
+        skills.init(1);
+        skills.addXpToSkill(Skill.Focus, ExperienceUtils.getXPNeededForNextLevel(1), data);
+        helper.assertTrue(skills.getLevel(Skill.Focus) == 2 && skills.getTotalXP() == 0, "Exact threshold did not commit level two");
+        skills.read(skills.write());
+        helper.assertTrue(skills.getLevel(Skill.Focus) == 2 && skills.getTotalXP() == 0, "Reload reverted an exact level-up");
+        helper.assertTrue(data.getHomeBuilding() == null, "Skill limit fixture unexpectedly has a home");
+        skills.addXpToSkill(Skill.Focus, Double.MAX_VALUE, data);
+        helper.assertTrue(skills.getLevel(Skill.Focus) == 10 && Double.isFinite(skills.getTotalXP()), "Single award exceeded the housing limit");
+        final CompoundTag incomplete = skills.write();
+        final var entries = incomplete.getList(NbtTagConstants.TAG_LEVEL_MAP, net.minecraft.nbt.Tag.TAG_COMPOUND);
+        entries.clear();
+        final var invalid = new CompoundTag();
+        invalid.putInt(NbtTagConstants.TAG_SKILL, -1);
+        entries.add(invalid);
+        skills.read(incomplete);
+        helper.assertTrue(skills.getSkills().size() == Skill.values().length && skills.getLevel(Skill.Focus) == 1,
+          "A partial skill record inherited stale values or left gaps");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_merged_orbs")
+    public void experiencePickupPreservesMergedValueAndRequiresAJob(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var data = setup.citizen();
+        data.setSaturation(10);
+        final var worker = data.getEntity().orElseThrow();
+        final var handler = worker.getCitizenExperienceHandler();
+        final var skills = data.getCitizenSkillHandler();
+        skills.init(1);
+        handler.addExperience(3.0D / 2.5D);
+        final double expected = skills.getTotalXP();
+        skills.init(1);
+        final var orb = new ExperienceOrb(helper.getLevel(), worker.getX(), worker.getY() + worker.getEyeHeight() * 0.5D, worker.getZ(), 1);
+        orb.count = 3;
+        orb.tickCount = 10;
+        helper.getLevel().addFreshEntity(orb);
+        handler.gatherXp();
+        helper.assertTrue(expected > 0 && orb.isRemoved() && Math.abs(skills.getTotalXP() - expected) < 1e-6,
+          "Merged orb credit differed from three units, expected=" + expected + " got=" + skills.getTotalXP());
+        setup.builder().getFirstModuleOccurance(WorkerBuildingModule.class).removeCitizen(data);
+        final var other = new ExperienceOrb(helper.getLevel(), worker.getX(), worker.getY() + worker.getEyeHeight() * 0.5D, worker.getZ(), 1);
+        other.tickCount = 10;
+        helper.getLevel().addFreshEntity(other);
+        handler.gatherXp();
+        helper.assertTrue(other.isAlive(), "Unassigned citizen consumed XP");
         helper.succeed();
     }
 
