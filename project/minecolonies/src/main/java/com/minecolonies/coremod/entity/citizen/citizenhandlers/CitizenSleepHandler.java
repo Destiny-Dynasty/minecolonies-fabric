@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.citizen.citizenhandlers;
 
+import net.minecraft.world.level.Level;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
@@ -87,22 +88,53 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
         citizen.getEntityData().set(DATA_IS_ASLEEP, isAsleep);
     }
 
-    /**
-     * Attempts a sleep interaction with the citizen and the given bed.
-     *
-     * @param bedLocation The possible location to sleep.
-     */
+    /** Verify a complete, loaded pair before a citizen approaches or occupies it. */
+    public static boolean isFreeBed(final Level level, final BlockPos pos)
+    {
+        if (level == null || pos == null || !level.hasChunkAt(pos)) return false;
+        final BlockState state = level.getBlockState(pos);
+        if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD
+              || state.getValue(BedBlock.OCCUPIED)) return false;
+        final BlockPos feet = pos.relative(state.getValue(BedBlock.FACING).getOpposite());
+        if (!level.hasChunkAt(feet)) return false;
+        final BlockState foot = level.getBlockState(feet);
+        return foot.is(state.getBlock()) && foot.getValue(BedBlock.PART) == BedPart.FOOT
+                 && foot.getValue(BedBlock.FACING) == state.getValue(BedBlock.FACING) && !foot.getValue(BedBlock.OCCUPIED);
+    }
+
+    /** Update both halves without requesting missing chunks or touching an unrelated bed. */
+    public static boolean setBedOccupation(final Level level, final BlockPos pos, final boolean occupied)
+    {
+        if (level == null || !level.hasChunkAt(pos)) return false;
+        final BlockState state = level.getBlockState(pos);
+        if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD) return true;
+        final BlockPos feet = pos.relative(state.getValue(BedBlock.FACING).getOpposite());
+        if (!level.hasChunkAt(feet)) return false;
+        if (!occupied)
+        {
+            for (final var player : level.players())
+            {
+                if (player.isSleeping() && pos.equals(player.getSleepingPos().orElse(null))) return true;
+            }
+        }
+        if (state.getValue(BedBlock.OCCUPIED) != occupied) level.setBlock(pos, state.setValue(BedBlock.OCCUPIED, occupied), 3);
+        final BlockState foot = level.getBlockState(feet);
+        if (foot.is(state.getBlock()) && foot.getValue(BedBlock.PART) == BedPart.FOOT
+              && foot.getValue(BedBlock.FACING) == state.getValue(BedBlock.FACING) && foot.getValue(BedBlock.OCCUPIED) != occupied)
+        {
+            level.setBlock(feet, foot.setValue(BedBlock.OCCUPIED, occupied), 3);
+        }
+        return true;
+    }
+
     @Override
     public boolean trySleep(final BlockPos bedLocation)
     {
-        final BlockState state = WorldUtil.isEntityBlockLoaded(citizen.level(), bedLocation) ? citizen.level().getBlockState(bedLocation) : null;
-        final boolean isBed = com.minecolonies.fabric.compat.FabricVanillaCompat.isBed(state, citizen.level(), bedLocation, citizen);
-
-        if (!isBed)
-        {
-            return false;
-        }
-
+        if (isAsleep()) return bedLocation.equals(getBedLocation());
+        if (citizen.getCitizenData() == null || !WorldUtil.isEntityBlockLoaded(citizen.level(), bedLocation)
+              || !isFreeBed(citizen.level(), bedLocation)) return false;
+        final BlockState state = citizen.level().getBlockState(bedLocation);
+        setBedOccupation(citizen.level(), bedLocation, true);
 
         citizen.setPose(Pose.SLEEPING);
         citizen.getNavigation().stop();
@@ -113,7 +145,7 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
         citizen.setPos(((double) bedLocation.getX() + xOffset),
           (double) bedLocation.getY() + 0.6875D,
           ((double) bedLocation.getZ() + zOffset));
-        citizen.setSleepingPos(bedLocation);
+        citizen.setSleepingPos(bedLocation.immutable());
 
         citizen.setDeltaMovement(Vec3.ZERO);
         citizen.hasImpulse = true;
@@ -127,9 +159,9 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
 
         if (citizen.getCitizenData() != null)
         {
-            citizen.getCitizenData().setBedPos(bedLocation);
+            citizen.getCitizenData().setBedPos(bedLocation.immutable());
         }
-        citizen.getEntityData().set(DATA_BED_POS, bedLocation);
+        citizen.getEntityData().set(DATA_BED_POS, bedLocation.immutable());
 
         citizen.getCitizenData().getColony().getCitizenManager().onCitizenSleep();
 
@@ -142,18 +174,19 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
     @Override
     public void onWakeUp()
     {
+        final boolean asleep = isAsleep();
+        final boolean admitted = citizen.getCitizenDiseaseHandler().sleepsAtHospital();
         citizen.getCitizenDiseaseHandler().leaveHospital();
-        notifyCitizenHandlersOfWakeUp();
-
-        //Only do this if he really sleeps
-        if (isAsleep())
+        if (asleep)
         {
+            final BlockPos bed = getBedLocation();
+            if (!admitted && !BlockPos.ZERO.equals(bed)) setBedOccupation(citizen.level(), bed, false);
             spawnCitizenFromBed();
         }
-
         citizen.setPose(Pose.STANDING);
         citizen.clearSleepingPos();
         setIsAsleep(false);
+        if (asleep) notifyCitizenHandlersOfWakeUp();
     }
 
     private void notifyCitizenHandlersOfWakeUp()
@@ -177,7 +210,7 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
     private void spawnCitizenFromBed()
     {
         final BlockPos spawn;
-        final BlockState bedState = getBedLocation().equals(BlockPos.ZERO) || !citizen.level().hasChunkAt(getBedLocation())
+        final BlockState bedState = getBedLocation().equals(BlockPos.ZERO) || citizen.blockPosition().distSqr(getBedLocation()) > 9 || !citizen.level().hasChunkAt(getBedLocation())
                                       ? null : citizen.level().getBlockState(getBedLocation());
         if (bedState != null && bedState.getBlock() instanceof BedBlock)
         {
@@ -259,7 +292,7 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
         }
 
         // Additional distance for miners
-        if (citizen.getCitizenData().getJob() instanceof JobMiner && citizen.getCitizenData().getWorkBuilding().getPosition().getY() - 20 > citizenPos.getY())
+        if (citizen.getCitizenData().getJob() instanceof JobMiner && citizen.getCitizenData().getWorkBuilding() != null && citizen.getCitizenData().getWorkBuilding().getPosition().getY() - 20 > citizenPos.getY())
         {
             final BlockPos workPos = citizen.getCitizenData().getWorkBuilding().getID();
             additionalDist = (int) BlockPosUtil.getDistance2D(citizenPos, workPos) + Math.abs(citizenPos.getY() - workPos.getY()) * 3;

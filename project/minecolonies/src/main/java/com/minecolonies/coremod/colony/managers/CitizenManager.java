@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSleepHandler;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingHospital;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import com.minecolonies.api.MinecoloniesAPIProxy;
@@ -130,6 +131,7 @@ public class CitizenManager implements ICitizenManager
      * Whether all citizens excluding guards are sleeping
      */
     private boolean areCitizensSleeping;
+    private int awakeCitizenId;
 
     /**
      * Creates the Citizenmanager for a colony.
@@ -377,6 +379,11 @@ public class CitizenManager implements ICitizenManager
 
         // IDs are reused. A stale removal must not evict a different citizen.
         if (citizens.get(citizen.getId()) != citizen) return;
+        final ICitizenData resident = (ICitizenData) citizen;
+        if (resident.isAsleep() && !BlockPos.ZERO.equals(resident.getBedPos()))
+        {
+            CitizenSleepHandler.setBedOccupation(colony.getWorld(), resident.getBedPos(), false);
+        }
         citizens.remove(citizen.getId());
         // Includes guards and administrative removals. Notify once before recycling this ID.
         for (final ICitizenData relative : citizens.values()) relative.onDeath(citizen.getId());
@@ -674,20 +681,19 @@ public class CitizenManager implements ICitizenManager
     @Override
     public void onCitizenSleep()
     {
-        for (final ICitizenData citizenData : citizens.values())
+        if (areCitizensSleeping) return;
+        final ICitizenData awake = citizens.get(awakeCitizenId);
+        if (awake != null && !awake.isAsleep() && !(awake.getJob() instanceof AbstractJobGuard<?>)) return;
+        for (final ICitizenData data : getCitizenSnapshot())
         {
-            if (!(citizenData.isAsleep() || citizenData.getJob() instanceof AbstractJobGuard))
+            if (!data.isAsleep() && !(data.getJob() instanceof AbstractJobGuard<?>))
             {
+                awakeCitizenId = data.getId();
                 return;
             }
         }
-
-        if (!this.areCitizensSleeping)
-        {
-            MessageUtils.format(ALL_CITIZENS_ARE_SLEEPING).sendTo(colony).forAllPlayers();
-        }
-
-        this.areCitizensSleeping = true;
+        areCitizensSleeping = true;
+        MessageUtils.format(ALL_CITIZENS_ARE_SLEEPING).sendTo(colony).forAllPlayers();
     }
 
     @Override

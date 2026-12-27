@@ -1,7 +1,9 @@
 package com.minecolonies.coremod.colony.buildings.modules;
 
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.entity.LivingEntity;
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSleepHandler;
 import com.minecolonies.api.colony.buildings.modules.*;
-import com.minecolonies.api.util.WorldUtil;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -28,10 +30,13 @@ public class BedHandlingModule extends AbstractBuildingModule implements IModule
      */
     @NotNull
     private final Set<BlockPos> bedList = new HashSet<>();
+    private List<BlockPos> snapshot;
 
     @Override
     public void deserializeNBT(final CompoundTag compound)
     {
+        bedList.clear();
+        snapshot = null;
         final ListTag bedTagList = compound.getList(TAG_BEDS, Tag.TAG_COMPOUND);
         for (int i = 0; i < bedTagList.size(); ++i)
         {
@@ -66,7 +71,7 @@ public class BedHandlingModule extends AbstractBuildingModule implements IModule
                 registrationPosition = registrationPosition.relative(blockState.getValue(BedBlock.FACING));
             }
 
-            bedList.add(registrationPosition);
+            if (bedList.add(registrationPosition.immutable())) snapshot = null;
         }
     }
 
@@ -76,27 +81,36 @@ public class BedHandlingModule extends AbstractBuildingModule implements IModule
         return new ArrayList<>(bedList);
     }
 
-    @Override
-    public void onWakeUp()
+    public boolean containsBed(final BlockPos pos)
+    {
+        return bedList.contains(pos);
+    }
+
+    /** Repair pre-existing abandoned reservations once when this hut's beds are first requested. */
+    public List<BlockPos> bedsForSleep()
+    {
+        if (snapshot == null)
+        {
+            snapshot = List.copyOf(bedList);
+            for (final BlockPos pos : snapshot) releaseAbandonedBed(pos);
+        }
+        return snapshot;
+    }
+
+    private void releaseAbandonedBed(final BlockPos pos)
     {
         final Level world = building.getColony().getWorld();
-        if (world == null)
+        if (world == null || world.isClientSide || !world.hasChunkAt(pos)) return;
+        final BlockState state = world.getBlockState(pos);
+        if (!(state.getBlock() instanceof BedBlock) || !state.getValue(BedBlock.OCCUPIED)) return;
+        for (final var resident : building.getAssignedCitizenSnapshot())
         {
-            return;
+            if (resident.isAsleep() && pos.equals(resident.getBedPos())) return;
         }
-
-        for (final BlockPos pos : bedList)
+        if (world.getEntitiesOfClass(LivingEntity.class, new AABB(pos).inflate(1),
+              entity -> entity.isSleeping() && pos.equals(entity.getSleepingPos().orElse(null))).isEmpty())
         {
-            if (WorldUtil.isBlockLoaded(world, pos))
-            {
-                final BlockState state = world.getBlockState(pos);
-                if (state.getBlock() instanceof BedBlock
-                      && state.getValue(BedBlock.OCCUPIED)
-                      && state.getValue(BedBlock.PART).equals(BedPart.HEAD))
-                {
-                    world.setBlock(pos, state.setValue(BedBlock.OCCUPIED, false), 0x03);
-                }
-            }
+            CitizenSleepHandler.setBedOccupation(world, pos, false);
         }
     }
 

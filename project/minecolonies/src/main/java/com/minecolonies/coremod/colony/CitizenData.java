@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.coremod.colony.buildings.modules.BedHandlingModule;
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSleepHandler;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.CitizenNameFile;
 import com.minecolonies.api.colony.ICitizenData;
@@ -719,6 +721,18 @@ public class CitizenData implements ICitizenData
             homeBuilding.getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(this);
         }
 
+        if (homeBuilding != null && homeBuilding != building && isAsleep()
+              && homeBuilding.hasModule(BedHandlingModule.class)
+              && homeBuilding.getFirstModuleOccurance(BedHandlingModule.class).containsBed(bedPos))
+        {
+            final var live = getEntity().orElse(null);
+            if (live != null) live.getCitizenSleepHandler().onWakeUp();
+            else
+            {
+                CitizenSleepHandler.setBedOccupation(colony.getWorld(), bedPos, false);
+                setAsleep(false);
+            }
+        }
         homeBuilding = building;
         markDirty(0);
 
@@ -727,7 +741,7 @@ public class CitizenData implements ICitizenData
             getEntity().get().getCitizenJobHandler().setModelDependingOnJob(null);
         }
 
-        setBedPos(BlockPos.ZERO);
+        if (!isAsleep()) setBedPos(BlockPos.ZERO);
     }
 
     @Override

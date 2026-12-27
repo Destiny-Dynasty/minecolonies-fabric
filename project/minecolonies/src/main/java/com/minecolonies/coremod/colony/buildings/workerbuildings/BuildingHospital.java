@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSleepHandler;
 import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
@@ -271,15 +272,7 @@ public class BuildingHospital extends AbstractBuilding
     public boolean canUseBed(final BlockPos pos)
     {
         final Level level = colony.getWorld();
-        if (bedMap.getOrDefault(pos, -1) != 0 || level == null || !level.hasChunkAt(pos)) return false;
-        final BlockState state = level.getBlockState(pos);
-        if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD
-              || state.getValue(BedBlock.OCCUPIED) || !level.isEmptyBlock(pos.above())) return false;
-        final BlockPos feet = pos.relative(state.getValue(BedBlock.FACING).getOpposite());
-        if (!level.hasChunkAt(feet)) return false;
-        final BlockState foot = level.getBlockState(feet);
-        return foot.is(state.getBlock()) && foot.getValue(BedBlock.PART) == BedPart.FOOT
-                 && foot.getValue(BedBlock.FACING) == state.getValue(BedBlock.FACING) && !foot.getValue(BedBlock.OCCUPIED);
+        return bedMap.getOrDefault(pos, -1) == 0 && CitizenSleepHandler.isFreeBed(level, pos) && level.isEmptyBlock(pos.above());
     }
 
     public boolean tryAdmit(final BlockPos pos, final AbstractEntityCitizen citizen)
@@ -287,7 +280,6 @@ public class BuildingHospital extends AbstractBuilding
         if (citizen.getCivilianID() <= 0 || citizen.getCitizenData() == null || citizen.getCitizenData().getColony() != colony
               || citizen.getCitizenSleepHandler().isAsleep() || !canUseBed(pos) || !citizen.getCitizenSleepHandler().trySleep(pos)) return false;
         bedMap.put(pos.immutable(), citizen.getCivilianID());
-        setBedOccupation(pos, true);
         markDirty();
         citizen.getCitizenDiseaseHandler().setSleepsAtHospital();
         return true;
@@ -325,27 +317,7 @@ public class BuildingHospital extends AbstractBuilding
 
     private boolean setBedOccupation(final BlockPos pos, final boolean occupied)
     {
-        final Level level = colony.getWorld();
-        if (level == null || !level.hasChunkAt(pos)) return false;
-        final BlockState state = level.getBlockState(pos);
-        if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD) return true;
-        final BlockPos feet = pos.relative(state.getValue(BedBlock.FACING).getOpposite());
-        if (!level.hasChunkAt(feet)) return false;
-        if (!occupied)
-        {
-            for (final var player : level.players())
-            {
-                if (player.isSleeping() && pos.equals(player.getSleepingPos().orElse(null))) return true;
-            }
-        }
-        if (state.getValue(BedBlock.OCCUPIED) != occupied) level.setBlock(pos, state.setValue(BedBlock.OCCUPIED, occupied), 3);
-        final BlockState foot = level.getBlockState(feet);
-        if (foot.is(state.getBlock()) && foot.getValue(BedBlock.PART) == BedPart.FOOT
-              && foot.getValue(BedBlock.FACING) == state.getValue(BedBlock.FACING) && foot.getValue(BedBlock.OCCUPIED) != occupied)
-        {
-            level.setBlock(feet, foot.setValue(BedBlock.OCCUPIED, occupied), 3);
-        }
-        return true;
+        return CitizenSleepHandler.setBedOccupation(colony.getWorld(), pos, occupied);
     }
 
     @Override

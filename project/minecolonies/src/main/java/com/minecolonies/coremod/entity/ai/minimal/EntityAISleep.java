@@ -1,8 +1,8 @@
 package com.minecolonies.coremod.entity.ai.minimal;
 
+import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSleepHandler;
 import com.ldtteam.domumornamentum.block.decorative.PanelBlock;
 import com.minecolonies.api.colony.ICitizenData;
-import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.entity.ai.IStateAI;
 import com.minecolonies.api.entity.ai.statemachine.states.CitizenAIState;
@@ -12,24 +12,18 @@ import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.sounds.EventType;
 import com.minecolonies.api.util.CompatibilityUtils;
 import com.minecolonies.api.util.SoundUtils;
-import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.buildings.modules.BedHandlingModule;
 import com.minecolonies.coremod.colony.buildings.modules.BuildingModules;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import com.minecolonies.coremod.network.messages.client.SleepingParticleMessage;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Vec3i;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BedPart;
-import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static com.minecolonies.api.util.constant.CitizenConstants.RANGE_TO_BE_HOME;
@@ -70,6 +64,7 @@ public class EntityAISleep implements IStateAI
      * Ticks of putting the citizen into bed.
      */
     private int bedTicks = 0;
+    private int nextBed;
 
     public enum SleepState implements IState
     {
@@ -90,7 +85,7 @@ public class EntityAISleep implements IStateAI
         citizen.getCitizenAI().addTransition(new TickingTransition<>(CitizenAIState.SLEEP, () -> true, this::checkSleep, 20));
 
         citizen.getCitizenAI().addTransition(new TickingTransition<>(WALKING_HOME, () -> true, this::walkHome, 30));
-        citizen.getCitizenAI().addTransition(new TickingTransition<>(FIND_BED, this::findBed, () -> SLEEPING, 30));
+        citizen.getCitizenAI().addTransition(new TickingTransition<>(FIND_BED, () -> true, this::findBed, 30));
         citizen.getCitizenAI().addTransition(new TickingTransition<>(SLEEPING, () -> true, this::sleep, TICK_INTERVAL));
     }
 
@@ -102,6 +97,11 @@ public class EntityAISleep implements IStateAI
     private IState checkSleep()
     {
         initAI();
+        if (citizen.getCitizenSleepHandler().isAsleep())
+        {
+            usedBed = citizen.getCitizenSleepHandler().getBedLocation();
+            return SLEEPING;
+        }
         return WALKING_HOME;
     }
 
@@ -112,121 +112,101 @@ public class EntityAISleep implements IStateAI
      */
     private IState walkHome()
     {
-        final IBuilding homeBuilding = citizen.getCitizenData().getHomeBuilding();
-        if (homeBuilding == null)
-        {
-            @Nullable final BlockPos homePosition = citizen.getRestrictCenter();
-            if (homePosition.distSqr(BlockPos.containing(Math.floor(citizen.getX()), citizen.getY(), Math.floor(citizen.getZ()))) <= RANGE_TO_BE_HOME)
-            {
-                return FIND_BED;
-            }
-        }
-        else if (homeBuilding.isInBuilding(citizen.blockPosition()))
-        {
-            return FIND_BED;
-        }
-
+        if (atHome()) return FIND_BED;
         citizen.getCitizenData().setVisibleStatus(VisibleCitizenStatus.SLEEP);
         goHome();
         return WALKING_HOME;
     }
 
-    /**
-     * Tries to find a fitting bed, or timeouts
-     *
-     * @return true if continue to sleep
-     */
-    private boolean findBed()
+    private boolean atHome()
     {
-        if (!citizen.getCitizenSleepHandler().isAsleep() || bedTicks < MAX_BED_TICKS)
-        {
-            findBedAndTryToSleep();
-            return false;
-        }
-        return true;
+        final IBuilding home = citizen.getCitizenData().getHomeBuilding();
+        return home == null ? citizen.getRestrictCenter().distSqr(citizen.blockPosition()) <= RANGE_TO_BE_HOME
+                 : home.isInBuilding(citizen.blockPosition());
     }
 
-    /**
-     * On init set his status to sleeping.
-     */
+    private IState findBed()
+    {
+        if (citizen.getCitizenSleepHandler().isAsleep())
+        {
+            usedBed = citizen.getCitizenSleepHandler().getBedLocation();
+            return SLEEPING;
+        }
+        if (bedTicks < 0)
+        {
+            ++bedTicks;
+            return FIND_BED;
+        }
+        final IBuilding hut = citizen.getCitizenData().getHomeBuilding();
+        if (hut == null || !hut.hasModule(BuildingModules.BED))
+        {
+            usedBed = null;
+            bedTicks = -4;
+            return atHome() ? FIND_BED : WALKING_HOME;
+        }
+        final BedHandlingModule module = hut.getModule(BuildingModules.BED);
+        if (usedBed == null || !module.containsBed(usedBed) || !canUseBed(hut, usedBed))
+        {
+            usedBed = null;
+            bedTicks = 0;
+            if (!atHome()) return WALKING_HOME;
+            final List<BlockPos> beds = module.bedsForSleep();
+            for (int i = 0; i < beds.size(); ++i)
+            {
+                if (nextBed >= beds.size()) nextBed = 0;
+                final BlockPos candidate = beds.get(nextBed++);
+                if (canUseBed(hut, candidate))
+                {
+                    usedBed = candidate;
+                    break;
+                }
+            }
+            if (usedBed == null)
+            {
+                bedTicks = -4;
+                return FIND_BED;
+            }
+        }
+        if (citizen.isWorkerAtSiteWithMove(usedBed, 3))
+        {
+            if (citizen.getCitizenSleepHandler().trySleep(usedBed))
+            {
+                citizen.getCitizenData().getCitizenHappinessHandler().resetModifier(SLEPTTONIGHT);
+                return SLEEPING;
+            }
+            usedBed = null;
+        }
+        else if (++bedTicks >= MAX_BED_TICKS)
+        {
+            usedBed = null;
+        }
+        return FIND_BED;
+    }
+
     public void initAI()
     {
         usedBed = null;
+        bedTicks = 0;
+        nextBed = 0;
     }
 
-    private void findBedAndTryToSleep()
+    private boolean canUseBed(final IBuilding hut, final BlockPos pos)
     {
-        // Finding bed
-        if (usedBed == null && citizen.getCitizenData() != null)
-        {
-            this.usedBed = citizen.getCitizenData().getBedPos();
-            if (citizen.getCitizenData().getBedPos().equals(BlockPos.ZERO))
-            {
-                this.usedBed = null;
-            }
-        }
-
-        final IColony colony = citizen.getCitizenColonyHandler().getColony();
-        if (colony != null && colony.getBuildingManager().getBuilding(citizen.getRestrictCenter()) != null)
-        {
-            if (usedBed == null)
-            {
-                final IBuilding hut = colony.getBuildingManager().getBuilding(citizen.getRestrictCenter());
-                List<BlockPos> bedList = new ArrayList<>();
-
-                if (hut.hasModule(BuildingModules.BED))
-                {
-                    bedList.addAll(hut.getModule(BuildingModules.BED).getRegisteredBlocks());
-                }
-
-                for (final BlockPos pos : bedList)
-                {
-                    if (WorldUtil.isEntityBlockLoaded(citizen.level(), pos))
-                    {
-                        final Level world = citizen.level();
-                        final BlockState state = world.getBlockState(pos);
-                        final BlockState above = world.getBlockState(pos.above());
-                        if (state.is(BlockTags.BEDS)
-                              && !state.getValue(BedBlock.OCCUPIED)
-                              && state.getValue(BedBlock.PART).equals(BedPart.HEAD)
-                              && !isBedOccupied(hut, pos)
-                              && (above.is(BlockTags.BEDS) || above.getBlock() instanceof PanelBlock || above.getBlock() instanceof TrapDoorBlock || !above.isSolid()))
-                        {
-                            usedBed = pos;
-                            setBedOccupied(true);
-                            return;
-                        }
-                    }
-                }
-
-                usedBed = citizen.getRestrictCenter();
-            }
-
-            if (citizen.isWorkerAtSiteWithMove(usedBed, 3))
-            {
-                bedTicks++;
-                if (!citizen.getCitizenSleepHandler().trySleep(usedBed))
-                {
-                    citizen.getCitizenData().setBedPos(BlockPos.ZERO);
-                    usedBed = null;
-                }
-                citizen.getCitizenData().getCitizenHappinessHandler().resetModifier(SLEPTTONIGHT);
-            }
-        }
+        final Level level = citizen.level();
+        if (!CitizenSleepHandler.isFreeBed(level, pos) || isBedOccupied(hut, pos)) return false;
+        final BlockState above = level.getBlockState(pos.above());
+        return above.is(BlockTags.BEDS) || above.getBlock() instanceof PanelBlock || above.getBlock() instanceof TrapDoorBlock || !above.isSolid();
     }
 
-    /**
-     * Make sleeping
-     */
     private IState sleep()
     {
-        if (usedBed != null && usedBed.distSqr(citizen.blockPosition()) > 3 * 3)
+        if (!citizen.getCitizenSleepHandler().isAsleep() || usedBed == null || usedBed.distSqr(citizen.blockPosition()) > 9)
         {
+            if (citizen.getCitizenSleepHandler().isAsleep()) citizen.getCitizenSleepHandler().onWakeUp();
+            initAI();
             return WALKING_HOME;
         }
-
         Network.getNetwork().sendToTrackingEntity(new SleepingParticleMessage(citizen.getX(), citizen.getY() + 1.0d, citizen.getZ()), citizen);
-        //TODO make sleeping noises here.
         return null;
     }
 
@@ -250,25 +230,6 @@ public class EntityAISleep implements IStateAI
     }
 
     /**
-     * Sets the used beds occupied state.
-     *
-     * @param occupied whether the bed should be occupied.
-     */
-    private void setBedOccupied(boolean occupied)
-    {
-        final BlockState headState = citizen.level().getBlockState(usedBed);
-        citizen.level().setBlock(usedBed, headState.setValue(BedBlock.OCCUPIED, occupied), 0x03);
-
-        final BlockPos feetPos = usedBed.relative(headState.getValue(BedBlock.FACING).getOpposite());
-        final BlockState feetState = citizen.level().getBlockState(feetPos);
-
-        if (feetState.is(BlockTags.BEDS))
-        {
-            citizen.level().setBlock(feetPos, feetState.setValue(BedBlock.OCCUPIED, occupied), 0x03);
-        }
-    }
-
-    /**
      * Checks whether any of the citizens living in this hut are sleeping in the given bed.
      *
      * @param hut the hut this citizen is living in.
@@ -277,15 +238,9 @@ public class EntityAISleep implements IStateAI
      */
     private boolean isBedOccupied(IBuilding hut, BlockPos bed)
     {
-        for (ICitizenData citizen : hut.getAssignedCitizenSnapshot())
+        for (final ICitizenData occupant : hut.getAssignedCitizenSnapshot())
         {
-            if (this.citizen.getCivilianID() != citizen.getId())
-            {
-                if (citizen.getBedPos().equals(bed))
-                {
-                    return true;
-                }
-            }
+            if (occupant.isAsleep() && bed.equals(occupant.getBedPos())) return true;
         }
         return false;
     }

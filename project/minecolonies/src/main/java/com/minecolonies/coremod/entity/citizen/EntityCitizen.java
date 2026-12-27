@@ -1442,11 +1442,18 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         return citizenJobHandler;
     }
 
-    /**
-     * The Handler for all job related methods.
-     *
-     * @return the instance of the handler.
-     */
+    /** Damage and bed removal use the vanilla wake-up entry point. Keep citizen data in sync. */
+    @Override
+    public void stopSleeping()
+    {
+        if (!level().isClientSide && citizenSleepHandler != null && citizenSleepHandler.isAsleep())
+        {
+            citizenSleepHandler.onWakeUp();
+            return;
+        }
+        super.stopSleeping();
+    }
+
     @Override
     public ICitizenSleepHandler getCitizenSleepHandler()
     {

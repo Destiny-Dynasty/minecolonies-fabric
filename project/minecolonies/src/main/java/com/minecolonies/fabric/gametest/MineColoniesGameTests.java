@@ -1832,6 +1832,33 @@ public final class MineColoniesGameTests implements FabricGameTest
 
     private record AssignedBuilder(IColony colony, BuildingBuilder builder, ICitizenData citizen, JobBuilder job) {}
 
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_wake_removal", setupTicks = 4, timeoutTicks = 180)
+    public void brokenBedsAndRemovedPatientsClearSleepState(final GameTestHelper helper)
+    {
+        final var ward = setupWard(helper);
+        final var hospital = ward.hospital();
+        final var patient = ward.patient();
+        final var bed = ward.bed();
+        final var level = helper.getLevel();
+        helper.assertTrue(hospital.tryAdmit(bed, patient), "Failed to admit patient before breaking bed");
+        level.setBlockAndUpdate(bed, Blocks.AIR.defaultBlockState());
+        helper.runAfterDelay(4, () -> {
+            helper.assertTrue(!patient.isSleeping() && !patient.getCitizenDiseaseHandler().sleepsAtHospital()
+                  && !hospital.ownsBed(bed, patient.getCivilianID()) && patient.getCitizenData().getBedPos().equals(BlockPos.ZERO),
+              "Vanilla bed destruction left a sleeping patient");
+            final var head = Blocks.RED_BED.defaultBlockState().setValue(BedBlock.FACING, Direction.NORTH).setValue(BedBlock.PART, BedPart.HEAD);
+            level.setBlock(bed, head, 2);
+            level.setBlock(bed.south(), head.setValue(BedBlock.PART, BedPart.FOOT), 2);
+            hospital.registerBlockPosition(head, bed, level);
+            hospital.checkOrCreatePatientFile(patient.getCivilianID());
+            helper.assertTrue(hospital.tryAdmit(bed, patient), "Replacement bed kept the old admission");
+            hospital.getColony().getCitizenManager().removeCivilian(patient.getCitizenData());
+            helper.assertTrue(bed.equals(hospital.findFreeBed()) && hospital.getPatients().isEmpty(),
+              "Deleted patient left a reservation or a file for a reused ID");
+            helper.succeed();
+        });
+    }
+
     private record Ward(BuildingHospital hospital, EntityCitizen doctor, EntityCitizen patient, BlockPos bed) {}
 
     private Ward setupWard(final GameTestHelper helper)
@@ -3587,7 +3614,21 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Residence citizen recorded the wrong bed: " + citizen.getBedPos() + "; expected=" + bedHead);
             helper.assertTrue(level.getBlockState(bedHead).getValue(BedBlock.OCCUPIED),
               "Residence citizen did not mark the assigned bed occupied");
-
+            helper.assertTrue(entity.getCitizenAI().getState() == com.minecolonies.coremod.entity.ai.minimal.EntityAISleep.SleepState.SLEEPING,
+              "Resident is still trying to enter the same bed");
+            final var visitor = colony.getCitizenManager().spawnOrCreateCitizen(null, level, bedHead.east(2)).getEntity().orElseThrow();
+            helper.assertTrue(!visitor.getCitizenSleepHandler().trySleep(bedHead), "A second sleeper took an occupied bed");
+            final BlockPos other = bedHead.east(2);
+            level.setBlock(other, bedHeadState, 2);
+            level.setBlock(other.south(), bedFootState, 2);
+            residence.registerBlockPosition(bedHeadState, other, level);
+            helper.assertTrue(visitor.getCitizenSleepHandler().trySleep(other), "Second bed was unavailable");
+            visitor.stopSleeping();
+            residence.onWakeUp();
+            helper.assertTrue(!visitor.isSleeping() && !level.getBlockState(other).getValue(BedBlock.OCCUPIED)
+                  && !level.getBlockState(other.south()).getValue(BedBlock.OCCUPIED)
+                  && level.getBlockState(bedHead).getValue(BedBlock.OCCUPIED) && level.getBlockState(bedFoot).getValue(BedBlock.OCCUPIED),
+              "Waking a neighbor released the wrong bed");
             level.setDayTime(0L);
             // While sleeping the high-level AI intentionally rechecks the time every 15 seconds.
             helper.startSequence().thenExecuteAfter(360, () ->
