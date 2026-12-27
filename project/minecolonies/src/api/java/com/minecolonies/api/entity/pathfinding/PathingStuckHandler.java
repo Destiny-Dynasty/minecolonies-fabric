@@ -1,5 +1,7 @@
 package com.minecolonies.api.entity.pathfinding;
 
+import net.minecraft.world.phys.AABB;
+import com.minecolonies.api.util.WorldUtil;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.minecolonies.api.entity.ai.citizen.builder.IBuilderUndestroyable;
 import com.minecolonies.api.items.ModTags;
@@ -15,7 +17,6 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Arrays;
@@ -76,7 +77,7 @@ public class PathingStuckHandler implements IStuckHandler
     /**
      * The previously desired go to position of the entity
      */
-    private BlockPos prevDestination = BlockPos.ZERO;
+    private BlockPos prevDestination;
 
     /**
      * Whether breaking blocks is enabled
@@ -136,7 +137,7 @@ public class PathingStuckHandler implements IStuckHandler
      */
     private BlockPos moveAwayStartPos = BlockPos.ZERO;
 
-    private Random rand = new Random();
+    private final Random rand = new Random();
 
     private PathingStuckHandler()
     {
@@ -177,55 +178,34 @@ public class PathingStuckHandler implements IStuckHandler
             return;
         }
 
-        if (hasSafeDestination)
+        final Mob entity = navigator.getOurEntity();
+        if (hasSafeDestination && (navigator.getPath() == null || navigator.getPath().isDone())
+              && entity.distanceToSqr(currentDestination.getX(), currentDestination.getY(), currentDestination.getZ()) < MIN_TARGET_DIST * MIN_TARGET_DIST)
         {
-            final double distanceToGoal = navigator.getOurEntity().position().distanceTo(
-              new Vec3(currentDestination.getX(), currentDestination.getY(), currentDestination.getZ()));
-
-            // Close enough to be considered at the goal
-            if (distanceToGoal < MIN_TARGET_DIST && (navigator.getPath() == null || navigator.getPath().isDone()))
-            {
-                resetGlobalStuckTimers();
-                resetMovementStuckTracking();
-                return;
-            }
+            resetGlobalStuckTimers();
+            resetMovementStuckTracking();
+            return;
         }
 
-        // Only safe destinations participate in the full timeout/teleport recovery.
-        if (hasSafeDestination && prevDestination.equals(currentDestination))
+        if (!currentDestination.equals(prevDestination))
         {
-            globalTimeout++;
-            final double distanceToGoal = navigator.getOurEntity().position().distanceTo(
-              new Vec3(currentDestination.getX(), currentDestination.getY(), currentDestination.getZ()));
-
-            // Try path first, if path fits target pos
-            if (globalTimeout > Math.max(MIN_TP_DELAY, timePerBlockDistance * Math.max(MIN_DIST_FOR_TP, distanceToGoal)))
+            resetGlobalStuckTimers();
+            resetMovementStuckTracking();
+            prevDestination = currentDestination.immutable();
+        }
+        else if (hasSafeDestination && ++globalTimeout > MIN_TP_DELAY)
+        {
+            final double distance = Math.sqrt(entity.distanceToSqr(currentDestination.getX(), currentDestination.getY(), currentDestination.getZ()));
+            if (globalTimeout > timePerBlockDistance * Math.max(MIN_DIST_FOR_TP, distance))
             {
                 MinecoloniesAIMetrics.recordStuckEvent();
                 MinecoloniesAIMetrics.recordStuckRecovery();
                 completeStuckAction(navigator);
+                return;
             }
         }
-        else if (!prevDestination.equals(currentDestination))
-        {
-            if (hasSafeDestination)
-            {
-                resetGlobalStuckTimers();
-            }
-            else
-            {
-                globalTimeout = 0;
-                resetStuckTimers();
-            }
-            resetMovementStuckTracking();
-        }
-        if (!hasSafeDestination)
-        {
-            globalTimeout = 0;
-        }
-
+        if (!hasSafeDestination) globalTimeout = 0;
         delayToNextUnstuckAction--;
-        prevDestination = currentDestination;
 
         // A null path while the async job is still computing is not a stuck state.
         if (navigator.getPath() == null && !navigator.isDone())
@@ -294,7 +274,8 @@ public class PathingStuckHandler implements IStuckHandler
     private void resetGlobalStuckTimers()
     {
         globalTimeout = 0;
-        prevDestination = BlockPos.ZERO;
+        prevDestination = null;
+        hadPath = false;
         resetStuckTimers();
     }
 
@@ -309,10 +290,7 @@ public class PathingStuckHandler implements IStuckHandler
 
         if (canTeleportGoal)
         {
-            final BlockPos tpPos = BlockPosUtil.findAround(world, desired, 10, 10,
-              (posworld, pos) -> SurfaceType.getSurfaceType(posworld, posworld.getBlockState(pos.below()), pos.below()) == SurfaceType.WALKABLE
-                                   && SurfaceType.getSurfaceType(posworld, posworld.getBlockState(pos), pos) == SurfaceType.DROPABLE
-                                   && SurfaceType.getSurfaceType(posworld, posworld.getBlockState(pos.above()), pos.above()) == SurfaceType.DROPABLE);
+            final BlockPos tpPos = BlockPosUtil.findAround(world, desired, 10, 10, (view, pos) -> safeLanding(entity, pos));
             if (tpPos != null)
             {
                 entity.teleportTo(tpPos.getX() + 0.5, tpPos.getY(), tpPos.getZ() + 0.5);
@@ -325,13 +303,13 @@ public class PathingStuckHandler implements IStuckHandler
 
         if (completeStuckBlockBreakRange > 0)
         {
-            final Direction facing = BlockPosUtil.getFacing(BlockPos.containing(entity.position()), navigator.getDesiredPos());
+            final Direction facing = BlockPosUtil.getFacing(entity.blockPosition(), desired);
 
             for (int i = 1; i <= completeStuckBlockBreakRange; i++)
             {
-                if (!world.isEmptyBlock(BlockPos.containing(entity.position()).relative(facing, i)) || !world.isEmptyBlock(BlockPos.containing(entity.position()).relative(facing, i).above()))
+                if (!world.isEmptyBlock(entity.blockPosition().relative(facing, i)) || !world.isEmptyBlock(entity.blockPosition().relative(facing, i).above()))
                 {
-                    breakBlocksAhead(world, BlockPos.containing(entity.position()).relative(facing, i - 1), facing);
+                    breakBlocksAhead(world, entity.blockPosition().relative(facing, i - 1), facing);
                     break;
                 }
             }
@@ -344,6 +322,24 @@ public class PathingStuckHandler implements IStuckHandler
     /**
      * Tries unstuck options depending on the level
      */
+    /** Revalidate a route against live terrain, including the actual size of the mob. */
+    private static boolean safeLanding(final Mob entity, final BlockPos target)
+    {
+        final Level world = entity.level();
+        if (!WorldUtil.isEntityBlockLoaded(world, target) || !world.getWorldBorder().isWithinBounds(target)
+              || target.getY() <= world.getMinBuildHeight() || target.getY() + entity.getBbHeight() > world.getMaxBuildHeight())
+        {
+            return false;
+        }
+        final BlockPos floor = target.below();
+        if (SurfaceType.getSurfaceType(world, world.getBlockState(floor), floor) != SurfaceType.WALKABLE
+              || SurfaceType.getSurfaceType(world, world.getBlockState(target), target) != SurfaceType.DROPABLE) return false;
+        final BlockPos head = target.above();
+        if (SurfaceType.getSurfaceType(world, world.getBlockState(head), head) != SurfaceType.DROPABLE) return false;
+        final AABB bounds = entity.getBoundingBox().move(target.getX() + 0.5 - entity.getX(), target.getY() - entity.getY(), target.getZ() + 0.5 - entity.getZ());
+        return world.noCollision(entity, bounds);
+    }
+
     private void tryUnstuck(final AbstractAdvancedPathNavigate navigator)
     {
         if (delayToNextUnstuckAction > 0)
@@ -388,13 +384,13 @@ public class PathingStuckHandler implements IStuckHandler
         }
 
         // Move away, with chance to skip this.
-        if (stuckLevel == 1 && rand.nextDouble() > chanceToByPassMovingAway)
+        if (stuckLevel == 1 && rand.nextDouble() >= chanceToByPassMovingAway)
         {
             MinecoloniesAIMetrics.recordStuckRecovery();
             stuckLevel++;
             delayToNextUnstuckAction = 300;
 
-            if (navigator.getPath() != null)
+            if (navigator.getPath() != null && !navigator.getPath().isDone())
             {
                 moveAwayStartPos = navigator.getPath().getNodePos(navigator.getPath().getNextNodeIndex());
             }
@@ -409,13 +405,21 @@ public class PathingStuckHandler implements IStuckHandler
         }
 
         // Skip ahead
-        if (stuckLevel == 2 && teleportRange > 0 && hadPath)
+        if (stuckLevel == 2 && teleportRange > 0 && hadPath && navigator.getPath() != null && !navigator.getPath().isDone())
         {
-            int index = Math.min(navigator.getPath().getNextNodeIndex() + teleportRange, navigator.getPath().getNodeCount() - 1);
-            final Node togo = navigator.getPath().getNode(index);
-            navigator.getOurEntity().teleportTo(togo.x + 0.5d, togo.y, togo.z + 0.5d);
-            MinecoloniesAIMetrics.recordStuckRecovery();
-            delayToNextUnstuckAction = 300;
+            final var path = navigator.getPath();
+            final Mob entity = navigator.getOurEntity();
+            final int next = path.getNextNodeIndex();
+            for (int index = Math.min(next + teleportRange, path.getNodeCount() - 1); index >= next; --index)
+            {
+                final BlockPos target = path.getNodePos(index);
+                if (!safeLanding(entity, target)) continue;
+                entity.teleportTo(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+                path.setNextNodeIndex(index);
+                MinecoloniesAIMetrics.recordStuckRecovery();
+                delayToNextUnstuckAction = 300;
+                break;
+            }
         }
 
         // Place ladders & leaves
@@ -556,29 +560,25 @@ public class PathingStuckHandler implements IStuckHandler
         // In entity
         if (!world.isEmptyBlock(start))
         {
-            setAirIfPossible(world, start);
-            return true;
+            return setAirIfPossible(world, start);
         }
 
         // Above entity
         if (!world.isEmptyBlock(start.above(3)))
         {
-            setAirIfPossible(world, start.above(3));
-            return true;
+            return setAirIfPossible(world, start.above(3));
         }
 
         // Goal direction up
         if (!world.isEmptyBlock(start.above().relative(facing)))
         {
-            setAirIfPossible(world, start.above().relative(facing));
-            return true;
+            return setAirIfPossible(world, start.above().relative(facing));
         }
 
         // In goal direction
         if (!world.isEmptyBlock(start.relative(facing)))
         {
-            setAirIfPossible(world, start.relative(facing));
-            return true;
+            return setAirIfPossible(world, start.relative(facing));
         }
         return false;
     }
@@ -589,15 +589,15 @@ public class PathingStuckHandler implements IStuckHandler
      * @param world the world the block is in.
      * @param pos   the pos the block is at.
      */
-    private void setAirIfPossible(final Level world, final BlockPos pos)
+    private boolean setAirIfPossible(final Level world, final BlockPos pos)
     {
         final BlockState state = world.getBlockState(pos);
         final Block blockAtPos = state.getBlock();
-        if (blockAtPos instanceof IBuilderUndestroyable || state.is(ModTags.indestructible))
+        if (state.hasBlockEntity() || state.getDestroySpeed(world, pos) < 0 || blockAtPos instanceof IBuilderUndestroyable || state.is(ModTags.indestructible))
         {
-            return;
+            return false;
         }
-        world.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+        return world.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
     }
 
     /**
@@ -632,7 +632,7 @@ public class PathingStuckHandler implements IStuckHandler
         final Level world = navigator.getOurEntity().level();
         final Mob entity = navigator.getOurEntity();
 
-        final Direction badFacing = BlockPosUtil.getFacing(BlockPos.containing(entity.position()), navigator.getDesiredPos()).getOpposite();
+        final Direction badFacing = BlockPosUtil.getFacing(entity.blockPosition(), navigator.getDestination()).getOpposite();
 
         for (final Direction dir : HORIZONTAL_DIRS)
         {
@@ -643,7 +643,7 @@ public class PathingStuckHandler implements IStuckHandler
 
             for (int i = 1; i <= (dir == badFacing.getOpposite() ? 3 : 1); i++)
             {
-                if (!tryPlaceLeaveOnPos(world, BlockPos.containing(entity.position()).below().relative(dir, i)))
+                if (!tryPlaceLeaveOnPos(world, entity.blockPosition().below().relative(dir, i)))
                 {
                     break;
                 }
@@ -678,7 +678,7 @@ public class PathingStuckHandler implements IStuckHandler
         final Level world = navigator.getOurEntity().level();
         final Mob entity = navigator.getOurEntity();
 
-        final Direction facing = BlockPosUtil.getFacing(BlockPos.containing(entity.position()), navigator.getDesiredPos());
+        final Direction facing = BlockPosUtil.getFacing(entity.blockPosition(), navigator.getDestination());
 
         if (breakBlocksAhead(world, entity.blockPosition(), facing) && entity.getHealth() >= entity.getMaxHealth() / 3)
         {
@@ -695,7 +695,7 @@ public class PathingStuckHandler implements IStuckHandler
     private void tryPlaceLadderAt(final Level world, final BlockPos pos)
     {
         final BlockState state = world.getBlockState(pos);
-        if (state.getBlock() != Blocks.LADDER && !(state.getBlock() instanceof IBuilderUndestroyable) && !state.is(ModTags.indestructible))
+        if (state.canBeReplaced() && !state.hasBlockEntity() && !(state.getBlock() instanceof IBuilderUndestroyable) && !state.is(ModTags.indestructible))
         {
             for (final Direction dir : HORIZONTAL_DIRS)
             {

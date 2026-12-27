@@ -66,6 +66,13 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     private int diagnosticFailures;
     private boolean cacheableMove;
 
+    @Nullable
+    private WanderRequest wander;
+
+    private record WanderRequest(double range, @Nullable BlockPos from, @Nullable BlockPos to, RestrictionType type, boolean prioritizeDoors)
+    {
+    }
+
     /**
      * The world time when a path was added.
      */
@@ -143,31 +150,40 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
           ourEntity), null, speedFactor, safeDestination);
     }
 
+    private boolean reuseWander(final double range, @Nullable final BlockPos from, @Nullable final BlockPos to,
+      final RestrictionType type, final boolean prioritizeDoors, final double speed)
+    {
+        if (wander == null || pathResult == null || pathResult.isCancelled() || wander.range != range
+              || wander.type != type || wander.prioritizeDoors != prioritizeDoors
+              || !java.util.Objects.equals(wander.from, from) || !java.util.Objects.equals(wander.to, to))
+        {
+            return false;
+        }
+        walkSpeedFactor = speed;
+        return true;
+    }
+
     @Nullable
     public PathResult<AbstractPathJob> moveToRandomPos(final double range, final double speedFactor)
     {
-        if (pathResult != null && pathResult.getJob() instanceof PathJobRandomPos)
-        {
-            return pathResult;
-        }
-
+        if (!validSpeed(speedFactor) || !Double.isFinite(range) || range < 0) return null;
+        if (reuseWander(range, null, null, RestrictionType.NONE, false, speedFactor)) return pathResult;
         final int theRange = Math.max(1, (int) (mob.getRandom().nextInt(Math.max(1, (int) range)) + range / 2));
-        @NotNull final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
-
-        return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
-          start,
-          theRange,
-          (int) ourEntity.getAttribute(Attributes.FOLLOW_RANGE).getValue(),
-          ourEntity), null, speedFactor, true);
+        final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
+        final PathResult<AbstractPathJob> result = setPathJob(new PathJobRandomPos(ourEntity.level(), start, theRange,
+          (int) ourEntity.getAttributeValue(Attributes.FOLLOW_RANGE), ourEntity), null, speedFactor, true);
+        wander = new WanderRequest(range, null, null, RestrictionType.NONE, false);
+        return result;
     }
 
     @Nullable
     public PathResult<AbstractPathJob> moveToRandomPosAroundX(final int range, final double speedFactor, final BlockPos pos)
     {
-        if (pathResult != null
-              && pathResult.getJob() instanceof PathJobRandomPos
-              && ((((PathJobRandomPos) pathResult.getJob()).posAndRangeMatch(range, pos))))
+        if (!validSpeed(speedFactor) || pos == null || range < 1) return null;
+        if (pathResult != null && !pathResult.isCancelled() && pathResult.getJob() instanceof PathJobRandomPos job
+              && job.posAndRangeMatch(range, pos))
         {
+            walkSpeedFactor = speedFactor;
             return pathResult;
         }
 
@@ -183,23 +199,15 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     @Override
     public PathResult<AbstractPathJob> moveToRandomPos(final int range, final double speedFactor, final net.minecraft.util.Tuple<BlockPos, BlockPos> corners, final RestrictionType restrictionType, final boolean prioDoors)
     {
-        if (pathResult != null && pathResult.getJob() instanceof PathJobRandomPos)
-        {
-            return pathResult;
-        }
-
+        if (!validSpeed(speedFactor) || range < 0) return null;
+        if (reuseWander(range, corners.getA(), corners.getB(), restrictionType, prioDoors, speedFactor)) return pathResult;
         final int theRange = Math.max(1, mob.getRandom().nextInt(Math.max(1, range)) + range / 2);
-        @NotNull final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
-
-        return setPathJob(new PathJobRandomPos(CompatibilityUtils.getWorldFromEntity(ourEntity),
-          start,
-          theRange,
-          (int) ourEntity.getAttribute(Attributes.FOLLOW_RANGE).getValue(),
-          ourEntity,
-          corners.getA(),
-          corners.getB(),
-          restrictionType), null, speedFactor, true,
-          options -> options.withToggleCost(prioDoors ? 5 : 1).withJumpCost(1).withDropCost(1));
+        final BlockPos start = AbstractPathJob.prepareStart(ourEntity);
+        final PathResult<AbstractPathJob> result = setPathJob(new PathJobRandomPos(ourEntity.level(), start, theRange,
+          (int) ourEntity.getAttributeValue(Attributes.FOLLOW_RANGE), ourEntity, corners.getA(), corners.getB(), restrictionType),
+          null, speedFactor, true, options -> options.withToggleCost(prioDoors ? 5 : 1).withJumpCost(1).withDropCost(1));
+        wander = new WanderRequest(range, corners.getA().immutable(), corners.getB().immutable(), restrictionType, prioDoors);
+        return result;
     }
 
     @Nullable
@@ -1055,6 +1063,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         destination = null;
         originalDestination = null;
         cacheableMove = false;
+        wander = null;
         super.stop();
     }
 

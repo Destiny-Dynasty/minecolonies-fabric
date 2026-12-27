@@ -806,100 +806,41 @@ public final class BlockPosUtil
     }
 
     /**
-     * Returns the first air position near the given start. Advances vertically first then horizontally
-     *
-     * @param start     start position
-     * @param horizontalRange    horizontal search range
-     * @param verticalRange    vertical search range
-     * @param predicate check predicate for the right block
-     * @return position or null
+     * Search the current layer, then alternate above and below it. Visit every square ring
+     * once, testing the four cardinal directions before the corners. The predicate borrows
+     * a cursor for the duration of each call. The returned position is immutable.
      */
+    @Nullable
     public static BlockPos findAround(final Level world, final BlockPos start, final int verticalRange, final int horizontalRange, final BiPredicate<BlockGetter, BlockPos> predicate)
     {
-        if (horizontalRange < 1 && verticalRange < 1)
+        if (horizontalRange < 0 || verticalRange < 0) return null;
+        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        final int x = start.getX();
+        final int z = start.getZ();
+        for (int dy = 0; dy <= verticalRange; ++dy)
         {
-            return null;
-        }
-
-        if (predicate.test(world, start))
-        {
-            return start;
-        }
-
-        for (Direction direction : Direction.Plane.HORIZONTAL)
-        {
-            if (predicate.test(world, start.relative(direction)))
+            for (int sign = 1; sign >= (dy == 0 ? 1 : -1); sign -= 2)
             {
-                return start.relative(direction);
-            }
-        }
-
-        BlockPos temp;
-        int y = 0;
-        int y_offset = 1;
-
-        for (int i = 0; i < verticalRange + 2; i++)
-        {
-            for (int steps = 1; steps <= horizontalRange; steps++)
-            {
-                // Start topleft of middle point
-                temp = start.offset(-steps, y, -steps);
-
-                // X ->
-                for (int x = 0; x <= steps; x++)
+                final int y = start.getY() + sign * dy;
+                if (world.isOutsideBuildHeight(y)) continue;
+                if (predicate.test(world, pos.set(x, y, z))) return pos.immutable();
+                for (int r = 1; r <= horizontalRange; ++r)
                 {
-                    temp = temp.offset(1, 0, 0);
-                    if (predicate.test(world, temp))
+                    // Each side includes its first corner only. Try offsets 0, -1, 1, -2, 2, ...
+                    for (int i = 0; i < 2 * r; ++i)
                     {
-                        return temp;
-                    }
-                }
-
-                // X
-                // |
-                // v
-                for (int z = 0; z <= steps; z++)
-                {
-                    temp = temp.offset(0, 0, 1);
-                    if (predicate.test(world, temp))
-                    {
-                        return temp;
-                    }
-                }
-
-                // < - X
-                for (int x = 0; x <= steps; x++)
-                {
-                    temp = temp.offset(-1, 0, 0);
-                    if (predicate.test(world, temp))
-                    {
-                        return temp;
-                    }
-                }
-
-                // ^
-                // |
-                // X
-                for (int z = 0; z <= steps; z++)
-                {
-                    temp = temp.offset(0, 0, -1);
-                    if (predicate.test(world, temp))
-                    {
-                        return temp;
+                        final int shift = (i & 1) == 0 ? i / 2 : -(i + 1) / 2;
+                        if (predicate.test(world, pos.set(x + shift, y, z - r))
+                              || predicate.test(world, pos.set(x + r, y, z + shift))
+                              || predicate.test(world, pos.set(x - shift, y, z + r))
+                              || predicate.test(world, pos.set(x - r, y, z - shift)))
+                        {
+                            return pos.immutable();
+                        }
                     }
                 }
             }
-
-            y += y_offset;
-            y_offset = y_offset > 0 ? y_offset + 1 : y_offset - 1;
-            y_offset *= -1;
-
-            if (!WorldUtil.isInWorldHeight(start.getY() + y, world))
-            {
-                return null;
-            }
         }
-
         return null;
     }
 

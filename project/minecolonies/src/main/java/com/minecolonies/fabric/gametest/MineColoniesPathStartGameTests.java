@@ -1,5 +1,9 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.level.pathfinder.Node;
+import com.minecolonies.api.entity.pathfinding.PathingStuckHandler;
+import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate.RestrictionType;
+import com.minecolonies.api.util.BlockPosUtil;
 import com.ldtteam.domumornamentum.block.decorative.TimberFrameBlock;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.WorldUtil;
@@ -250,6 +254,102 @@ public final class MineColoniesPathStartGameTests implements FabricGameTest
     {
         return new TestFunction("minecolonies_path_start", "path_start_" + name,
           FabricGameTest.EMPTY_STRUCTURE, 40, 0, true, probe);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation")
+    public void searchRingsAreSymmetricAndStopAtWorldLimits(final GameTestHelper helper)
+    {
+        final ServerLevel world = helper.getLevel();
+        final BlockPos center = new BlockPos(-20, world.getMaxBuildHeight() - 1, -40);
+        final var visited = new java.util.HashSet<BlockPos>();
+        final BlockPos none = BlockPosUtil.findAround(world, center, 2, 3, (level, pos) ->
+        {
+            helper.assertTrue(!world.isOutsideBuildHeight(pos) && visited.add(pos.immutable()), "Duplicate or invalid search position " + pos);
+            return false;
+        });
+        helper.assertTrue(none == null && visited.size() == 3 * 7 * 7 && visited.contains(center.offset(3, -2, 3)),
+          "Omitted a corner or stopped after reaching the build ceiling");
+        final BlockPos found = BlockPosUtil.findAround(world, center, 3, 0, (level, pos) -> pos.equals(center.below(3)));
+        helper.assertTrue(found != null && found.equals(center.below(3)) && found == found.immutable(), "Vertical scan missed its target or leaked the cursor");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation")
+    public void finishedPathsDoNotIndexPastTheLastNodeDuringRecovery(final GameTestHelper helper)
+    {
+        final Villager mob = mobAt(helper, 1.5, 1, 1.5);
+        final BlockPos goal = mob.blockPosition().east(8);
+        final Path finished = new Path(List.of(new Node(goal.getX(), goal.getY(), goal.getZ())), goal, true);
+        finished.advance();
+        final int[] moves = {0};
+        final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(mob, helper.getLevel())
+        {
+            @Override public Path getPath() { return finished; }
+            @Override public BlockPos getDestination() { return goal; }
+            @Override public BlockPos getDesiredPos() { return null; }
+            @Override public void stop() { }
+            @Override public PathResult<AbstractPathJob> moveAwayFromXYZ(final BlockPos start, final double range, final double speed, final boolean safe)
+            {
+                ++moves[0];
+                return null;
+            }
+        };
+        final PathingStuckHandler recovery = PathingStuckHandler.createStuckHandler().withDelayBeforeStuckActions(1);
+        for (int i = 0; i < 240; i++) recovery.checkStuck(nav);
+        helper.assertTrue(moves[0] == 1, "Finished paths must permit one controlled recovery");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
+    public void shortIndoorWalksStayInsideTheRoom(final GameTestHelper helper)
+    {
+        for (int x = 1; x <= 3; x++)
+        {
+            for (int z = 1; z <= 3; z++)
+            {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+                helper.setBlock(new BlockPos(x, 1, z), Blocks.AIR);
+                helper.setBlock(new BlockPos(x, 2, z), Blocks.AIR);
+            }
+        }
+        final ServerLevel world = helper.getLevel();
+        final BlockPos start = helper.absolutePos(new BlockPos(2, 1, 2));
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(world, start), "Waiting for room"))
+          .thenExecute(() ->
+          {
+              for (int i = 0; i < 16; ++i)
+              {
+                  final PathJobRandomPos job = new PathJobRandomPos(world, start, 10, 12, null,
+                    start.offset(1, 0, 1), start.offset(-1, 0, -1), RestrictionType.XYZ);
+                  final Path route = job.call();
+                  helper.assertTrue(route != null && route.canReach() && route.getNodeCount() > 1
+                    && job.isInRestrictedArea(route.getEndNode().asBlockPos()), "No valid short walk in an open 3x3 room");
+              }
+          }).thenSucceed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation")
+    public void wanderingOrdersRespectBoundsAndSpeedChanges(final GameTestHelper helper)
+    {
+        final Villager mob = mobAt(helper, 1.5, 1, 1.5);
+        final MinecoloniesAdvancedPathNavigate nav = new MinecoloniesAdvancedPathNavigate(mob, helper.getLevel());
+        final BlockPos center = mob.blockPosition();
+        final BlockPos.MutableBlockPos corner = center.east(3).mutable();
+        final var room = new net.minecraft.util.Tuple<BlockPos, BlockPos>(center.west(3), corner);
+        final var free = nav.moveToRandomPos(5, 0.6);
+        final var first = nav.moveToRandomPos(5, 0.7, room, RestrictionType.XYZ, false);
+        helper.assertTrue(free.isCancelled() && first != free, "Free roaming escaped the room");
+        helper.assertTrue(nav.moveToRandomPos(5, 0.9, room, RestrictionType.XYZ, false) == first && nav.getSpeedFactor() == 0.9,
+          "Repeated order was not coalesced or speed did not change");
+        corner.move(Direction.EAST);
+        final var larger = nav.moveToRandomPos(5, 0.9, room, RestrictionType.XYZ, false);
+        helper.assertTrue(first.isCancelled() && first != larger, "Held a mutable room corner");
+        final var doors = nav.moveToRandomPos(5, 0.9, room, RestrictionType.XYZ, true);
+        helper.assertTrue(larger.isCancelled() && doors != larger, "Ignored door priorities");
+        final var around = nav.moveToRandomPosAroundX(3, 0.6, center);
+        helper.assertTrue(doors.isCancelled() && around != doors && nav.moveToRandomPos(3, 0.6) != around, "Reused a different wandering order");
+        nav.stop();
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
