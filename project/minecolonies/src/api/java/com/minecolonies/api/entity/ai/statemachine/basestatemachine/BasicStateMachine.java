@@ -33,6 +33,9 @@ public class BasicStateMachine<T extends IStateMachineTransition<S>, S extends I
      */
     protected List<T> currentStateTransitions;
 
+    /** A predicate may reset the AI or unregister a transition while its list is being evaluated. */
+    protected int interruption;
+
     /**
      * The current state we're in
      */
@@ -81,7 +84,15 @@ public class BasicStateMachine<T extends IStateMachineTransition<S>, S extends I
         }
         if (transition instanceof IStateMachineEvent)
         {
-            eventTransitionMap.computeIfAbsent(((IStateMachineEvent<?>) transition).getEventType(), k -> new ArrayList<>()).add(transition);
+            final var type = ((IStateMachineEvent<?>) transition).getEventType();
+            List<T> transitions = eventTransitionMap.get(type);
+            if (transitions == null)
+            {
+                transitions = new ArrayList<>();
+                eventTransitionMap.put(type, transitions);
+                ++interruption;
+            }
+            transitions.add(transition);
         }
     }
 
@@ -90,13 +101,20 @@ public class BasicStateMachine<T extends IStateMachineTransition<S>, S extends I
      */
     public void removeTransition(final T transition)
     {
-        if (transition instanceof IStateMachineEvent)
+        if (transition.getState() != null) removeFrom(transitionMap.get(transition.getState()), transition);
+        if (transition instanceof IStateMachineEvent<?> event) removeFrom(eventTransitionMap.get(event.getEventType()), transition);
+    }
+
+    private void removeFrom(final List<T> transitions, final T transition)
+    {
+        if (transitions == null) return;
+        for (int i = transitions.size() - 1; i >= 0; --i)
         {
-            eventTransitionMap.get(((IStateMachineEvent<?>) transition).getEventType()).removeIf(t -> t == transition);
-        }
-        else
-        {
-            transitionMap.get(transition.getState()).removeIf(t -> t == transition);
+            if (transitions.get(i) == transition)
+            {
+                transitions.remove(i);
+                ++interruption;
+            }
         }
     }
 
@@ -107,22 +125,19 @@ public class BasicStateMachine<T extends IStateMachineTransition<S>, S extends I
     {
         for (final List<T> transitions : eventTransitionMap.values())
         {
-            for (final T transition : transitions)
-            {
-                if (checkTransition(transition))
-                {
-                    return;
-                }
-            }
+            if (runTransitions(transitions)) return;
         }
+        runTransitions(currentStateTransitions);
+    }
 
-        for (final T transition : currentStateTransitions)
+    private boolean runTransitions(final List<T> transitions)
+    {
+        final int before = interruption;
+        for (int i = 0, count = transitions.size(); i < count; i++)
         {
-            if (checkTransition(transition))
-            {
-                return;
-            }
+            if (checkTransition(transitions.get(i)) || interruption != before) return true;
         }
+        return false;
     }
 
     /**
@@ -220,6 +235,7 @@ public class BasicStateMachine<T extends IStateMachineTransition<S>, S extends I
      */
     public void reset()
     {
+        ++interruption;
         state = initState;
         currentStateTransitions = transitionMap.get(initState);
     }

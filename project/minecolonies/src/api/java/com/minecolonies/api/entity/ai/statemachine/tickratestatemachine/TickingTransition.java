@@ -53,7 +53,7 @@ public class TickingTransition<S extends IState> extends BasicTransition<S> impl
         this.tickRate = Math.max(this.tickRate, 1);
 
         // Calculate offSet % tickRate already to not have redundant calculations later
-        this.ticksToUpdate = tickOffsetVariant % this.tickRate;
+        this.ticksToUpdate = 1 + tickOffsetVariant % this.tickRate;
         // Increase variant for next AITarget and reset variant at a certain point
         tickOffsetVariant++;
         if (tickOffsetVariant >= MAX_TICKRATE_VARIANT)
@@ -81,7 +81,7 @@ public class TickingTransition<S extends IState> extends BasicTransition<S> impl
         this.tickRate = Math.max(this.tickRate, 1);
 
         // Calculate offSet % tickRate already to not have redundant calculations later
-        this.ticksToUpdate = tickOffsetVariant % this.tickRate;
+        this.ticksToUpdate = 1 + tickOffsetVariant % this.tickRate;
         // Increase variant for next AITarget and reset variant at a certain point
         tickOffsetVariant++;
         if (tickOffsetVariant >= MAX_TICKRATE_VARIANT)
@@ -109,7 +109,7 @@ public class TickingTransition<S extends IState> extends BasicTransition<S> impl
     @Override
     public void setTickRate(final int tickRate)
     {
-        this.tickRate = tickRate;
+        this.tickRate = Math.max(1, Math.min(tickRate, MAX_TICKRATE));
     }
 
     /**

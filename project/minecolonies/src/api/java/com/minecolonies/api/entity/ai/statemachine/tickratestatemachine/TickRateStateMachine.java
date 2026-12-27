@@ -5,7 +5,6 @@ import com.minecolonies.api.entity.ai.statemachine.states.AIBlockingEventType;
 import com.minecolonies.api.entity.ai.statemachine.states.IState;
 import org.jetbrains.annotations.NotNull;
 
-import java.beans.EventHandler;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -134,37 +133,19 @@ public class TickRateStateMachine<S extends IState> extends BasicStateMachine<IT
         }
         tickRateCounter = tickRate;
 
-        for (int i = 0, aiBlockingTransitionsSize = aiBlockingTransitions.size(); i < aiBlockingTransitionsSize; i++)
-        {
-            if (checkTransition(aiBlockingTransitions.get(i)))
-            {
-                return;
-            }
-        }
+        if (runTransitions(aiBlockingTransitions, 1.0D) || runTransitions(eventTransitions, 1.0D)
+              || runTransitions(stateBlockingTransitions, 1.0D)) return;
+        runTransitions(currentStateTransitions, actionSpeedMultiplier);
+    }
 
-        for (int i = 0, eventTransitionsSize = eventTransitions.size(); i < eventTransitionsSize; i++)
+    private boolean runTransitions(final List<ITickingTransition<S>> transitions, final double speed)
+    {
+        final int before = interruption;
+        for (int i = 0, count = transitions.size(); i < count; ++i)
         {
-            if (checkTransition(eventTransitions.get(i)))
-            {
-                return;
-            }
+            if (checkTransition(transitions.get(i), speed) || before != interruption) return true;
         }
-
-        for (int i = 0, stateBlockingTransitionsSize = stateBlockingTransitions.size(); i < stateBlockingTransitionsSize; i++)
-        {
-            if (checkTransition(stateBlockingTransitions.get(i)))
-            {
-                return;
-            }
-        }
-
-        for (int i = 0, currentStateTransitionsSize = currentStateTransitions.size(); i < currentStateTransitionsSize; i++)
-        {
-            if (checkTransition(currentStateTransitions.get(i), actionSpeedMultiplier))
-            {
-                return;
-            }
-        }
+        return false;
     }
 
     /**
@@ -187,9 +168,19 @@ public class TickRateStateMachine<S extends IState> extends BasicStateMachine<IT
             return false;
         }
 
-        transition.setTicksToUpdate(Math.max(1, (int) Math.ceil(transition.getTickRate() / (slownessFactor * actionSpeed))));
+        final int rate = transition.getTickRate();
+        final double speed = slownessFactor * actionSpeed;
+        transition.setTicksToUpdate(speed == 1.0D ? Math.max(1, rate) : Math.max(1, (int) Math.ceil(rate / speed)));
+        final ITickingTransition<S> outer = executedTransition;
         executedTransition = transition;
-        return super.checkTransition(transition);
+        try
+        {
+            return super.checkTransition(transition);
+        }
+        finally
+        {
+            executedTransition = outer;
+        }
     }
 
     @Override
@@ -220,12 +211,13 @@ public class TickRateStateMachine<S extends IState> extends BasicStateMachine<IT
         value = (value ^ (value >>> 30)) * 0xBF58476D1CE4E5B9L;
         value = (value ^ (value >>> 27)) * 0x94D049BB133111EBL;
         value ^= value >>> 31;
-        return (int) Long.remainderUnsigned(value, safeRate);
+        // Countdown decrements before checking. Values 0 and 1 both run on tick one.
+        return 1 + (int) Long.remainderUnsigned(value, safeRate);
     }
 
     @Override
     public void setCurrentDelay(final int ticksToNext)
     {
-        executedTransition.setTicksToUpdate(ticksToNext);
+        if (executedTransition != null) executedTransition.setTicksToUpdate(Math.max(1, ticksToNext));
     }
 }
