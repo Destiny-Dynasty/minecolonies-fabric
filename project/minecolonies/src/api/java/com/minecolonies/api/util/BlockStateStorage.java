@@ -41,7 +41,7 @@ public class BlockStateStorage
     public BlockStateStorage(@NotNull final BlockState state, @NotNull final List<Property<?>> compareProperties, final boolean exclude)
     {
         this.state = state;
-        this.propertyList = compareProperties;
+        this.propertyList = List.copyOf(compareProperties);
         this.exclude = exclude;
 
         // Calculating the hashcode once
@@ -113,6 +113,11 @@ public class BlockStateStorage
 
         final BlockStateStorage comparingToStorage = (BlockStateStorage) o;
 
+        if (exclude != comparingToStorage.exclude || state.getBlock() != comparingToStorage.state.getBlock()
+          || !propertyList.equals(comparingToStorage.propertyList))
+        {
+            return false;
+        }
         if (comparingToStorage.getState() == state)
         {
             return true;
@@ -128,6 +133,7 @@ public class BlockStateStorage
                     continue;
                 }
 
+                if (!state.hasProperty(prop)) continue;
                 if (!comparingToStorage.getState().hasProperty(prop))
                 {
                     return false;
@@ -143,6 +149,7 @@ public class BlockStateStorage
         {
             for (final Property<?> prop : propertyList)
             {
+                if (!state.hasProperty(prop)) continue;
                 if (!comparingToStorage.getState().hasProperty(prop))
                 {
                     return false;

@@ -34,6 +34,11 @@ public interface ICompatibilityManager
      */
     void discover(@NotNull final RecipeManager recipeManager, final Level level);
 
+    /** Clear learned associations before a new save is loaded. Datapack reloads preserve them. */
+    default void resetWorldData()
+    {
+    }
+
     /**
      * Transfer server-discovered item lists to client, to avoid double-handling (and
      * potentially getting different answers).

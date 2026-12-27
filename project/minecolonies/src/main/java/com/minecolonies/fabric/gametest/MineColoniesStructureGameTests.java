@@ -1,5 +1,20 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import com.minecolonies.api.compatibility.CompatibilityManager;
+import com.minecolonies.api.util.WorldUtil;
+import net.minecraft.util.Tuple;
+import net.minecraft.world.level.ChunkPos;
+import com.minecolonies.coremod.blocks.decorative.BlockConstructionTape;
+import com.minecolonies.coremod.entity.ai.citizen.builder.ConstructionTapeHelper;
+import com.minecolonies.coremod.entity.ai.citizen.builder.PendingTapeRemovals;
+import com.minecolonies.api.util.constant.BuildingConstants;
+import com.minecolonies.coremod.colony.buildings.modules.MinerLevelManagementModule;
+import com.minecolonies.coremod.entity.ai.citizen.miner.Node;
+import com.minecolonies.coremod.entity.ai.citizen.miner.MinerLevel;
+import com.minecolonies.api.util.Vec2i;
 import com.minecolonies.coremod.colony.buildings.AbstractSchematicProvider;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.api.blocks.ModBlocks;
@@ -71,6 +86,162 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         final CompoundTag tag = new CompoundTag();
         tag.put("Pos", pos);
         return tag;
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void learnedSaplingsBelongToOneSave(final GameTestHelper helper)
+    {
+        final var manager = new CompatibilityManager();
+        final var oak = Blocks.OAK_LEAVES.defaultBlockState();
+        final var other = Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState();
+        final var tree = new ItemStack(Items.OAK_SAPLING);
+        manager.connectLeafToSapling(oak, tree);
+        final CompoundTag before = new CompoundTag();
+        manager.write(before);
+        manager.connectLeafToSapling(other, tree);
+        final CompoundTag after = new CompoundTag();
+        manager.write(after);
+        tree.shrink(1);
+        manager.resetWorldData();
+        helper.assertTrue(manager.getSaplingForLeaf(oak) == null && !before.equals(after), "World reset retained learned leaves or modified an old snapshot");
+        manager.read(after);
+        manager.read(before);
+        helper.assertTrue(manager.getSaplingForLeaf(oak.setValue(LeavesBlock.DISTANCE, 1)).is(Items.OAK_SAPLING)
+          && manager.getSaplingForLeaf(other).is(Items.OAK_SAPLING) && manager.getSaplingForLeaf(Blocks.BIRCH_LEAVES.defaultBlockState()) == null,
+          "A shared sapling lost its second leaf variant or matched an unrelated tree");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void constructionBorderVisitsCornersAndDefersUnloadedCleanup(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final var center = helper.absolutePos(new BlockPos(3, 2, 3));
+        final var bounds = new Tuple<>(center.offset(1, 2, 1), center.offset(-1, 0, -1));
+        final BlockPos wet = center.north(2);
+        for (int dx = -2; dx <= 2; ++dx)
+        {
+            for (int dz = -2; dz <= 2; ++dz)
+            {
+                world.setBlockAndUpdate(center.offset(dx, -1, dz), Blocks.STONE.defaultBlockState());
+            }
+        }
+        world.setBlockAndUpdate(wet, Blocks.WATER.defaultBlockState());
+        ConstructionTapeHelper.placeConstructionTape(bounds, world);
+        for (int dx = -2; dx <= 2; ++dx)
+        {
+            for (int dz = -2; dz <= 2; ++dz)
+            {
+                final var state = world.getBlockState(center.offset(dx, 0, dz));
+                final boolean border = Math.max(Math.abs(dx), Math.abs(dz)) == 2;
+                helper.assertTrue(state.is(ModBlocks.blockConstructionTape) == border, "Incorrect perimeter at " + dx + "/" + dz);
+                if (border) helper.assertTrue(state.getValue(BlockConstructionTape.CORNER) == (Math.abs(dx) == 2 && Math.abs(dz) == 2),
+                  "Straight tape and corner swapped");
+            }
+        }
+        helper.assertTrue(world.getBlockState(wet).getValue(BlockConstructionTape.WATERLOGGED), "Border lost its water");
+        final var cleanup = new PendingTapeRemovals();
+        cleanup.defer(wet, wet.getY() - 2, wet.getY() + 2);
+        cleanup.defer(wet, wet.getY() - 2, wet.getY() + 2);
+        final var stored = new CompoundTag();
+        cleanup.write(stored);
+        helper.assertTrue(stored.getLongArray("minecolonies:pending_tape").length == 2, "Duplicate removal survived");
+        final var restored = new PendingTapeRemovals();
+        restored.read(stored);
+        restored.flush(world);
+        helper.assertTrue(world.getBlockState(wet).is(ModBlocks.blockConstructionTape), "Pending tape removed before chunk notification");
+        restored.onLoad(new ChunkPos(wet).toLong());
+        restored.flush(world);
+        restored.write(stored);
+        helper.assertTrue(stored.isEmpty() && world.getBlockState(wet).is(Blocks.WATER), "Completed cleanup retained data or removed water");
+        ConstructionTapeHelper.removeConstructionTape(bounds, world);
+        for (final BlockPos pos : BlockPos.betweenClosed(center.offset(-2, 0, -2), center.offset(2, 0, 2)))
+        {
+            helper.assertTrue(!world.getBlockState(pos).is(ModBlocks.blockConstructionTape), "Left construction tape at " + pos);
+        }
+        final BlockPos far = center.east(1000000);
+        helper.assertTrue(!WorldUtil.isBlockLoaded(world, far), "Unexpectedly loaded test chunk");
+        ConstructionTapeHelper.removeTapeIfNecessary(world, far, ModBlocks.blockConstructionTape, far.getY(), far.getY() + 1);
+        helper.assertTrue(!WorldUtil.isBlockLoaded(world, far) && ConstructionTapeHelper.firstValidPosition(far, world, 8) == null,
+          "A border scan loaded a chunk");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void savedMineSharesOpenNodesAndNeverReopensFinishedTunnels(final GameTestHelper helper)
+    {
+        final BlockPos site = helper.absolutePos(new BlockPos(2, 1, 2));
+        final Vec2i center = new Vec2i(site.getX(), site.getZ());
+        final Node shaft = new Node(center.getX(), center.getZ(), null);
+        shaft.setStyle(Node.NodeType.SHAFT);
+        shaft.setStatus(Node.NodeStatus.COMPLETED);
+        final Node west = new Node(site.getX() - 7, site.getZ(), center);
+        west.setStyle(Node.NodeType.TUNNEL);
+        west.setStatus(Node.NodeStatus.IN_PROGRESS);
+        west.setRot(2);
+        final Node east = new Node(site.getX() + 7, site.getZ(), center);
+        east.setStyle(Node.NodeType.TUNNEL);
+        east.setStatus(Node.NodeStatus.COMPLETED);
+        final ListTag nodes = new ListTag();
+        for (final Node node : List.of(shaft, west, east))
+        {
+            final CompoundTag saved = new CompoundTag();
+            node.write(saved);
+            nodes.add(saved);
+        }
+        final CompoundTag layer = new CompoundTag();
+        layer.putInt("Depth", site.getY());
+        layer.putInt("LadderX", site.getX());
+        layer.putInt("LadderZ", site.getZ());
+        layer.put("Nodes", nodes);
+        final ListTag queue = new ListTag();
+        queue.add(nodes.getCompound(1).copy());
+        queue.add(nodes.getCompound(1).copy());
+        layer.put("OpenNodes", queue);
+        final ListTag levels = new ListTag();
+        levels.add(layer);
+        final CompoundTag saved = new CompoundTag();
+        saved.put(BuildingConstants.TAG_LEVELS, levels);
+        saved.putInt(BuildingConstants.TAG_CURRENT_LEVEL, 1);
+        saved.put(BuildingConstants.TAG_ACTIVE, nodes.getCompound(1).copy());
+        saved.put(BuildingConstants.TAG_OLD, nodes.getCompound(2).copy());
+
+        final var module = new MinerLevelManagementModule();
+        module.deserializeNBT(saved);
+        module.deserializeNBT(saved);
+        final MinerLevel mine = module.getCurrentLevel();
+        helper.assertTrue(module.getNumberOfLevels() == 1 && mine != null, "Repeated load duplicated layers or kept an invalid selection");
+        final Node active = module.getActiveNode();
+        helper.assertTrue(active != null && active == mine.getOpenNode(shaft.getWestNodeCenter()) && active == mine.getRandomNode(null)
+            && active.getRot().orElse(-1) == 2 && mine.getOpenNode(shaft.getEastNodeCenter()) == null, "Detached mine cursor or completed tunnel in the open queue");
+        helper.assertTrue(shaft.getRandomNextNode(mine, 0) == active, "West was unreachable even as the only open direction");
+        final CompoundTag roundTrip = new CompoundTag();
+        module.serializeNBT(roundTrip);
+        helper.assertTrue(roundTrip.contains(BuildingConstants.TAG_ACTIVE) && roundTrip.contains(BuildingConstants.TAG_OLD),
+          "Loading the current tunnel discarded the previous tunnel");
+        mine.closeNextNode(2, west, helper.getLevel());
+        final Node finishedEast = mine.resolve(east);
+        helper.assertTrue(mine.route(active, finishedEast).equals(List.of(mine.getLadderNode(), finishedEast))
+                && mine.route(finishedEast, active).equals(List.of(mine.getLadderNode(), active))
+                && mine.route(active, active).isEmpty() && mine.nearestCompleted(site.west(7)) == active,
+          "A cross-shaft route skipped its fork or changed the current job");
+        final var brokenA = new Node(site.getX(), site.getZ() + 7, new Vec2i(site.getX(), site.getZ() + 14));
+        final var brokenB = new Node(site.getX(), site.getZ() + 14, new Vec2i(site.getX(), site.getZ() + 7));
+        brokenA.setStatus(Node.NodeStatus.COMPLETED);
+        brokenB.setStatus(Node.NodeStatus.COMPLETED);
+        for (final Node broken : List.of(brokenA, brokenB))
+        {
+            final CompoundTag record = new CompoundTag();
+            broken.write(record);
+            nodes.add(record);
+        }
+        final var cyclic = new MinerLevel(layer);
+        helper.assertTrue(cyclic.route(cyclic.resolve(brokenA), cyclic.getLadderNode()).isEmpty(), "A cyclic branch produced waypoints");
+        final int count = mine.getNumberOfNodes();
+        mine.closeNextNode(2, west, helper.getLevel());
+        helper.assertTrue(active.getStatus() == Node.NodeStatus.COMPLETED && mine.getOpenNode(shaft.getWestNodeCenter()) == null
+            && mine.getNumberOfNodes() == count && module.getActiveNode() != active, "A detached close reopened or duplicated the tunnel");
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)

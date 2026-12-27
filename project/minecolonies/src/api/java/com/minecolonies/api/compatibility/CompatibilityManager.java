@@ -61,9 +61,11 @@ import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_SAP_LEAF;
 public class CompatibilityManager implements ICompatibilityManager
 {
     /**
-     * BiMap of saplings and leaves.
+     * Learned leaf variants can share a sapling.
      */
     private final Map<BlockStateStorage, ItemStorage> leavesToSaplingMap = new HashMap<>();
+    private final Map<BlockState, ItemStorage> leafStates = new IdentityHashMap<>();
+    private ListTag savedLeaves;
 
     /**
      * List of saplings. Works on client and server-side.
@@ -373,13 +375,15 @@ public class CompatibilityManager implements ICompatibilityManager
     @Override
     public ItemStack getSaplingForLeaf(final BlockState block)
     {
-        final BlockStateStorage tempLeaf = new BlockStateStorage(block, leafCompareWithoutProperties, true);
-
-        if (leavesToSaplingMap.containsKey(tempLeaf))
+        if (leavesToSaplingMap.isEmpty()) return null;
+        ItemStorage result = leafStates.get(block);
+        if (result == null)
         {
-            return leavesToSaplingMap.get(tempLeaf).getItemStack();
+            result = leavesToSaplingMap.get(new BlockStateStorage(block, leafCompareWithoutProperties, true));
+            if (result == null) return null;
+            leafStates.put(block, result);
         }
-        return null;
+        return result.getItemStack();
     }
 
     @Override
@@ -506,34 +510,49 @@ public class CompatibilityManager implements ICompatibilityManager
     }
 
     @Override
+    public void resetWorldData()
+    {
+        leavesToSaplingMap.clear();
+        leafStates.clear();
+        savedLeaves = null;
+    }
+
+    @Override
     public void write(@NotNull final CompoundTag compound)
     {
-        @NotNull final ListTag saplingsLeavesTagList =
-                leavesToSaplingMap.entrySet()
-                        .stream()
-                        .filter(entry -> entry.getKey() != null)
-                        .map(entry -> writeLeafSaplingEntryToNBT(entry.getKey().getState(), entry.getValue()))
-                        .collect(NBTUtils.toListNBT());
-        compound.put(TAG_SAP_LEAF, saplingsLeavesTagList);
+        if (savedLeaves == null)
+        {
+            final ListTag data = new ListTag();
+            leavesToSaplingMap.forEach((leaf, sapling) -> data.add(writeLeafSaplingEntryToNBT(leaf.getState(), sapling)));
+            savedLeaves = data;
+        }
+        compound.put(TAG_SAP_LEAF, savedLeaves);
     }
 
     @Override
     public void read(@NotNull final CompoundTag compound)
     {
-        NBTUtils.streamCompound(compound.getList(TAG_SAP_LEAF, Tag.TAG_COMPOUND))
-                .map(CompatibilityManager::readLeafSaplingEntryFromNBT)
-                .filter(key -> !leavesToSaplingMap.containsKey(new BlockStateStorage(key.getA(), leafCompareWithoutProperties, true)) && !leavesToSaplingMap.containsValue(key.getB()))
-                .forEach(key -> leavesToSaplingMap.put(new BlockStateStorage(key.getA(), leafCompareWithoutProperties, true), key.getB()));
+        final ListTag saved = compound.getList(TAG_SAP_LEAF, Tag.TAG_COMPOUND);
+        for (int i = 0; i < saved.size(); ++i)
+        {
+            final var entry = readLeafSaplingEntryFromNBT(saved.getCompound(i));
+            connectLeafToSapling(entry.getA(), entry.getB().getItemStack());
+        }
     }
 
     @Override
     public void connectLeafToSapling(final BlockState leaf, final ItemStack stack)
     {
+        if (leaf.isAir() || stack.isEmpty() || leafStates.containsKey(leaf)) return;
         final BlockStateStorage store = new BlockStateStorage(leaf, leafCompareWithoutProperties, true);
-        if (!leavesToSaplingMap.containsKey(store))
+        ItemStorage sapling = leavesToSaplingMap.get(store);
+        if (sapling == null)
         {
-            leavesToSaplingMap.put(store, new ItemStorage(stack, false, true));
+            sapling = new ItemStorage(stack.copy(), false, true);
+            leavesToSaplingMap.put(store, sapling);
+            savedLeaves = null;
         }
+        leafStates.put(leaf, sapling);
     }
 
     @Override

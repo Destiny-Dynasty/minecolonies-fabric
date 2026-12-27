@@ -65,6 +65,7 @@ public class FMLEventHandler
     public static void onServerAboutToStart(@NotNull final ServerAboutToStartEvent event)
     {
         IColonyManager.getInstance().getRecipeManager().reset();
+        IColonyManager.getInstance().getCompatibilityManager().resetWorldData();
     }
 
     @SubscribeEvent
