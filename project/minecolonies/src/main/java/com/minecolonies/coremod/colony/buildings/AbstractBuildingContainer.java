@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings;
 
+import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import net.minecraft.server.level.ServerLevel;
 import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
 import com.ldtteam.structurize.storage.StructurePacks;
@@ -228,8 +229,15 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
     @Nullable
     protected BlockPos getFirstLocationFromTag(@NotNull final String tagName)
     {
-        final List<BlockPos> locations = getLocationsFromTag(tagName);
-        return locations.isEmpty() ? null : locations.get(0);
+        if (tileEntity == null) return null;
+        BlockPos first = null;
+        for (final var entry : tileEntity.getPositionedTags().entrySet())
+        {
+            if (!entry.getValue().contains(tagName)) continue;
+            if (first != null) return getLocationsFromTag(tagName).get(0);
+            first = entry.getKey().offset(tileEntity.getTilePos());
+        }
+        return first;
     }
 
     /**
@@ -240,11 +248,21 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
     @NotNull
     protected List<BlockPos> getLocationsFromTag(@NotNull final String tagName)
     {
-        if (tileEntity != null)
+        return tileEntity == null ? Collections.emptyList() : worldPositionsForTag(tileEntity, tagName);
+    }
+
+    /** Keep the order and deduplication used by Structurize, without building sets for every other tag. */
+    @NotNull
+    public static List<BlockPos> worldPositionsForTag(final IBlueprintDataProviderBE provider, final String tagName)
+    {
+        Set<BlockPos> matches = null;
+        for (final var entry : provider.getPositionedTags().entrySet())
         {
-            return new ArrayList<>(tileEntity.getWorldTagNamePosMap().getOrDefault(tagName, Collections.emptySet()));
+            if (!entry.getValue().contains(tagName)) continue;
+            if (matches == null) matches = new HashSet<>();
+            matches.add(entry.getKey().offset(provider.getTilePos()));
         }
-        return Collections.emptyList();
+        return matches == null ? Collections.emptyList() : new ArrayList<>(matches);
     }
 
     @Override

@@ -28,8 +28,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.*;
+
+import java.util.function.Predicate;
 
 import static com.minecolonies.api.research.util.ResearchConstants.SATURATION;
 import static com.minecolonies.api.util.ItemStackUtils.CAN_EAT;
@@ -87,9 +88,9 @@ public class EntityAIEatTask implements IStateAI
     }
 
     /**
-     * Minutes between consecutive food checks if saturation is low but not 0.
+     * Maximum number of one-second checks for a trip to a hut.
      */
-    private static final int MINUTES_BETWEEN_FOOD_CHECKS = 5;
+    private static final int MAX_WALK_CHECKS = 400;
 
     /**
      * The citizen assigned to this task.
@@ -151,11 +152,14 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState getFood()
     {
+        timeOutWalking = 0;
+        waitingTicks = 0;
         if (hasFood())
         {
             return EAT;
         }
 
+        explainMissingFood();
         return GO_TO_HUT;
     }
 
@@ -180,15 +184,14 @@ public class EntityAIEatTask implements IStateAI
     {
         if (!hasFood())
         {
+            citizen.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            waitingTicks = 0;
+            leaveSeat();
             return CHECK_FOR_FOOD;
         }
 
         final ICitizenData citizenData = citizen.getCitizenData();
         final ItemStack foodStack = citizenData.getInventory().getStackInSlot(foodSlot);
-        if (!CAN_EAT.test(foodStack) || !canEat(citizenData, foodStack))
-        {
-            return CHECK_FOR_FOOD;
-        }
 
         citizen.setItemInHand(InteractionHand.MAIN_HAND, foodStack);
 
@@ -209,49 +212,29 @@ public class EntityAIEatTask implements IStateAI
             return EAT;
         }
 
-        final FoodProperties itemFood = foodStack.getItem().getFoodProperties();
-
-        ItemStack itemUseReturn = foodStack.finishUsingItem(citizen.level(), citizen);
-
-        final double satIncrease =
-          itemFood.getNutrition() * (1.0 + citizen.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(SATURATION));
-
+        final ItemStack meal = InventoryUtils.consumeServing(citizenData.getInventory(), foodSlot, citizen);
+        if (meal.isEmpty()) return CHECK_FOR_FOOD;
+        final double satIncrease = meal.getItem().getFoodProperties().getNutrition()
+          * (1.0 + citizen.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(SATURATION));
         citizenData.increaseSaturation(satIncrease / 2.0);
-
-        if (!itemUseReturn.isEmpty() && itemUseReturn.getItem() != foodStack.getItem())
-        {
-            if (citizenData.getInventory().isFull())
-            {
-                InventoryUtils.spawnItemStack(
-                  citizen.level(),
-                  citizen.getX(),
-                  citizen.getY(),
-                  citizen.getZ(),
-                  itemUseReturn
-                );
-            }
-            else
-            {
-                InventoryUtils.addItemStackToItemHandler(citizenData.getInventory(), itemUseReturn);
-            }
-        }
 
         IColony citizenColony = citizen.getCitizenColonyHandler().getColony();
         if (citizenColony != null)
         {
-            AdvancementUtils.TriggerAdvancementPlayersForColony(citizenColony, playerMP -> AdvancementTriggers.CITIZEN_EAT_FOOD.trigger(playerMP, foodStack));
+            AdvancementUtils.TriggerAdvancementPlayersForColony(citizenColony, playerMP -> AdvancementTriggers.CITIZEN_EAT_FOOD.trigger(playerMP, meal));
         }
 
         citizenData.markDirty(60);
         citizen.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 
-        if (citizenData.getSaturation() < CitizenConstants.FULL_SATURATION && !citizenData.getInventory().getStackInSlot(foodSlot).isEmpty())
+        if (citizenData.getSaturation() < CitizenConstants.FULL_SATURATION && citizenData.getInventory().getStackInSlot(foodSlot).isEdible())
         {
             waitingTicks = 0;
             return EAT;
         }
 
         citizenData.setJustAte(true);
+        leaveSeat();
         return CitizenAIState.IDLE;
     }
 
@@ -262,28 +245,38 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState getFoodYourself()
     {
-        if (restaurantPos == null)
-        {
-            return SEARCH_RESTAURANT;
-        }
+        if (hasFood()) return EAT;
+        if (restaurantPos == null || ++timeOutWalking > MAX_WALK_CHECKS) return CHECK_FOR_FOOD;
+        final IColony colony = citizen.getCitizenData().getColony();
+        if (!(colony.getBuildingManager().getBuilding(restaurantPos) instanceof BuildingCook cook)) return SEARCH_RESTAURANT;
+        if (!citizen.isWorkerAtSiteWithMove(cook.getPosition(), MIN_DISTANCE_TO_RESTAURANT)) return GET_FOOD_YOURSELF;
+        final ItemListModule excluded = cook.getModuleMatching(ItemListModule.class, m -> m.getId().equals(BuildingCook.FOOD_EXCLUSION_LIST));
+        return takeMeal(cook, stack -> CAN_EAT.test(stack) && canEat(citizen.getCitizenData(), stack)
+                               && !excluded.isItemInList(new ItemStorage(stack)), WAIT_FOR_FOOD);
+    }
 
-        final IColony colony = citizen.getCitizenColonyHandler().getColony();
-        final IBuilding cookBuilding = colony.getBuildingManager().getBuilding(restaurantPos);
-        if (cookBuilding instanceof BuildingCook)
+    private EatingState takeMeal(final IBuilding source, final Predicate<ItemStack> allowed, final EatingState unavailable)
+    {
+        if (InventoryUtils.transferFoodUpToSaturation(source, citizen.getInventoryCitizen(), GET_YOURSELF_SATURATION, allowed) > 0)
         {
-            if (!citizen.isWorkerAtSiteWithMove(cookBuilding.getPosition(), MIN_DISTANCE_TO_RESTAURANT))
+            waitingTicks = 0;
+            return EAT;
+        }
+        if (InventoryUtils.isItemHandlerFull(citizen.getInventoryCitizen()))
+        {
+            for (final var handler : InventoryUtils.getItemHandlersFromProvider(source))
             {
-                return GET_FOOD_YOURSELF;
+                final int slot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(handler, allowed);
+                final ItemStack meal = InventoryUtils.consumeServing(handler, slot, citizen);
+                if (!meal.isEmpty())
+                {
+                    citizen.getCitizenData().increaseSaturation(meal.getItem().getFoodProperties().getNutrition() / 2.0);
+                    citizen.getCitizenData().setJustAte(true);
+                    return DONE;
+                }
             }
-            InventoryUtils.transferFoodUpToSaturation(cookBuilding,
-              citizen.getInventoryCitizen(),
-              GET_YOURSELF_SATURATION,
-              stack -> CAN_EAT.test(stack) && canEat(citizen.getCitizenData(), stack)
-                         && !((BuildingCook) cookBuilding).getModuleMatching(ItemListModule.class, m -> m.getId().equals(BuildingCook.FOOD_EXCLUSION_LIST))
-                               .isItemInList(new ItemStorage(stack)));
         }
-
-        return WAIT_FOR_FOOD;
+        return unavailable;
     }
 
     /**
@@ -293,61 +286,56 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState goToEatingPlace()
     {
-        if (eatPos == null || timeOutWalking++ > 400)
-        {
-            if (hasFood())
-            {
-                timeOutWalking = 0;
-                return EAT;
-            }
-            else
-            {
-                waitingTicks++;
-                if (waitingTicks > SECONDS_A_MINUTE * MINUTES_WAITING_TIME || (citizen.getCitizenData().getJob() instanceof AbstractJobGuard<?> && !WorldUtil.isDayTime(citizen.level())))
-                {
-                    waitingTicks = 0;
-                    return GET_FOOD_YOURSELF;
-                }
-            }
-        }
-
-        if (citizen.isWorkerAtSiteWithMove(eatPos, 2))
+        final EatingState next = waitOrFetch(GO_TO_EAT_POS);
+        if (next != GO_TO_EAT_POS || citizen.getVehicle() instanceof SittingEntity) return next;
+        if (eatPos == null || !WorldUtil.isBlockLoaded(citizen.level(), eatPos)) return WAIT_FOR_FOOD;
+        if (citizen.isWorkerAtSiteWithMove(eatPos, 2) && !citizen.isPassenger())
         {
             SittingEntity.sitDown(eatPos, citizen, TICKS_SECOND * 60);
-            // Delay till they start eating
-            timeOutWalking += 10;
-
-            if (!hasFood())
-            {
-                waitingTicks++;
-                if (waitingTicks > SECONDS_A_MINUTE * MINUTES_WAITING_TIME)
-                {
-                    waitingTicks = 0;
-                    return GET_FOOD_YOURSELF;
-                }
-            }
         }
-
         return GO_TO_EAT_POS;
     }
 
-    /**
-     * Find a good place within the restaurant to eat.
-     *
-     * @return the next state to go to.
-     */
-    private BlockPos findPlaceToEat()
+    /** Walking to a seat and waiting for service share the same deadline. */
+    private EatingState waitOrFetch(final EatingState waiting)
     {
-        if (restaurantPos != null)
+        if (citizen.getCitizenData().justAte())
         {
-            final IBuilding restaurant = citizen.getCitizenData().getColony().getBuildingManager().getBuilding(restaurantPos);
-            if (restaurant instanceof BuildingCook)
-            {
-                return ((BuildingCook) restaurant).getNextSittingPosition();
-            }
+            leaveSeat();
+            return DONE;
         }
+        if (hasFood())
+        {
+            timeOutWalking = 0;
+            waitingTicks = 0;
+            return EAT;
+        }
+        if (waiting == GO_TO_EAT_POS && !isDiningAtRestaurant())
+        {
+            leaveSeat();
+            return SEARCH_RESTAURANT;
+        }
+        if (++waitingTicks > SECONDS_A_MINUTE * MINUTES_WAITING_TIME
+              || (citizen.getCitizenData().getJob() instanceof AbstractJobGuard<?> && !WorldUtil.isDayTime(citizen.level())))
+        {
+            waitingTicks = 0;
+            timeOutWalking = 0;
+            leaveSeat();
+            return GET_FOOD_YOURSELF;
+        }
+        return waiting;
+    }
 
-        return null;
+    private boolean isDiningAtRestaurant()
+    {
+        return restaurantPos != null && citizen.getCitizenData().getColony().getBuildingManager().getBuilding(restaurantPos) instanceof BuildingCook cook
+                 && cook.isInBuilding(citizen.blockPosition());
+    }
+
+    private void leaveSeat()
+    {
+        if (citizen.getVehicle() instanceof SittingEntity) citizen.stopRiding();
+        eatPos = null;
     }
 
     /**
@@ -357,33 +345,15 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState waitForFood()
     {
-        final ICitizenData citizenData = citizen.getCitizenData();
-        final IColony colony = citizenData.getColony();
-        restaurantPos = colony.getBuildingManager().getBestBuilding(citizen, BuildingCook.class);
-
-        if (restaurantPos == null)
+        final EatingState next = waitOrFetch(WAIT_FOR_FOOD);
+        if (next != WAIT_FOR_FOOD) return next;
+        if (restaurantPos == null || !(citizen.getCitizenData().getColony().getBuildingManager().getBuilding(restaurantPos) instanceof BuildingCook cook))
         {
             return SEARCH_RESTAURANT;
         }
-
-        if (!colony.getBuildingManager().getBuilding(restaurantPos).isInBuilding(citizen.blockPosition()))
-        {
-            return GO_TO_RESTAURANT;
-        }
-
-
-        eatPos = findPlaceToEat();
-        if (eatPos != null)
-        {
-            return GO_TO_EAT_POS;
-        }
-
-        if (hasFood())
-        {
-            return EAT;
-        }
-
-        return WAIT_FOR_FOOD;
+        if (!cook.isInBuilding(citizen.blockPosition())) return GO_TO_RESTAURANT;
+        eatPos = cook.getNextSittingPosition();
+        return eatPos == null ? WAIT_FOR_FOOD : GO_TO_EAT_POS;
     }
 
     /**
@@ -393,29 +363,11 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState goToHut()
     {
-        final IBuilding buildingWorker = citizen.getCitizenData().getWorkBuilding();
-        if (buildingWorker == null)
-        {
-            return SEARCH_RESTAURANT;
-        }
-
-        if (citizen.isWorkerAtSiteWithMove(buildingWorker.getPosition(), MIN_DISTANCE_TO_RESTAURANT))
-        {
-            final int slot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(buildingWorker, stack -> CAN_EAT.test(stack) && canEat(citizen.getCitizenData(), stack));
-            if (slot != -1)
-            {
-                if (InventoryUtils.transferFoodUpToSaturation(buildingWorker,
-                  citizen.getInventoryCitizen(),
-                  GET_YOURSELF_SATURATION,
-                  stack -> CAN_EAT.test(stack) && canEat(citizen.getCitizenData(), stack)) > 0)
-                {
-                    return EAT;
-                }
-            }
-            return SEARCH_RESTAURANT;
-        }
-
-        return GO_TO_HUT;
+        final IBuilding workplace = citizen.getCitizenData().getWorkBuilding();
+        if (hasFood()) return EAT;
+        if (workplace == null || ++timeOutWalking > MAX_WALK_CHECKS) return SEARCH_RESTAURANT;
+        if (!citizen.isWorkerAtSiteWithMove(workplace.getPosition(), MIN_DISTANCE_TO_RESTAURANT)) return GO_TO_HUT;
+        return takeMeal(workplace, stack -> CAN_EAT.test(stack) && canEat(citizen.getCitizenData(), stack), SEARCH_RESTAURANT);
     }
 
     /**
@@ -425,23 +377,13 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState goToRestaurant()
     {
-        if (restaurantPos != null)
-        {
-            final IBuilding building = citizen.getCitizenColonyHandler().getColony().getBuildingManager().getBuilding(restaurantPos);
-            if (building != null)
-            {
-                if (building.isInBuilding(citizen.blockPosition()))
-                {
-                    return WAIT_FOR_FOOD;
-                }
-                else if (!citizen.isWorkerAtSiteWithMove(restaurantPos, MIN_DISTANCE_TO_RESTAURANT))
-                {
-                    return GO_TO_RESTAURANT;
-                }
-            }
-
-        }
-        return SEARCH_RESTAURANT;
+        if (hasFood()) return EAT;
+        if (restaurantPos == null || ++timeOutWalking > MAX_WALK_CHECKS) return CHECK_FOR_FOOD;
+        final IBuilding building = citizen.getCitizenData().getColony().getBuildingManager().getBuilding(restaurantPos);
+        if (!(building instanceof BuildingCook)) return SEARCH_RESTAURANT;
+        if (building.isInBuilding(citizen.blockPosition())) return WAIT_FOR_FOOD;
+        // A doorway can be within reach of the hut block while outside the dining area.
+        return citizen.isWorkerAtSiteWithMove(restaurantPos, 1) ? GET_FOOD_YOURSELF : GO_TO_RESTAURANT;
     }
 
     /**
@@ -451,6 +393,8 @@ public class EntityAIEatTask implements IStateAI
      */
     private EatingState searchRestaurant()
     {
+        timeOutWalking = 0;
+        waitingTicks = 0;
         final ICitizenData citizenData = citizen.getCitizenData();
         final IColony colony = citizenData.getColony();
         if (citizenData.getWorkBuilding() != null)
@@ -487,13 +431,19 @@ public class EntityAIEatTask implements IStateAI
      */
     private boolean hasFood()
     {
-        final int slot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(citizen, stack -> CAN_EAT.test(stack) && canEat(citizen.getCitizenData(), stack));
-        if (slot != -1)
+        final ICitizenData data = citizen.getCitizenData();
+        final var inventory = data.getInventory();
+        if (foodSlot >= 0 && foodSlot < inventory.getSlots())
         {
-            foodSlot = slot;
-            return true;
+            final ItemStack current = inventory.getStackInSlot(foodSlot);
+            if (CAN_EAT.test(current) && canEat(data, current)) return true;
         }
+        foodSlot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(inventory, stack -> CAN_EAT.test(stack) && canEat(data, stack));
+        return foodSlot >= 0;
+    }
 
+    private void explainMissingFood()
+    {
         final ICitizenData citizenData = citizen.getCitizenData();
 
         if (InventoryUtils.hasItemInItemHandler(citizen.getInventoryCitizen(), ISCOOKABLE))
@@ -511,8 +461,6 @@ public class EntityAIEatTask implements IStateAI
                 citizenData.triggerInteraction(new StandardInteraction(Component.translatable(BETTER_FOOD), ChatPriority.BLOCKING));
             }
         }
-
-        return false;
     }
 
     /**
@@ -522,6 +470,8 @@ public class EntityAIEatTask implements IStateAI
     {
         waitingTicks = 0;
         foodSlot = -1;
+        timeOutWalking = 0;
+        leaveSeat();
         citizen.releaseUsingItem();
         citizen.stopUsingItem();
         citizen.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);

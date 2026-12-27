@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.minimal;
 
+import com.minecolonies.coremod.colony.buildings.AbstractBuildingContainer;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import com.minecolonies.api.entity.ai.IStateAI;
 import com.minecolonies.api.entity.ai.statemachine.states.CitizenAIState;
@@ -174,8 +175,7 @@ public class EntityAICitizenWander implements IStateAI
             {
                 if (walkTo == null)
                 {
-                    final Map<String, Set<BlockPos>> map = ((IBlueprintDataProviderBE) blockEntity).getWorldTagNamePosMap();
-                    final List<BlockPos> sittingPos = new ArrayList<>(map.getOrDefault(TAG_SITTING, Collections.emptySet()));
+                    final List<BlockPos> sittingPos = AbstractBuildingContainer.worldPositionsForTag((IBlueprintDataProviderBE) blockEntity, TAG_SITTING);
                     if (!sittingPos.isEmpty())
                     {
                         walkTo = sittingPos.get(citizen.getRandom().nextInt(sittingPos.size()));

@@ -78,7 +78,7 @@ public class BuildingCook extends AbstractBuilding
     /**
      * Whether we did init tags
      */
-    private boolean initTags = false;
+    private Map<BlockPos, List<String>> seatTags;
 
     /**
      * Sitting positions
@@ -123,20 +123,19 @@ public class BuildingCook extends AbstractBuilding
      */
     public void initTagPositions()
     {
-        if (initTags)
-        {
-            return;
-        }
-
+        final var tags = tileEntity == null ? null : tileEntity.getPositionedTags();
+        if (seatTags == tags && sitPositions != null) return;
         sitPositions = getLocationsFromTag(TAG_SITTING);
-        initTags = !sitPositions.isEmpty();
+        seatTags = tags;
+        lastSitting = -1;
     }
 
     @Override
     public void onUpgradeComplete(final int newLevel)
     {
         super.onUpgradeComplete(newLevel);
-        initTags = false;
+        seatTags = null;
+        sitPositions = null;
     }
 
     /**
@@ -154,7 +153,7 @@ public class BuildingCook extends AbstractBuilding
     }
 
     /**
-     * Gets the next sitting position to use for eating, just keeps iterating the aviable positions, so we do not have to keep track of who is where.
+     * Cycle through the sitting positions in this blueprint.
      *
      * @return eating position to sit at
      */

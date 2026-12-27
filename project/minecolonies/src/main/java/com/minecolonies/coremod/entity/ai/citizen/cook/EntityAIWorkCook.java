@@ -82,7 +82,7 @@ public class EntityAIWorkCook extends AbstractEntityAIUsesFurnace<JobCook, Build
     /**
      * The list of items needed for the assistant
      */
-    private Set<ItemStorage> reservedItemCache = new HashSet<>();
+    private Set<ItemStorage> reservedItemCache;
 
     /**
      * Constructor for the Cook. Defines the tasks the cook executes.
@@ -125,7 +125,7 @@ public class EntityAIWorkCook extends AbstractEntityAIUsesFurnace<JobCook, Build
     @Override
     public IAIState startWorking()
     {
-        reservedItemCache.clear();
+        reservedItemCache = null;
         return super.startWorking();
     }
 
@@ -175,71 +175,60 @@ public class EntityAIWorkCook extends AbstractEntityAIUsesFurnace<JobCook, Build
      */
     private IAIState serveFoodToCitizen()
     {
-        if (citizenToServe.isEmpty() && playerToServe.isEmpty())
-        {
-            return START_WORKING;
-        }
-
-        worker.getCitizenData().setVisibleStatus(COOK);
-
-        final Entity living = citizenToServe.isEmpty() ? playerToServe.get(0) : citizenToServe.get(0);
-
-        if (!building.isInBuilding(living.blockPosition()))
+        if (citizenToServe.isEmpty() && playerToServe.isEmpty()) return START_WORKING;
+        final AbstractEntityCitizen citizen = citizenToServe.isEmpty() ? null : citizenToServe.get(0);
+        final Entity customer = citizen == null ? playerToServe.get(0) : citizen;
+        if (!customer.isAlive() || customer.isRemoved() || customer.level() != world || !building.isInBuilding(customer.blockPosition())
+              || (citizen != null ? !shouldBeFed(citizen) : !canServePlayer((Player) customer)))
         {
             worker.getNavigation().stop();
             removeFromQueue();
             return START_WORKING;
         }
 
-        if (walkToBlock(living.blockPosition()))
+        worker.getCitizenData().setVisibleStatus(COOK);
+        if (walkToBlock(customer.blockPosition())) return getState();
+
+        final IItemHandler handler = citizen == null ? new InvWrapper(((Player) customer).getInventory()) : citizen.getInventoryCitizen();
+        final Predicate<ItemStack> allowed = stack -> CAN_EAT.test(stack) && canEat(stack, citizen);
+        if (InventoryUtils.hasItemInItemHandler(handler, allowed))
         {
+            removeFromQueue();
             return getState();
         }
 
-        final IItemHandler handler = citizenToServe.isEmpty() ? new InvWrapper(playerToServe.get(0).getInventory()) : citizenToServe.get(0).getInventoryCitizen();
-
-        if (InventoryUtils.isItemHandlerFull(handler))
+        reservedItemCache = null;
+        final Predicate<ItemStack> serving = stack -> allowed.test(stack) && !isItemStackForAssistant(stack);
+        int count = InventoryUtils.transferFoodUpToSaturation(worker, handler, building.getBuildingLevel() * SATURATION_TO_SERVE, serving);
+        if (count == 0 && citizen != null && InventoryUtils.isItemHandlerFull(handler))
         {
-            if (!citizenToServe.isEmpty())
+            final var inventory = worker.getInventoryCitizen();
+            final int food = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(inventory, serving);
+            final ItemStack meal = InventoryUtils.consumeServing(inventory, food, citizen);
+            if (!meal.isEmpty())
             {
-                final int foodSlot = InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), stack -> ItemStackUtils.CAN_EAT.test(stack) && canEat(stack, citizenToServe.isEmpty() ? null : citizenToServe.get(0)));
-                if (foodSlot != -1)
-                {
-                    final ItemStack stack = worker.getInventoryCitizen().extractItem(foodSlot, 1, false);
-                    if (stack.isEdible())
-                    {
-                        citizenToServe.get(0).getCitizenData().increaseSaturation(stack.getItem().getFoodProperties().getNutrition() / 2.0);
-                    }
-                    worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(FOOD_SERVED);
-                }
+                citizen.getCitizenData().increaseSaturation(meal.getItem().getFoodProperties().getNutrition() / 2.0);
+                citizen.getCitizenData().setJustAte(true);
+                count = 1;
             }
-
-            removeFromQueue();
-            return getState();
-        }
-        else if (InventoryUtils.hasItemInItemHandler(handler, stack -> CAN_EAT.test(stack) && canEat(stack, citizenToServe.isEmpty() ? null : citizenToServe.get(0))))
-        {
-            removeFromQueue();
-            return getState();
-        }
-
-        final int count = InventoryUtils.transferFoodUpToSaturation(worker, handler, building.getBuildingLevel() * SATURATION_TO_SERVE, stack -> CAN_EAT.test(stack) && canEat(stack, citizenToServe.isEmpty() ? null : citizenToServe.get(0)));
-        if (count <= 0)
-        {
-            removeFromQueue();
-            return getState();
-        }
-        worker.getCitizenColonyHandler().getColony().getStatisticsManager().incrementBy(FOOD_SERVED, count);
-
-        if (citizenToServe.isEmpty() && living instanceof Player)
-        {
-            MessageUtils.format(MESSAGE_INFO_CITIZEN_COOK_SERVE_PLAYER, worker.getName().getString()).sendTo((Player) living);
         }
         removeFromQueue();
+        if (count == 0) return getState();
 
+        worker.getCitizenColonyHandler().getColony().getStatisticsManager().incrementBy(FOOD_SERVED, count);
+        if (customer instanceof Player player)
+        {
+            MessageUtils.format(MESSAGE_INFO_CITIZEN_COOK_SERVE_PLAYER, worker.getName().getString()).sendTo(player);
+        }
         worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN);
-        this.incrementActionsDoneAndDecSaturation();
+        incrementActionsDoneAndDecSaturation();
         return START_WORKING;
+    }
+
+    private boolean canServePlayer(final Player player)
+    {
+        return player.isAlive() && !player.isSpectator() && player.getFoodData().getFoodLevel() < LEVEL_TO_FEED_PLAYER
+                 && building.getColony().getPermissions().hasPermission(player, Action.MANAGE_HUTS);
     }
 
     /**
@@ -291,16 +280,20 @@ public class EntityAIWorkCook extends AbstractEntityAIUsesFurnace<JobCook, Build
     @Override
     protected IAIState checkForImportantJobs()
     {
-        this.reservedItemCache.clear(); //Clear the cache of current pending work
+        this.reservedItemCache = null; //Clear the cache of current pending work
 
         citizenToServe.clear();
+        playerToServe.clear();
         final List<? extends Player> playerList = WorldUtil.getEntitiesWithinBuilding(world, Player.class,
-          building, player -> player != null
-                      && player.getFoodData().getFoodLevel() < LEVEL_TO_FEED_PLAYER
-                      && building.getColony().getPermissions().hasPermission(player, Action.MANAGE_HUTS)
-        );
+          building, this::canServePlayer);
 
-        playerToServe.addAll(playerList);
+        for (final Player player : playerList)
+        {
+            if (!InventoryUtils.hasItemInItemHandler(new InvWrapper(player.getInventory()), stack -> CAN_EAT.test(stack) && canEat(stack, null)))
+            {
+                playerToServe.add(player);
+            }
+        }
 
         boolean hasFoodInBuilding = false;
         for (final EntityCitizen citizen : WorldUtil.getEntitiesWithinBuilding(world, EntityCitizen.class, building, null))
@@ -329,14 +322,16 @@ public class EntityAIWorkCook extends AbstractEntityAIUsesFurnace<JobCook, Build
 
         if (!playerToServe.isEmpty())
         {
-            final Predicate<ItemStack> foodPredicate = stack -> ItemStackUtils.CAN_EAT.test(stack) && !isItemStackForAssistant(stack);
+            final Predicate<ItemStack> foodPredicate = stack -> CAN_EAT.test(stack) && canEat(stack, null) && !isItemStackForAssistant(stack);
             if (!InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(), foodPredicate))
             {
                 if (InventoryUtils.hasItemInProvider(building, foodPredicate))
                 {
                     needsCurrently = new Tuple<>(foodPredicate, STACKSIZE);
-                    return GATHERING_REQUIRED_MATERIALS;
+                    hasFoodInBuilding = true;
                 }
+                // No player can be served on this trip. Do not interrupt cooking to visit them.
+                playerToServe.clear();
             }
         }
 
@@ -374,12 +369,11 @@ public class EntityAIWorkCook extends AbstractEntityAIUsesFurnace<JobCook, Build
      */
     private boolean isItemStackForAssistant(ItemStack stack)
     {
-        if(this.reservedItemCache.isEmpty())
+        if (reservedItemCache == null)
         {
-            this.reservedItemCache.addAll(building.getFirstModuleOccurance(BuildingCook.CraftingModule.class).reservedStacks().keySet());
+            reservedItemCache = building.getFirstModuleOccurance(BuildingCook.CraftingModule.class).reservedStacks().keySet();
         }
-
-        return reservedItemCache.contains(new ItemStorage(stack));
+        return !reservedItemCache.isEmpty() && reservedItemCache.contains(new ItemStorage(stack));
     }
 
     @Override
