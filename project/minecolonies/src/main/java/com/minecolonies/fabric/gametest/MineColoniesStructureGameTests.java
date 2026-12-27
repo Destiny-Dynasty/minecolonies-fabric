@@ -149,9 +149,15 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
                         preview.rotateWithMirror(turn, before, helper.getLevel());
                         preview.getBluePrintPositionInfo(preview.getPrimaryBlockOffset(), true);
                         preview.getBlockInfoAsMap();
+                        final BlockPos worldAnchor = new BlockPos(-30, 91, 15);
+                        final var bounds = TileEntityColonyBuilding.Placement.of(worldAnchor, preview, rotation, mirror);
+                        helper.assertTrue(preview.getRotation() == turn && preview.getMirror() == before, "Measuring a plan rotated the preview");
                         preview.rotateWithMirror(rotation, mirror, helper.getLevel());
                         final Blueprint fresh = plan();
                         fresh.rotateWithMirror(rotation, mirror, helper.getLevel());
+                        final BlockPos first = worldAnchor.subtract(fresh.getPrimaryBlockOffset());
+                        helper.assertTrue(bounds.min().equals(first) && bounds.max().equals(first.offset(fresh.getSizeX() - 1, fresh.getSizeY() - 1, fresh.getSizeZ() - 1)),
+                          "Predicted footprint differs from full rotation: " + before + "/" + turn + " to " + mirror + "/" + rotation);
                         helper.assertTrue(preview.getSizeX() == fresh.getSizeX() && preview.getSizeZ() == fresh.getSizeZ()
                             && preview.getPrimaryBlockOffset().equals(fresh.getPrimaryBlockOffset()),
                           "Changed footprint or anchor after a second transform");

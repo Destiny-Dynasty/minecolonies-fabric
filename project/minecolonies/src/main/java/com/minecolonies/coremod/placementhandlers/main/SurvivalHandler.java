@@ -1,5 +1,16 @@
 package com.minecolonies.coremod.placementhandlers.main;
 
+import com.ldtteam.structurize.util.TickedWorldOperation;
+import com.ldtteam.structurize.management.Manager;
+import com.ldtteam.structurize.placement.StructurePlacer;
+import com.ldtteam.structurize.storage.ServerFutureProcessor;
+import net.minecraft.world.level.block.Rotation;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Block;
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
+import com.minecolonies.coremod.event.QuestObjectiveEventHandler;
+import com.minecolonies.fabric.lifecycle.FabricGameplayHooks;
 import com.ldtteam.structurize.blocks.interfaces.ILeveledBlueprintAnchorBlock;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.ISurvivalBlueprintHandler;
@@ -13,13 +24,11 @@ import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.buildings.IBuilding;
-import com.minecolonies.api.colony.buildings.IRSComponent;
 import com.minecolonies.api.colony.permissions.Action;
 import com.minecolonies.api.util.*;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.blocks.huts.BlockHutTownHall;
-import com.minecolonies.coremod.entity.ai.citizen.builder.ConstructionTapeHelper;
 import com.minecolonies.coremod.event.EventHandler;
 import com.minecolonies.coremod.network.messages.client.OpenDecoBuildWindowMessage;
 import com.minecolonies.coremod.network.messages.client.OpenPlantationFieldBuildWindowMessage;
@@ -36,10 +45,6 @@ import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.state.BlockState;
 import com.minecolonies.fabric.dist.Dist;
 import com.minecolonies.fabric.dist.OnlyIn;
-import com.minecolonies.fabric.common.MinecraftForge;
-import com.minecolonies.fabric.common.util.BlockSnapshot;
-import com.minecolonies.fabric.event.level.BlockEvent;
-import com.minecolonies.fabric.inventory.InvWrapper;
 import org.jetbrains.annotations.Nullable;
 
 
@@ -96,11 +101,16 @@ public class SurvivalHandler implements ISurvivalBlueprintHandler
             return;
         }
 
-        blueprint.rotateWithMirror(placementSettings.rotation, placementSettings.mirror == Mirror.NONE ? Mirror.NONE : Mirror.FRONT_BACK, world);
-        final BlockState anchor = blueprint.getBlockState(blueprint.getPrimaryBlockOffset());
+        if (!(world instanceof ServerLevel level) || !(player instanceof ServerPlayer sender) || !sender.isAlive() || sender.isRemoved()
+            || sender.level() != level || !sender.mayBuild() || sender.isSpectator() || !level.isInWorldBounds(blockPos)
+            || !WorldUtil.isBlockLoaded(level, blockPos) || !level.mayInteract(sender, blockPos)) return;
 
-        final IColony tempColony = IColonyManager.getInstance().getClosestColony(world, blockPos);
-        final boolean isInColony = tempColony != null && tempColony.isCoordInColony(world, blockPos);
+        final Mirror mirror = placementSettings.mirror == Mirror.NONE ? Mirror.NONE : Mirror.FRONT_BACK;
+        final Rotation rotation = placementSettings.getRotation();
+        final var bounds = TileEntityColonyBuilding.Placement.of(blockPos, blueprint, rotation, mirror);
+        final BlockState anchor = blueprint.getBlockState(blueprint.getPrimaryBlockOffset()).mirror(mirror).rotate(rotation);
+        final IColony tempColony = IColonyManager.getInstance().getColonyByPosFromWorld(world, blockPos);
+        final boolean isInColony = tempColony != null;
         if (isInColony && !tempColony.getPermissions().hasPermission(player, Action.MANAGE_HUTS))
         {
             MessageUtils.format(BP_NO_PERM).sendTo(player);
@@ -123,7 +133,7 @@ public class SurvivalHandler implements ISurvivalBlueprintHandler
             }
         }
 
-        if ((!isInColony || !isBlueprintInColony(blueprint, tempColony, blockPos)) && !successfulTownHallLocation)
+        if (!successfulTownHallLocation && (!isInColony || !ColonyUtils.ownsBlueprintArea(world, tempColony.getID(), bounds.min(), bounds.max())))
         {
             MessageUtils.format(BP_OUTSIDE_COLONY).sendTo(player);
             SoundUtils.playErrorSound(player, player.blockPosition());
@@ -132,164 +142,151 @@ public class SurvivalHandler implements ISurvivalBlueprintHandler
 
         if (anchor.is(ModBlocks.blockPlantationField))
         {
-            Network.getNetwork()
-              .sendToPlayer(new OpenPlantationFieldBuildWindowMessage(blockPos, packName, blueprintPath, placementSettings.getRotation(), placementSettings.mirror),
-                (ServerPlayer) player);
+            Network.getNetwork().sendToPlayer(new OpenPlantationFieldBuildWindowMessage(blockPos, packName, blueprintPath, rotation, placementSettings.mirror), sender);
+            return;
         }
-        if (anchor.getBlock() instanceof AbstractBlockHut<?>)
+        if (!(anchor.getBlock() instanceof AbstractBlockHut<?> hut))
         {
-            if (clientPack || !StructurePacks.hasPack(packName))
-            {
-                MessageUtils.format(BUILDING_MISSING).sendTo(player);
-                SoundUtils.playErrorSound(player, player.blockPosition());
-                return;
-            }
-
-            final ItemStack stack = new ItemStack(anchor.getBlock());
-            if (EventHandler.onBlockHutPlaced(world, player, anchor.getBlock(), blockPos))
-            {
-                final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(new InvWrapper(player.getInventory()), anchor.getBlock());
-                if (slot == -1 && !player.isCreative())
-                {
-                    SoundUtils.playErrorSound(player, player.blockPosition());
-                    return;
-                }
-
-                final ItemStack inventoryStack = slot == -1 ? stack : player.getInventory().getItem(slot);
-                final CompoundTag compound = inventoryStack.getTag();
-                if (compound != null && compound.contains(TAG_COLONY_ID) && tempColony != null && tempColony.getID() != compound.getInt(TAG_COLONY_ID))
-                {
-                    MessageUtils.format(WRONG_COLONY, compound.getInt(TAG_COLONY_ID)).sendTo(player);
-                    SoundUtils.playErrorSound(player, player.blockPosition());
-                    return;
-                }
-
-                world.destroyBlock(blockPos, true);
-                world.setBlockAndUpdate(blockPos, anchor);
-                ((AbstractBlockHut<?>) anchor.getBlock()).onBlockPlacedByBuildTool(world,
-                  blockPos,
-                  anchor,
-                  player,
-                  null,
-                  placementSettings.getMirror() != Mirror.NONE,
-                  packName,
-                  blueprintPath);
-                MinecraftForge.EVENT_BUS.post(new BlockEvent.EntityPlaceEvent(BlockSnapshot.create(world.dimension(), world, blockPos), world.getBlockState(blockPos.below()), player));
-
-                if (tempColony == null)
-                {
-                    // Townhall Placement
-                    SoundUtils.playSuccessSound(player, player.blockPosition());
-                    return;
-                }
-
-                AdvancementUtils.TriggerAdvancementPlayersForColony(tempColony, playerMP -> AdvancementTriggers.PLACE_STRUCTURE.trigger(playerMP, ((AbstractBlockHut<?>) anchor.getBlock()).getBlueprintName()));
-
-
-                int level = 0;
-                boolean finishedUpgrade = false;
-                if (compound != null)
-                {
-                    if (compound.contains(TAG_OTHER_LEVEL))
-                    {
-                        level = compound.getInt(TAG_OTHER_LEVEL);
-                    }
-                    if (compound.contains(TAG_PASTEABLE))
-                    {
-                        String newBlueprintPath = blueprintPath;
-                        newBlueprintPath = newBlueprintPath.substring(0, newBlueprintPath.length() - 1);
-                        newBlueprintPath += level;
-                        CreativeBuildingStructureHandler.loadAndPlaceStructureWithRotation(player.level(), StructurePacks.getBlueprintFuture(packName, newBlueprintPath),
-                          blockPos, placementSettings.getRotation(), placementSettings.getMirror() != Mirror.NONE ? Mirror.FRONT_BACK : Mirror.NONE, true, (ServerPlayer) player);
-                        finishedUpgrade = true;
-                    }
-                }
-
-                InventoryUtils.reduceStackInItemHandler(new InvWrapper(player.getInventory()), inventoryStack, 1);
-
-                @Nullable final IBuilding building = IColonyManager.getInstance().getBuilding(world, blockPos);
-                if (building == null)
-                {
-                    if (!(anchor.getBlock() instanceof BlockHutTownHall))
-                    {
-                        SoundUtils.playErrorSound(player, player.blockPosition());
-                        Log.getLogger().error("BuildTool: building is null!", new Exception());
-                        return;
-                    }
-                }
-                else
-                {
-                    if (building.getTileEntity() != null)
-                    {
-                        final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(world, blockPos);
-                        if (colony == null)
-                        {
-                            Log.getLogger().info("No colony for " + player.getName().getString());
-                        }
-                        else
-                        {
-                            building.getTileEntity().setColony(colony);
-                        }
-                    }
-
-                    building.setStructurePack(packName);
-                    building.setBlueprintPath(blueprintPath);
-
-                    building.setBuildingLevel(level);
-                    if (level > 0)
-                    {
-                        building.setDeconstructed();
-                    }
-
-                    if (!(building instanceof IRSComponent))
-                    {
-                        ConstructionTapeHelper.placeConstructionTape(building.getCorners(), world);
-                    }
-
-                    building.setIsMirrored(placementSettings.mirror != Mirror.NONE);
-
-                    if (finishedUpgrade)
-                    {
-                        building.onUpgradeComplete(building.getBuildingLevel());
-                    }
-                }
-            }
-            SoundUtils.playSuccessSound(player, player.blockPosition());
+            final String path = anchor.getBlock() instanceof ILeveledBlueprintAnchorBlock ? atLevel(blueprintPath, 1) : blueprintPath;
+            Network.getNetwork().sendToPlayer(new OpenDecoBuildWindowMessage(blockPos, packName, path, rotation, placementSettings.mirror), sender);
+            return;
         }
-        else
+
+        if (clientPack || !StructurePacks.hasPack(packName))
         {
-            if (blueprint.getBlockState(blueprint.getPrimaryBlockOffset()).getBlock() instanceof ILeveledBlueprintAnchorBlock)
-            {
-                int level = Utils.getBlueprintLevel(blueprint.getFileName());
-                if (level == -1)
-                {
-                    Network.getNetwork().sendToPlayer(new OpenDecoBuildWindowMessage(blockPos, packName, blueprintPath, placementSettings.getRotation(), placementSettings.mirror), (ServerPlayer) player);
-                }
-                else
-                {
-                    Network.getNetwork().sendToPlayer(new OpenDecoBuildWindowMessage(blockPos, packName, blueprintPath.replace(level + ".blueprint", "1.blueprint"), placementSettings.getRotation(), placementSettings.mirror), (ServerPlayer) player);
-                }
-            }
-            else
-            {
-                Network.getNetwork().sendToPlayer(new OpenDecoBuildWindowMessage(blockPos, packName, blueprintPath, placementSettings.getRotation(), placementSettings.mirror), (ServerPlayer) player);
-            }
+            MessageUtils.format(BUILDING_MISSING).sendTo(player);
+            SoundUtils.playErrorSound(player, player.blockPosition());
+            return;
         }
+        if (!EventHandler.onBlockHutPlaced(world, player, hut, blockPos)) return;
 
-        Log.getLogger().warn("Handling Survival Placement in Colony");
+        final ItemStack stack = placementStack(sender, hut, tempColony);
+        if (stack.isEmpty() || !placeHut(level, sender, blockPos, anchor, hut, stack, tempColony, packName, blueprintPath, rotation, mirror, bounds))
+        {
+            SoundUtils.playErrorSound(player, player.blockPosition());
+            return;
+        }
+        SoundUtils.playSuccessSound(player, player.blockPosition());
     }
 
-    /**
-     * Check if the blueprint is fully inside colony boundaries.
-     * @param blueprint the blueprint to check.
-     * @param colony the colony to check for.
-     * @param blockPos the position to check at.
-     * @return true if so.
-     */
-    private boolean isBlueprintInColony(final Blueprint blueprint, final IColony colony, final BlockPos blockPos)
+    private static ItemStack placementStack(final ServerPlayer player, final AbstractBlockHut<?> hut, @Nullable final IColony colony)
     {
-        final BlockPos min = blockPos.subtract(blueprint.getPrimaryBlockOffset());
-        return ColonyUtils.ownsBlueprintArea(colony.getWorld(), colony.getID(), min,
-          min.offset(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1));
+        final var inventory = player.getInventory();
+        Integer wrongColony = null;
+        for (int slot = 0; slot < inventory.getContainerSize(); ++slot)
+        {
+            final ItemStack stack = inventory.getItem(slot);
+            if (stack.isEmpty() || !stack.is(hut.asItem())) continue;
+            final CompoundTag tag = stack.getTag();
+            if (tag == null || !tag.contains(TAG_COLONY_ID) || colony != null && tag.getInt(TAG_COLONY_ID) == colony.getID()) return stack;
+            wrongColony = tag.getInt(TAG_COLONY_ID);
+        }
+        if (player.getAbilities().instabuild) return new ItemStack(hut);
+        if (wrongColony != null) MessageUtils.format(WRONG_COLONY, wrongColony).sendTo(player);
+        return ItemStack.EMPTY;
+    }
+
+    private static boolean placeHut(final ServerLevel level, final ServerPlayer player, final BlockPos pos, final BlockState state,
+      final AbstractBlockHut<?> hut, final ItemStack stack, @Nullable final IColony colony, final String pack, final String path,
+      final Rotation rotation, final Mirror mirror, final TileEntityColonyBuilding.Placement bounds)
+    {
+        final BlockState previous = level.getBlockState(pos);
+        if (previous.hasBlockEntity() || level.getBlockEntity(pos) != null || previous.getDestroySpeed(level, pos) < 0
+            || colony != null && colony.getBuildingManager().getBuilding(pos) != null
+            || !FabricGameplayHooks.allowsPlacement(level, player, pos, state)) return false;
+        final boolean replacing = !previous.isAir() && !previous.canBeReplaced();
+        if (replacing && !PlayerBlockBreakEvents.BEFORE.invoker().beforeBlockBreak(level, player, pos, previous, null)) return false;
+        if (level.getBlockState(pos) != previous || stack.isEmpty() || !level.setBlockAndUpdate(pos, state)) return false;
+        if (!(level.getBlockEntity(pos) instanceof TileEntityColonyBuilding tile))
+        {
+            level.setBlockAndUpdate(pos, previous);
+            return false;
+        }
+
+        tile.setMirror(mirror != Mirror.NONE);
+        tile.setPackName(pack);
+        tile.setBlueprintPath(path);
+        tile.preparePlacement(bounds);
+        hut.onBlockPlacedByBuildTool(level, pos, state, player, stack, mirror != Mirror.NONE, pack, path);
+        final IBuilding building = colony == null ? null : colony.getBuildingManager().getBuilding(pos);
+        if (colony != null && building == null)
+        {
+            level.setBlockAndUpdate(pos, previous);
+            Log.getLogger().warn("Could not register hut {} at {}", hut.getRegistryName(), pos);
+            return false;
+        }
+
+        final CompoundTag tag = stack.getTag();
+        if (building != null && tag != null && tag.contains(TAG_OTHER_LEVEL))
+        {
+            final int restored = Math.max(0, Math.min(building.getMaxBuildingLevel(), tag.getInt(TAG_OTHER_LEVEL)));
+            building.setBuildingLevel(restored);
+            if (restored > 0)
+            {
+                building.setDeconstructed();
+                if (tag.getBoolean(TAG_PASTEABLE)) restorePlan(level, building, hut, pack, path, restored, rotation, mirror);
+            }
+        }
+
+        tile.setChanged();
+        if (!player.getAbilities().instabuild)
+        {
+            stack.shrink(1);
+            player.getInventory().setChanged();
+            if (replacing) Block.dropResources(previous, level, pos, null, player, ItemStack.EMPTY);
+        }
+        if (replacing) PlayerBlockBreakEvents.AFTER.invoker().afterBlockBreak(level, player, pos, previous, null);
+        QuestObjectiveEventHandler.onBlockPlaced(hut, player);
+        if (colony != null)
+        {
+            AdvancementUtils.TriggerAdvancementPlayersForColony(colony, recipient -> AdvancementTriggers.PLACE_STRUCTURE.trigger(recipient, hut.getBlueprintName()));
+        }
+        return true;
+    }
+
+    private static String atLevel(final String path, final int level)
+    {
+        final String extension = ".blueprint";
+        final int end = path.endsWith(extension) ? path.length() - extension.length() : path.length();
+        if (end == 0 || !Character.isDigit(path.charAt(end - 1))) return path;
+        return path.substring(0, end - 1) + level + path.substring(end);
+    }
+
+    /** Legacy prebuilt huts can carry an explicit paste flag. Keep a failed or interrupted placement deconstructed. */
+    private static void restorePlan(final ServerLevel level, final IBuilding building, final AbstractBlockHut<?> hut, final String pack,
+      final String path, final int restored, final Rotation rotation, final Mirror mirror)
+    {
+        final BlockPos pos = building.getPosition();
+        final String target = atLevel(path, restored);
+        final var future = StructurePacks.getBlueprintFuture(pack, target);
+        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(future, level, plan -> {
+            if (plan == null || !plan.getBlockState(plan.getPrimaryBlockOffset()).is(hut)
+                || !isCurrent(level, building, hut, restored)) return;
+            final var bounds = TileEntityColonyBuilding.Placement.of(pos, plan, rotation, mirror);
+            if (!ColonyUtils.ownsBlueprintArea(level, building.getColony().getID(), bounds.min(), bounds.max())) return;
+            plan.rotateWithMirror(rotation, mirror, level);
+            final var handler = new CreativeBuildingStructureHandler(level, pos, plan, new PlacementSettings(mirror, rotation), true);
+            Manager.addToQueue(new TickedWorldOperation(new StructurePlacer(handler), null)
+            {
+                @Override
+                public boolean apply(final ServerLevel world)
+                {
+                    if (world != level) return false;
+                    if (!isCurrent(level, building, hut, restored)) return true;
+                    if (!super.apply(world)) return false;
+                    building.setBlueprintPath(target);
+                    building.setBuildingLevel(restored);
+                    building.onUpgradeComplete(restored);
+                    return true;
+                }
+            });
+        }));
+    }
+
+    private static boolean isCurrent(final ServerLevel level, final IBuilding building, final AbstractBlockHut<?> hut, final int restored)
+    {
+        final BlockPos pos = building.getPosition();
+        return building.getColony().getWorld() == level && building.getColony().getBuildingManager().getBuilding(pos) == building
+          && WorldUtil.isBlockLoaded(level, pos) && level.getBlockState(pos).is(hut) && building.isDeconstructed() && building.getBuildingLevel() == restored;
     }
 }

@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
+import com.minecolonies.coremod.colony.buildings.AbstractSchematicProvider;
 import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
 import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.google.common.collect.ImmutableList;
@@ -623,8 +625,13 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
 
                 if (world != null && !(building instanceof IRSComponent))
                 {
+                    // onPlacement claims chunks from the corners. The build tool already
+                    // loaded and rotated this plan, so do not parse it again to get them.
+                    final var placement = tileEntity instanceof TileEntityColonyBuilding hut ? hut.takePlacement() : null;
+                    if (placement != null && building instanceof AbstractSchematicProvider provider) provider.usePlacement(placement);
                     building.onPlacement();
-                    ConstructionTapeHelper.placeConstructionTape(building, world);
+                    if (placement == null) ConstructionTapeHelper.placeConstructionTape(building, world);
+                    else ConstructionTapeHelper.placeConstructionTape(building.getCorners(), world);
                 }
 
                 colony.getRequestManager().onProviderAddedToColony(building);

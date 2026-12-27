@@ -1,5 +1,6 @@
 package com.minecolonies.api.tileentities;
 
+import net.minecraft.world.level.block.Rotation;
 import java.util.Objects;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
@@ -116,6 +117,53 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
      * Pending blueprint future.
      */
     private Future<Blueprint> pendingBlueprintFuture = null;
+
+    /** Bounds of a plan already rotated for placement. Never retain the palette or a world reference here. */
+    public record Placement(BlockPos min, BlockPos max, int rotation)
+    {
+        /**
+         * The transform is an axis permutation with signs. Two opposite corners
+         * relative to the anchor suffice, even when a caller reuses a rotated plan.
+         * Never mutate the builder's palette or its tile entities just to measure it.
+         */
+        public static Placement of(final BlockPos pos, final Blueprint plan, final Rotation rotation, final Mirror mirror)
+        {
+            final BlockPos anchor = plan.getPrimaryBlockOffset();
+            final BlockPos a = transform(plan, BlockPos.ZERO.subtract(anchor), rotation, mirror);
+            final BlockPos b = transform(plan, new BlockPos(plan.getSizeX() - 1, plan.getSizeY() - 1, plan.getSizeZ() - 1).subtract(anchor), rotation, mirror);
+            return new Placement(pos.offset(Math.min(a.getX(), b.getX()), a.getY(), Math.min(a.getZ(), b.getZ())),
+              pos.offset(Math.max(a.getX(), b.getX()), b.getY(), Math.max(a.getZ(), b.getZ())), rotation.ordinal());
+        }
+
+        private static BlockPos transform(final Blueprint plan, final BlockPos delta, final Rotation rotation, final Mirror mirror)
+        {
+            final Rotation inverse = switch (plan.getRotation())
+            {
+                case CLOCKWISE_90 -> Rotation.COUNTERCLOCKWISE_90;
+                case COUNTERCLOCKWISE_90 -> Rotation.CLOCKWISE_90;
+                default -> plan.getRotation();
+            };
+            final BlockPos unrotated = Blueprint.transformedBlockPos(delta, Mirror.NONE, inverse);
+            final BlockPos original = Blueprint.transformedBlockPos(unrotated, plan.getMirror(), Rotation.NONE);
+            return Blueprint.transformedBlockPos(original, mirror, rotation);
+        }
+    }
+
+    @Nullable
+    private Placement placement;
+
+    public void preparePlacement(final Placement placement)
+    {
+        this.placement = placement;
+    }
+
+    @Nullable
+    public Placement takePlacement()
+    {
+        final Placement result = placement;
+        placement = null;
+        return result;
+    }
 
     /**
      * Default constructor used to create a new TileEntity via reflection. Do not use.
@@ -509,6 +557,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void setMirror(final boolean mirror)
     {
+        if (this.mirror != mirror) placement = null;
         this.mirror = mirror;
     }
 
@@ -714,6 +763,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
 
     private void cancelPendingBlueprint()
     {
+        placement = null;
         if (pendingBlueprintFuture != null)
         {
             pendingBlueprintFuture.cancel(false);

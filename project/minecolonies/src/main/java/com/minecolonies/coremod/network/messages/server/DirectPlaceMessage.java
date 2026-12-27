@@ -1,5 +1,9 @@
 package com.minecolonies.coremod.network.messages.server;
 
+import com.minecolonies.api.util.BlockPosUtil;
+import net.minecraft.world.level.block.Mirror;
+import com.minecolonies.coremod.event.QuestObjectiveEventHandler;
+import com.minecolonies.fabric.lifecycle.FabricGameplayHooks;
 import com.ldtteam.structurize.storage.StructurePackMeta;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.util.IOPool;
@@ -125,7 +129,7 @@ public class DirectPlaceMessage implements IMessage
     {
         final ServerPlayer player = ctxIn.getSender();
         if (!isLogicalServer || player == null || !(state.getBlock() instanceof AbstractBlockHut<?> hut)
-            || hut instanceof IRSComponentBlock || stack.isEmpty() || !stack.is(hut.asItem())) return;
+            || !player.mayBuild() || hut instanceof IRSComponentBlock || stack.isEmpty() || !stack.is(hut.asItem())) return;
 
         final ServerLevel level = player.serverLevel();
         if (!canPlace(player, level) || matchingItem(player).isEmpty()) return;
@@ -145,7 +149,7 @@ public class DirectPlaceMessage implements IMessage
         final BlockState replaced = level.getBlockState(pos);
         final var server = level.getServer();
         IOPool.execute(() -> {
-            String found = null;
+            HutBlueprintLookup.Match found = null;
             try
             {
                 found = HutBlueprintLookup.resolve(pack, hut);
@@ -154,7 +158,7 @@ public class DirectPlaceMessage implements IMessage
             {
                 Log.getLogger().warn("Cannot resolve hut {} in {}", hut.getRegistryName(), pack.getName(), e);
             }
-            final String path = found;
+            final var path = found;
             if (server.isRunning()) server.execute(() -> place(player, level, replaced, pack, path));
         });
     }
@@ -192,11 +196,11 @@ public class DirectPlaceMessage implements IMessage
 
     /** Validate again after asynchronous IO. Nothing in the world or inventory changes while waiting. */
     private void place(final ServerPlayer player, final ServerLevel level, final BlockState replaced,
-      final StructurePackMeta pack, @Nullable final String path)
+      final StructurePackMeta pack, @Nullable final HutBlueprintLookup.Match match)
     {
         if (level.getServer().getPlayerList().getPlayer(player.getUUID()) != player
             || !canPlace(player, level) || level.getBlockState(pos) != replaced) return;
-        if (path == null || StructurePacks.getStructurePack(pack.getName()) != pack)
+        if (match == null || StructurePacks.getStructurePack(pack.getName()) != pack)
         {
             missingBlueprint(player);
             return;
@@ -206,7 +210,13 @@ public class DirectPlaceMessage implements IMessage
         final CompoundTag tag = held.getTag();
         final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
         if (!permitted(player, colony, tag) || !EventHandler.onBlockHutPlaced(level, player, state.getBlock(), pos)) return;
-        if (!level.setBlockAndUpdate(pos, state)) return;
+        if (colony == null && !IColonyManager.getInstance().isFarEnoughFromColonies(level, pos))
+        {
+            MessageUtils.format(com.minecolonies.api.util.constant.TranslationConstants.TOWNHALL_TOO_CLOSE).sendTo(player);
+            return;
+        }
+        if (!FabricGameplayHooks.allowsPlacement(level, player, pos, state) || level.getBlockState(pos) != replaced
+            || !level.setBlockAndUpdate(pos, state)) return;
         if (!(level.getBlockEntity(pos) instanceof TileEntityColonyBuilding hut))
         {
             level.setBlockAndUpdate(pos, replaced);
@@ -214,7 +224,12 @@ public class DirectPlaceMessage implements IMessage
         }
 
         hut.setStructurePack(pack);
-        hut.setBlueprintPath(path);
+        hut.setBlueprintPath(match.path());
+        final int rotation = TileEntityColonyBuilding.rotationFor(match.blueprint(), state, false);
+        if (rotation >= 0)
+        {
+            hut.preparePlacement(TileEntityColonyBuilding.Placement.of(pos, match.blueprint(), BlockPosUtil.getRotationFromRotations(rotation), Mirror.NONE));
+        }
         state.getBlock().setPlacedBy(level, pos, state, player, held);
         if (colony != null && tag != null && tag.contains(TAG_OTHER_LEVEL))
         {
@@ -226,6 +241,7 @@ public class DirectPlaceMessage implements IMessage
             }
         }
         hut.setChanged();
+        QuestObjectiveEventHandler.onBlockPlaced(state.getBlock(), player);
         if (!player.getAbilities().instabuild)
         {
             held.shrink(1);

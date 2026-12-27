@@ -254,6 +254,13 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
         return location;
     }
 
+    public final void usePlacement(final TileEntityColonyBuilding.Placement placement)
+    {
+        setCorners(placement.min(), placement.max());
+        cachedRotation = placement.rotation();
+        retryRotationAt = 0;
+    }
+
     @Override
     public void setCorners(final BlockPos pos1, final BlockPos pos2)
     {

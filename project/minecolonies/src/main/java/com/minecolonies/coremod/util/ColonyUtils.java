@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.util;
 
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.fabric.capability.CapabilityHooks;
@@ -40,15 +41,10 @@ public final class ColonyUtils
       final int rotation,
       final boolean isMirrored)
     {
-        if (blueprint == null)
-        {
-            return new Tuple<>(pos, pos);
-        }
-
-        blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotation), isMirrored ? Mirror.FRONT_BACK : Mirror.NONE, world);
-        final BlockPos zeroPos = pos.subtract(blueprint.getPrimaryBlockOffset());
-
-        return new Tuple<>(zeroPos, zeroPos.offset(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1));
+        if (blueprint == null) return new Tuple<>(pos, pos);
+        final var footprint = TileEntityColonyBuilding.Placement.of(pos, blueprint, BlockPosUtil.getRotationFromRotations(rotation),
+          isMirrored ? Mirror.FRONT_BACK : Mirror.NONE);
+        return new Tuple<>(footprint.min(), footprint.max());
     }
 
     /**

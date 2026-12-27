@@ -4058,6 +4058,16 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Farmer hoe fixture field was not registered in the colony");
         final BlockPos surface = fieldPos.north().below();
 
+        owner.teleportTo(farmerPos.getX() + 0.5, farmerPos.getY() + 2.0, farmerPos.getZ() + 0.5);
+        level.getChunkSource().move(owner);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, farmerPos.above()),
+          "Waiting for the farmer chunk to tick"))
+          .thenExecute(() -> startFarmerHoeWorker(helper, colony, level, farmer, farmerPos, surface, field));
+    }
+
+    private void startFarmerHoeWorker(final GameTestHelper helper, final IColony colony, final ServerLevel level,
+      final BuildingFarmer farmer, final BlockPos farmerPos, final BlockPos surface, final FarmField field)
+    {
         final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, farmerPos.above());
         helper.assertTrue(citizen != null && citizen.getEntity().isPresent(),
           "Farmer hoe fixture could not create a live farmer citizen");
@@ -12584,7 +12594,9 @@ public final class MineColoniesGameTests implements FabricGameTest
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 240)
     public void directPlacementKeepsTheItemInCreative(final GameTestHelper helper)
     {
-        placeTownHall(helper, GameType.CREATIVE, 65536);
+        // The decoration test in the same batch claims the 65536 area
+        // while the player's blueprint is being resolved asynchronously.
+        placeTownHall(helper, GameType.CREATIVE, 163840);
     }
 
     private static void placeTownHall(final GameTestHelper helper, final GameType mode, final int start)
@@ -12658,7 +12670,9 @@ public final class MineColoniesGameTests implements FabricGameTest
                 && !level.getBlockState(townHall.south()).is(ModBlocks.blockHutTownHall),
               "Direct placement overwrote an occupied position, a newer change or used the wrong item");
             helper.assertTrue(level.getBlockState(townHall).getBlock() == ModBlocks.blockHutTownHall,
-              "DirectPlace message did not place the Town Hall block");
+              "DirectPlace did not place the Town Hall at " + townHall + " in " + mode
+                + " (owner=" + owner.position() + ", state=" + level.getBlockState(townHall)
+                + ", colony=" + IColonyManager.getInstance().getColonyByPosFromWorld(level, townHall) + ")");
             final BlockEntity blockEntity = level.getBlockEntity(townHall);
             helper.assertTrue(blockEntity instanceof TileEntityColonyBuilding,
               "DirectPlace message did not create the Town Hall block entity");
@@ -12671,6 +12685,10 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Wrong Town Hall item count in " + mode.getName());
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "DirectPlace envelope remained in the split-packet cache");
+            for (int x = townHallChunkX - 2; x <= townHallChunkX + 2; x++)
+            {
+                for (int z = townHallChunkZ - 2; z <= townHallChunkZ + 2; z++) level.setChunkForced(x, z, false);
+            }
             helper.succeed();
         });
     }

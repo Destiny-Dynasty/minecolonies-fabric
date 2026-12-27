@@ -23,7 +23,8 @@
       "com.minecolonies.fabric.gametest.MineColoniesCombatGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesLogisticsGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesStructureGameTests",
-      "com.minecolonies.fabric.gametest.MineColoniesQuestGameTests"
+      "com.minecolonies.fabric.gametest.MineColoniesQuestGameTests",
+      "com.minecolonies.fabric.gametest.MineColoniesPlacementGameTests"
     ]
   },
   "mixins": ["minecolonies.mixins.json"],

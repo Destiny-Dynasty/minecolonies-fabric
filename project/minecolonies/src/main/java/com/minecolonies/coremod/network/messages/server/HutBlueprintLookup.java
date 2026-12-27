@@ -19,19 +19,17 @@ final class HutBlueprintLookup
     {
     }
 
-    static String resolve(final StructurePackMeta pack, final AbstractBlockHut<?> hut)
+    /** Retain the validated plan only until placement. No second disk read on the server thread. */
+    record Match(String path, Blueprint blueprint) { }
+
+    static Match resolve(final StructurePackMeta pack, final AbstractBlockHut<?> hut)
     {
         final Path root = pack.getPath();
         final String name = hut.getBlueprintName();
         final String path = BlueprintMapping.getPathMapping("", name);
         final Path preferred = path == null ? null : root.resolve(pack.getNormalizedSubPath(path + "1.blueprint"));
-        if (preferred != null && Files.isRegularFile(preferred) && matches(pack, preferred, hut))
-        {
-            return relative(root, preferred);
-        }
-
-        // Modern packs often use display names where the legacy mapping uses registry names.
-        // Prefer the canonical building over an alternate or a decoration containing the same hut.
+        Match match = preferred == null ? null : match(pack, preferred, hut);
+        if (match != null) return match;
         final String file = switch (name)
         {
             case "citizen", "residence" -> "house";
@@ -55,10 +53,7 @@ final class HutBlueprintLookup
         if (preferred != null)
         {
             final Path alias = preferred.resolveSibling(file);
-            if (!alias.equals(preferred) && Files.isRegularFile(alias) && matches(pack, alias, hut))
-            {
-                return relative(root, alias);
-            }
+            if (!alias.equals(preferred) && (match = match(pack, alias, hut)) != null) return match;
         }
         try (Stream<Path> entries = Files.walk(root))
         {
@@ -67,16 +62,16 @@ final class HutBlueprintLookup
                 && Files.isRegularFile(candidate)).sorted().toList();
             for (final Path candidate : candidates)
             {
-                if (candidate.getFileName().toString().equals(file) && matches(pack, candidate, hut))
+                if (candidate.getFileName().toString().equals(file) && (match = match(pack, candidate, hut)) != null)
                 {
-                    return relative(root, candidate);
+                    return match;
                 }
             }
             for (final Path candidate : candidates)
             {
-                if (!candidate.getFileName().toString().equals(file) && matches(pack, candidate, hut))
+                if (!candidate.getFileName().toString().equals(file) && (match = match(pack, candidate, hut)) != null)
                 {
-                    return relative(root, candidate);
+                    return match;
                 }
             }
         }
@@ -92,17 +87,19 @@ final class HutBlueprintLookup
         return root.relativize(path).toString().replace('\\', '/');
     }
 
-    private static boolean matches(final StructurePackMeta pack, final Path path, final AbstractBlockHut<?> hut)
+    private static Match match(final StructurePackMeta pack, final Path path, final AbstractBlockHut<?> hut)
     {
         try
         {
+            if (!Files.isRegularFile(path)) return null;
             final Blueprint blueprint = StructurePacks.getBlueprint(pack.getName(), path, true);
-            return blueprint != null && blueprint.getBlockState(blueprint.getPrimaryBlockOffset()).is(hut);
+            return blueprint != null && blueprint.getBlockState(blueprint.getPrimaryBlockOffset()).is(hut)
+              ? new Match(relative(pack.getPath(), path), blueprint) : null;
         }
         catch (final RuntimeException e)
         {
             Log.getLogger().debug("Skipping invalid hut blueprint {}", path, e);
-            return false;
+            return null;
         }
     }
 }
