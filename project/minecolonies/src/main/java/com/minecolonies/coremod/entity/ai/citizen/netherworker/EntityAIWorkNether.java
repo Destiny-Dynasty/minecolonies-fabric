@@ -4,7 +4,6 @@ import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.modules.ICraftingBuildingModule;
-import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.colony.requestsystem.requestable.StackList;
 import com.minecolonies.api.compatibility.tinkers.TinkersToolHelper;
 import com.minecolonies.api.crafting.IRecipeStorage;
@@ -15,6 +14,7 @@ import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.*;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.util.constant.IToolType;
 import com.minecolonies.api.util.constant.ToolType;
 import com.minecolonies.coremod.colony.buildings.modules.ExpeditionLogModule;
@@ -25,36 +25,36 @@ import com.minecolonies.coremod.colony.jobs.JobNetherWorker;
 import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAICrafting;
 import com.minecolonies.coremod.items.ItemAdventureToken;
 import com.minecolonies.coremod.util.TeleportHelper;
+import com.minecolonies.fabric.common.ToolActions;
+import com.minecolonies.fabric.inventory.IItemHandler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.portal.PortalShape;
-import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.LootTable;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.scores.Objective;
 import net.minecraft.world.scores.Score;
 import net.minecraft.world.scores.criteria.ObjectiveCriteria;
-import com.minecolonies.fabric.common.ToolActions;
-import com.minecolonies.fabric.inventory.IItemHandler;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.research.util.ResearchConstants.*;
@@ -88,20 +88,9 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
      */
     private static final float SECONDARY_DAMAGE_REDUCTION = .005f;
 
-    /**
-     * Virtual slots for equipment, so we can track what is "equipped" without having it visible when the citizen is invisible.
-     */
-    private final Map<EquipmentSlot, ItemStack> virtualEquipmentSlots = new HashMap<>();
-
-    /**
-     * Edibles that the worker will attempt to eat while in the nether (unfiltered)
-     */
-    final List<ItemStack> netherEdible = IColonyManager.getInstance()
-      .getCompatibilityManager()
-      .getEdibles(building.getBuildingLevel() - 1)
-      .stream()
-      .map(ItemStorage::getItemStack)
-      .collect(Collectors.toList());
+    /** A custom mob with an excessive health pool must not stall the server inside a simulated encounter. */
+    private static final int MAX_COMBAT_ROUNDS = 128;
+    private boolean warnedMissingPortal;
 
     /**
      * List of items that are required by the guard based on building level and guard level.  This array holds a pointer to the building level and then pointer to GuardGear
@@ -180,7 +169,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
         worker.setInvisible(true);
         worker.setSilent(true);
         BlockPos vaultPos = building.getVaultLocation();
-        if (vaultPos != null)
+        if (vaultPos != null && WorldUtil.isBlockLoaded(world, vaultPos))
         {
             TeleportHelper.teleportCitizen(worker, world, vaultPos);
         }
@@ -188,14 +177,18 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
 
     private void returnFromVault(final boolean force)
     {
-        BlockPos vaultPos = building.getVaultLocation();
-        BlockPos portalPos = building.getPortalLocation();
-        if (portalPos != null && vaultPos != null && EntityUtils.isLivingAtSite(worker, vaultPos.getX(), vaultPos.getY(), vaultPos.getZ(), 2))
+        final BlockPos vault = building.getVaultLocation();
+        final BlockPos portal = building.getPortalLocation();
+        // A failed teleport (or a portal right next to the vault) must not leave
+        // the worker looping invisibly. The silent flag marks the first attempt.
+        if (worker.isSilent() && vault != null && EntityUtils.isLivingAtSite(worker, vault.getX(), vault.getY(), vault.getZ(), 2))
         {
-            TeleportHelper.teleportCitizen(worker, world, portalPos);
+            if (portal == null || !WorldUtil.isBlockLoaded(world, portal) || !TeleportHelper.teleportCitizen(worker, world, portal))
+            {
+                TeleportHelper.teleportCitizen(worker, world, building.getID());
+            }
             worker.setSilent(false);
             worker.playSound(SoundEvents.PORTAL_TRIGGER, worker.getRandom().nextFloat() * 0.5F + 0.25F, 0.25F);
-
             if (!force) return;
         }
         worker.setInvisible(false);
@@ -205,6 +198,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
     @Override
     protected IAIState decide()
     {
+        if (job.isReturning()) return NETHER_RETURN;
         if (job.isInNether())
         {
             if (!worker.isInvisible())
@@ -228,6 +222,25 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
 
         // Get Armor if available. 
         // This is async, so we could go to the nether without it. 
+        if (!building.isReadyForTrip())
+        {
+            worker.getCitizenData().setIdleAtJob(true);
+            setDelay(120);
+            return IDLE;
+        }
+
+        final BlockPos portal = building.getPortalLocation();
+        if (portal == null)
+        {
+            if (!warnedMissingPortal)
+            {
+                Log.getLogger().warn("Nether worker building at {} has no portal tag", building.getID());
+                warnedMissingPortal = true;
+            }
+            setDelay(120);
+            return IDLE;
+        }
+        warnedMissingPortal = false;
         checkAndRequestArmor();
 
         // Check for materials needed to go to the Nether: 
@@ -250,16 +263,8 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
             return IDLE;
         }
 
-        final BlockPos portal = building.getPortalLocation();
-        if (portal == null)
-        {
-            Log.getLogger().warn("--- Missing Portal Tag In Nether Worker Building! Aborting Operation! ---");
-            setDelay(120);
-            return IDLE;
-        }
-
-        // Make sure we have a stash of some food 
-        checkIfRequestForItemExistOrCreate(new StackList(getEdiblesList(), "Edible Food", 16));
+        final List<ItemStack> foods = getEdiblesList();
+        if (!foods.isEmpty()) checkIfRequestForItemExistOrCreate(new StackList(foods, "Edible Food", 16));
 
         // Get other adventuring supplies. These are required. 
         // Done this way to get all the requests in parallel
@@ -279,10 +284,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
         {
             final ICraftingBuildingModule module = building.getFirstModuleOccurance(BuildingNetherWorker.CraftingModule.class);
             currentRecipeStorage = module.getFirstFulfillableRecipe(ItemStackUtils::isEmpty, 1, false);
-            if (building.isReadyForTrip())
-            {
-                worker.getCitizenData().setIdleAtJob(true);
-            }
+            worker.getCitizenData().setIdleAtJob(true);
 
             if (currentRecipeStorage == null && building.shallClosePortalOnReturn())
             {
@@ -297,12 +299,6 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
         }
         else
         {
-            if (!building.isReadyForTrip())
-            {
-                worker.getCitizenData().setIdleAtJob(false);
-                setDelay(120);
-                return IDLE;
-            }
             if (walkTo != null || walkToBuilding())
             {
                 return getState();
@@ -347,6 +343,15 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
         }
 
         // Set up Objectives and scores. 
+        final BlockPos portal = building.getPortalLocation();
+        if (portal == null || !building.isReadyForTrip())
+        {
+            currentRecipeStorage = null;
+            return IDLE;
+        }
+        if (walkToBlock(portal, 1)) return getState();
+        if (!WorldUtil.isBlockLoaded(world, portal) || !world.getBlockState(portal).is(Blocks.NETHER_PORTAL)) return NETHER_OPENPORTAL;
+
         if (!world.getScoreboard().hasObjective(OBJECTIVE_HUT_LEVEL))
         {
             world.getScoreboard().addObjective(OBJECTIVE_HUT_LEVEL, ObjectiveCriteria.DUMMY, Component.literal("Worker Building Level"), ObjectiveCriteria.RenderType.INTEGER);
@@ -364,45 +369,27 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
         s = world.getScoreboard().getOrCreatePlayerScore(worker.getScoreboardName(), secondarySkillLevelObjective);
         s.setScore(getSecondarySkillLevel());
 
+        final List<ItemStack> loot = currentRecipeStorage.fullfillRecipeAndCopy(getLootContext(), ImmutableList.of(worker.getItemHandlerCitizen()), false);
+        if (loot == null)
+        {
+            currentRecipeStorage = null;
+            worker.getCitizenData().setIdleAtJob(true);
+            return IDLE;
+        }
+
         final ExpeditionLog expeditionLog = building.getFirstModuleOccurance(ExpeditionLogModule.class).getLog();
         expeditionLog.reset();
-        expeditionLog.setStatus(ExpeditionLog.Status.STARTING);
         expeditionLog.setCitizen(worker);
-
-        // Attempt to light the portal and travel
-        final BlockPos portal = building.getPortalLocation();
-        if (portal != null && currentRecipeStorage != null)
-        {
-            final BlockState block = world.getBlockState(portal);
-            if (block.is(Blocks.NETHER_PORTAL))
-            {
-                if (walkToBlock(portal, 1))
-                {
-                    return getState();
-                }
-                goToVault();
-                building.recordTrip();
-                job.setInNether(true);
-
-                expeditionLog.setStatus(ExpeditionLog.Status.IN_PROGRESS);
-                logAllEquipment(expeditionLog, false);
-
-                List<ItemStack> result = currentRecipeStorage.fullfillRecipeAndCopy(getLootContext(), ImmutableList.of(worker.getItemHandlerCitizen()), false);
-                if (result != null)
-                {
-                    // by default all the adventure tokens are at the end (due to loot tables); space them better
-                    result = new ArrayList<>(result);
-                    Collections.shuffle(result, worker.getCitizenData().getRandom());
-                    job.addCraftedResultsList(result);
-                }
-
-                worker.getCitizenData().setIdleAtJob(false);
-                return NETHER_AWAY;
-            }
-            return NETHER_OPENPORTAL;
-        }
-        worker.getCitizenData().setIdleAtJob(true);
-        return IDLE;
+        expeditionLog.setStatus(ExpeditionLog.Status.IN_PROGRESS);
+        final List<ItemStack> results = new ArrayList<>(loot);
+        Collections.shuffle(results, worker.getCitizenData().getRandom());
+        job.addCraftedResultsList(results);
+        building.recordTrip();
+        job.setInNether(true);
+        worker.getCitizenData().setIdleAtJob(false);
+        logAllEquipment(expeditionLog, false);
+        goToVault();
+        return NETHER_AWAY;
     }
 
     /**
@@ -410,6 +397,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
      */
     protected IAIState stayInNether()
     {
+        if (job.isReturning()) return NETHER_RETURN;
         if (building.getVaultLocation() == null)
         {
             //Ensure we stay put in the portal
@@ -448,14 +436,19 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                         {
                             mobType = EntityType.byString(tag.getString(TAG_ENTITY_TYPE)).orElse(EntityType.ZOMBIE);
                         }
-                        LivingEntity mob = (LivingEntity) mobType.create(world);
+                        if (!(mobType.create(world) instanceof LivingEntity mob))
+                        {
+                            worker.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                            equipArmor(false);
+                            return getState();
+                        }
                         float mobHealth = mob.getHealth();
 
                         // Calculate how much damage the mob will do if it lands a hit (Before armor)
                         float incomingDamage = tag.getFloat(TAG_DAMAGE);
-                        incomingDamage -= incomingDamage * (getSecondarySkillLevel() * SECONDARY_DAMAGE_REDUCTION);
+                        incomingDamage = Math.max(0, incomingDamage * (1 - getSecondarySkillLevel() * SECONDARY_DAMAGE_REDUCTION));
 
-                        for (int hit = 0; mobHealth > 0 && ! worker.isDeadOrDying(); hit++)
+                        for (int hit = 0; hit < MAX_COMBAT_ROUNDS && mobHealth > 0 && !worker.isDeadOrDying(); hit++)
                         {
                             // Clear anti-hurt timers.
                             worker.hurtTime = 0;
@@ -481,10 +474,8 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                                 damageToDo += EnchantmentHelper.getDamageBonus(sword, mob.getMobType()) / 2.5;
                                 if (doDamage)
                                 {
-                                    sword.hurtAndBreak(1, worker, entity -> {
-                                        // the sword broke; try to find another sword
-                                        worker.setItemSlot(EquipmentSlot.MAINHAND, findTool(ToolType.SWORD));
-                                    });
+                                    sword.hurtAndBreak(1, worker, entity -> {});
+                                    if (sword.isEmpty()) worker.setItemSlot(EquipmentSlot.MAINHAND, findTool(ToolType.SWORD));
                                 }
                             }
 
@@ -495,11 +486,9 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                             }
 
                             // Get hit by the mob
-                            if (takeDamage && !worker.hurt(source, incomingDamage))
+                            if (takeDamage && incomingDamage > 0)
                             {
-                                //Shouldn't get here, but if we do we can force the damage. 
-                                incomingDamage = worker.calculateDamageAfterAbsorbs(source, incomingDamage);
-                                worker.setHealth(worker.getHealth() - incomingDamage);
+                                worker.hurt(source, incomingDamage);
                             }
 
                             // Every other round, heal up if possible, to compensate for all of this happening in a single tick. 
@@ -509,7 +498,6 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                                 final float saturationFactor = 0.25f;
                                 if (healAmount > 0)
                                 {
-                                    worker.heal(healAmount);
                                     worker.getCitizenData().decreaseSaturation(healAmount * saturationFactor);
                                 }
                             }
@@ -522,6 +510,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                             }
                         }
 
+                        worker.getInventoryCitizen().markDirty();
                         expeditionLog.setCitizen(worker);
                         logAllEquipment(expeditionLog, true);
 
@@ -535,10 +524,22 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                             job.getProcessedResults().clear();
                             return IDLE;
                         }
+                        if (mobHealth > 0 || !Float.isFinite(mobHealth))
+                        {
+                            worker.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                            equipArmor(false);
+                            return getState();
+                        }
                         else
                         {
-                            // Generate loot for this mob, with all the right modifiers
-                            LootParams context = this.getLootContext();
+                            final LootParams context = new LootParams.Builder((ServerLevel) world)
+                              .withParameter(LootContextParams.THIS_ENTITY, mob)
+                              .withParameter(LootContextParams.ORIGIN, worker.position())
+                              .withParameter(LootContextParams.DAMAGE_SOURCE, world.damageSources().mobAttack(worker))
+                              .withParameter(LootContextParams.KILLER_ENTITY, worker)
+                              .withParameter(LootContextParams.DIRECT_KILLER_ENTITY, worker)
+                              .withLuck((float) getEffectiveSkillLevel(getPrimarySkillLevel()))
+                              .create(LootContextParamSets.ENTITY);
                             LootTable loot = world.getServer().getLootData().getLootTable(mob.getLootTable());
                             List<ItemStack> mobLoot = loot.getRandomItems(context);
                             job.addProcessedResultsList(mobLoot);
@@ -571,12 +572,14 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
 
                         for (int i = 0; i < currStack.getCount() && !tool.isEmpty(); i++)
                         {
-                            LootParams context = this.getLootContext();
-                            LootTable loot = world.getServer().getLootData().getLootTable(block.getLootTable());
-                            List<ItemStack> mobLoot = loot.getRandomItems(context);
+                            final List<ItemStack> drops = block.defaultBlockState().getDrops(new LootParams.Builder((ServerLevel) world)
+                              .withParameter(LootContextParams.ORIGIN, worker.position())
+                              .withParameter(LootContextParams.THIS_ENTITY, worker)
+                              .withParameter(LootContextParams.TOOL, tool)
+                              .withLuck((float) getEffectiveSkillLevel(getPrimarySkillLevel())));
 
-                            job.addProcessedResultsList(mobLoot);
-                            expeditionLog.addLoot(mobLoot);
+                            job.addProcessedResultsList(drops);
+                            expeditionLog.addLoot(drops);
                             tool.hurtAndBreak(1, worker, entity -> {});
                             if (tool.isEmpty())
                             {
@@ -590,6 +593,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                             itemDelay += TICK_DELAY;
                         }
 
+                        worker.getInventoryCitizen().markDirty();
                         worker.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
                         logAllEquipment(expeditionLog, false);
                     }
@@ -616,9 +620,15 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
             if (!worker.isDeadOrDying())
             {
                 expeditionLog.setStatus(ExpeditionLog.Status.RETURNING_HOME);
-                ItemStack item = job.getProcessedResults().poll();
-
-                if (InventoryUtils.addItemStackToItemHandler(worker.getItemHandlerCitizen(), item))
+                final ItemStack item = job.getProcessedResults().peek();
+                if (!item.isEmpty() && !InventoryUtils.addItemStackToItemHandler(worker.getItemHandlerCitizen(), item))
+                {
+                    // Keep the unclaimed loot in the saved queue until we are back at the hut.
+                    job.startReturn();
+                    return NETHER_RETURN;
+                }
+                job.getProcessedResults().remove();
+                if (!item.isEmpty())
                 {
                     worker.decreaseSaturationForContinuousAction();
                     worker.getCitizenExperienceHandler().addExperience(0.2);
@@ -631,8 +641,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
             return getState();
         }
 
-        expeditionLog.setStatus(ExpeditionLog.Status.COMPLETED);
-
+        job.startReturn();
         return NETHER_RETURN;
     }
 
@@ -678,8 +687,9 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
             return getState();
         }
 
-        //Shutdown Portal
-        if (building.shallClosePortalOnReturn() && world.getBlockState(building.getPortalLocation()).is(Blocks.NETHER_PORTAL))
+        final BlockPos portal = building.getPortalLocation();
+        if (portal != null && building.shallClosePortalOnReturn() && WorldUtil.isBlockLoaded(world, portal)
+              && world.getBlockState(portal).is(Blocks.NETHER_PORTAL) && !findTool(ToolType.FLINT_N_STEEL).isEmpty())
         {
             return NETHER_CLOSEPORTAL;
         }
@@ -689,6 +699,15 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
             return getState();
         }
 
+        while (!job.getProcessedResults().isEmpty())
+        {
+            final ItemStack item = job.getProcessedResults().remove();
+            if (item.isEmpty()) continue;
+            storeOrDrop(item);
+            worker.decreaseSaturationForContinuousAction();
+            worker.getCitizenExperienceHandler().addExperience(0.2);
+        }
+        building.getFirstModuleOccurance(ExpeditionLogModule.class).getLog().setStatus(ExpeditionLog.Status.COMPLETED);
         worker.getCitizenData().setIdleAtJob(true);
         job.setInNether(false);
 
@@ -721,7 +740,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
 
             if (!block.is(Blocks.NETHER_PORTAL))
             {
-                useFlintAndSteel();
+                if (!useFlintAndSteel()) return IDLE;
                 ps.get().createPortalBlocks();
                 return NETHER_LEAVE;
             }
@@ -735,6 +754,7 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
     protected IAIState closePortal()
     {
         final BlockPos portal = building.getPortalLocation();
+        if (portal == null || !WorldUtil.isBlockLoaded(world, portal)) return job.isInNether() ? NETHER_RETURN : IDLE;
         final BlockState block = world.getBlockState(portal);
 
         if (block.is(Blocks.NETHER_PORTAL))
@@ -744,8 +764,8 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                 return getState();
             }
 
-            useFlintAndSteel();
-            world.setBlockAndUpdate(building.getPortalLocation(), Blocks.AIR.defaultBlockState());
+            if (!useFlintAndSteel()) return job.isInNether() ? NETHER_RETURN : IDLE;
+            world.setBlockAndUpdate(portal, Blocks.AIR.defaultBlockState());
         }
 
         if (job.isInNether())
@@ -760,10 +780,13 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
     /**
      * Helper to 'use' the flint and steel on portal open and close
      */
-    private void useFlintAndSteel()
+    private boolean useFlintAndSteel()
     {
         final ItemStack tool = findTool(ToolType.FLINT_N_STEEL);
+        if (tool.isEmpty()) return false;
         tool.hurtAndBreak(1, worker, entity -> {});
+        worker.getInventoryCitizen().markDirty();
+        return true;
     }
 
     private ItemStack findItem(@NotNull final Predicate<ItemStack> predicate)
@@ -791,34 +814,44 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
      */
     private void setEquipSlot(EquipmentSlot equipSlot, boolean equip)
     {
-        if (equip)
+        final var bag = worker.getInventoryCitizen();
+        if (!equip)
         {
-            for (final List<GuardGear> itemList : itemsNeeded)
+            bag.moveArmorToInventory(equipSlot);
+            return;
+        }
+        final int slot = bestArmorSlot(bag, equipSlot, armorLevel(bag.getArmorInSlot(equipSlot), equipSlot));
+        if (slot >= 0) bag.transferArmorToSlot(equipSlot, slot);
+    }
+
+    private int armorLevel(final ItemStack stack, final EquipmentSlot slot)
+    {
+        if (!(stack.getItem() instanceof ArmorItem armor) || armor.getEquipmentSlot() != slot) return -1;
+        final int level = building.getBuildingLevel();
+        for (final List<GuardGear> tier : itemsNeeded)
+        {
+            for (final GuardGear gear : tier)
             {
-                for (final GuardGear item : itemList)
-                {
-                    if (item.getType().equals(equipSlot)
-                          && building.getBuildingLevel() >= item.getMinBuildingLevelRequired() && building.getBuildingLevel() <= item.getMaxBuildingLevelRequired())
-                    {
-                        if (!item.test(worker.getInventoryCitizen().getArmorInSlot(item.getType())))
-                        {
-                            final int toBeEquipped = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getItemHandlerCitizen(), item);
-                            if (toBeEquipped > -1)
-                            {
-                                final ItemStack stack = worker.getInventoryCitizen().getStackInSlot(toBeEquipped);
-                                worker.getInventoryCitizen().transferArmorToSlot(item.getType(), toBeEquipped);
-                                virtualEquipmentSlots.put(item.getType(), stack);
-                            }
-                        }
-                    }
-                }
+                if (slot == gear.getType() && level >= gear.getMinBuildingLevelRequired() && level <= gear.getMaxBuildingLevelRequired()
+                      && gear.test(stack)) return ItemStackUtils.getMiningLevel(stack, gear.getItemNeeded());
             }
         }
-        else
+        return -1;
+    }
+
+    private int bestArmorSlot(final IItemHandler inventory, final EquipmentSlot slot, int bestLevel)
+    {
+        int best = -1;
+        for (int i = 0; i < inventory.getSlots(); ++i)
         {
-            worker.getInventoryCitizen().moveArmorToInventory(equipSlot);
-            virtualEquipmentSlots.put(equipSlot, ItemStack.EMPTY);
+            final int level = armorLevel(inventory.getStackInSlot(i), slot);
+            if (level > bestLevel)
+            {
+                bestLevel = level;
+                best = i;
+            }
         }
+        return best;
     }
 
     private void equipArmor(final boolean equip)
@@ -836,7 +869,6 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
             equipArmor(true);
         }
 
-        final IDeliverable edible = new StackList(getEdiblesList(), "Edible Food", 1);
 
         final List<ItemStack> equipment = new ArrayList<>();
         equipment.add(findTool(ToolType.SWORD));
@@ -849,7 +881,8 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
         equipment.add(findTool(ToolType.PICKAXE));
         equipment.add(findTool(ToolType.AXE));
         equipment.add(findTool(ToolType.SHOVEL));
-        equipment.add(findItem(edible::matches));
+        final int foodSlot = findFoodSlot();
+        equipment.add(foodSlot < 0 ? ItemStack.EMPTY : worker.getInventoryCitizen().getStackInSlot(foodSlot));
         expeditionLog.setEquipment(equipment);
 
         if (!alreadyEquipped)
@@ -859,13 +892,33 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
     }
 
     /**
-     * Put together the valid list of things to request for food
+     * Find one usable serving without copying the food registry during combat.
      */
+    private int findFoodSlot()
+    {
+        final ItemListModule excluded = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(FOOD_EXCLUSION_LIST));
+        final var foods = IColonyManager.getInstance().getCompatibilityManager();
+        final int minimum = building.getBuildingLevel() - 1;
+        final var inventory = worker.getInventoryCitizen();
+        for (int slot = 0; slot < inventory.getSlots(); ++slot)
+        {
+            final ItemStack stack = inventory.getStackInSlot(slot);
+            if (!stack.isEdible()) continue;
+            final ItemStorage food = new ItemStorage(stack);
+            if (foods.isEdible(food, minimum) && !excluded.isItemInList(food)) return slot;
+        }
+        return -1;
+    }
+
     private List<ItemStack> getEdiblesList()
     {
-        final List<ItemStorage> allowedItems = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(FOOD_EXCLUSION_LIST)).getList();
-        netherEdible.removeIf(item -> allowedItems.contains(new ItemStorage(item)));
-        return netherEdible;
+        final ItemListModule excluded = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(FOOD_EXCLUSION_LIST));
+        final List<ItemStack> result = new ArrayList<>();
+        for (final ItemStorage food : IColonyManager.getInstance().getCompatibilityManager().getEdibles(building.getBuildingLevel() - 1))
+        {
+            if (!excluded.isItemInList(food)) result.add(food.getItemStack());
+        }
+        return result;
     }
 
     /**
@@ -873,130 +926,58 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
      */
     protected void attemptToEat()
     {
-        final IDeliverable edible = new StackList(getEdiblesList(), "Edible Food", 1);
-        final int slot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(worker, edible::matches);
-        final ICitizenData citizenData = worker.getCitizenData();
-        if (slot > -1)
-        {
-            final ItemStack stack = worker.getInventoryCitizen().getStackInSlot(slot);
-            final FoodProperties itemFood = stack.getItem().getFoodProperties();
-            final double satIncrease =
-              itemFood.getNutrition() * (1.0 + worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(SATURATION));
-
-            citizenData.increaseSaturation(satIncrease / 2.0);
-
-            final ItemStack containerItem = stack.finishUsingItem(world, worker);
-            if (!containerItem.isEmpty() && containerItem.getItem() != stack.getItem())
-            {
-                if (citizenData.getInventory().isFull())
-                {
-                    InventoryUtils.spawnItemStack(
-                      worker.level(),
-                      worker.getX(),
-                      worker.getY(),
-                      worker.getZ(),
-                      containerItem
-                    );
-                }
-                else
-                {
-                    InventoryUtils.addItemStackToItemHandler(worker.getItemHandlerCitizen(), containerItem);
-                }
-            }
-        }
+        final int slot = findFoodSlot();
+        final ItemStack meal = InventoryUtils.consumeServing(worker.getInventoryCitizen(), slot, worker);
+        if (meal.isEmpty()) return;
+        final double satIncrease = meal.getItem().getFoodProperties().getNutrition()
+          * (1.0 + worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(SATURATION));
+        worker.getCitizenData().increaseSaturation(satIncrease / 2.0);
     }
 
     /**
-     * Make sure we have all the needed adventuring supplies This is very similar to the AbstractEntityAiFight "atBuildingActions" But doesn't handle shields, and doesn't equip or
-     * leave equipped armor.
+     * Re-evaluate actual equipment every trip. After a transfer the source stack may
+     * be a detached copy. Overlapping level ranges should still create at most one request per slot.
      */
     protected void checkAndRequestArmor()
     {
-        for (final List<GuardGear> itemList : itemsNeeded)
+        final var bag = worker.getInventoryCitizen();
+        final var stores = InventoryUtils.getItemHandlersFromProvider(building);
+        final int level = building.getBuildingLevel();
+        int checked = 0;
+        for (final List<GuardGear> tier : itemsNeeded)
         {
-            for (final GuardGear item : itemList)
+            for (final GuardGear gear : tier)
             {
-                if (!(building.getBuildingLevel() >= item.getMinBuildingLevelRequired() && building.getBuildingLevel() <= item.getMaxBuildingLevelRequired()))
-                {
-                    continue;
-                }
+                final EquipmentSlot slot = gear.getType();
+                final int mask = 1 << slot.getIndex();
+                if ((checked & mask) != 0 || level < gear.getMinBuildingLevelRequired() || level > gear.getMaxBuildingLevelRequired()) continue;
+                checked |= mask;
 
-                int bestSlot = -1;
-                int bestLevel = -1;
-                IItemHandler bestHandler = null;
+                int bestLevel = armorLevel(bag.getArmorInSlot(slot), slot);
+                final int carried = bestArmorSlot(bag, slot, bestLevel);
+                if (carried >= 0) bestLevel = armorLevel(bag.getStackInSlot(carried), slot);
 
-                if (virtualEquipmentSlots.containsKey(item.getType()) && !ItemStackUtils.isEmpty(virtualEquipmentSlots.get(item.getType())))
+                IItemHandler supplier = null;
+                int replacement = -1;
+                for (final IItemHandler store : stores)
                 {
-                    bestLevel = ItemStackUtils.getMiningLevel(virtualEquipmentSlots.get(item.getType()), item.getItemNeeded());
-                }
-                else
-                {
-                    ItemStack invItem = findItem(item::test);
-                    if (!invItem.isEmpty())
+                    if (store == bag) continue;
+                    final int candidate = bestArmorSlot(store, slot, bestLevel);
+                    if (candidate >= 0)
                     {
-                        if (!virtualEquipmentSlots.containsKey(item.getType()) || ItemStackUtils.isEmpty(virtualEquipmentSlots.get(item.getType())))
-                        {
-                            virtualEquipmentSlots.put(item.getType(), invItem);
-                            bestLevel = ItemStackUtils.getMiningLevel(invItem, item.getItemNeeded());
-                        }
-                    }
-                    else
-                    {
-                        virtualEquipmentSlots.put(item.getType(), ItemStack.EMPTY);
+                        bestLevel = armorLevel(store.getStackInSlot(candidate), slot);
+                        replacement = candidate;
+                        supplier = store;
                     }
                 }
 
-                final Map<IItemHandler, List<Integer>> items = InventoryUtils.findAllSlotsInProviderWith(building, item::test);
-                if (items.isEmpty())
+                if (bestLevel < 0)
                 {
-                    // None found, check for equipped
-                    if (ItemStackUtils.isEmpty(virtualEquipmentSlots.get(item.getType())))
-                    {
-                        // create request
-                        checkForToolorWeaponASync(item.getItemNeeded(), item.getMinArmorLevel(), item.getMaxArmorLevel());
-                    }
+                    checkForToolorWeaponASync(gear.getItemNeeded(), gear.getMinArmorLevel(), gear.getMaxArmorLevel());
                 }
-                else
+                else if (supplier != null && InventoryUtils.transferItemStackIntoNextFreeSlotInItemHandler(supplier, replacement, bag) && carried >= 0)
                 {
-                    // Compare levels
-                    for (Map.Entry<IItemHandler, List<Integer>> entry : items.entrySet())
-                    {
-                        for (final Integer slot : entry.getValue())
-                        {
-                            final ItemStack stack = entry.getKey().getStackInSlot(slot);
-                            if (ItemStackUtils.isEmpty(stack))
-                            {
-                                continue;
-                            }
-
-                            int currentLevel = ItemStackUtils.getMiningLevel(stack, item.getItemNeeded());
-
-                            if (currentLevel > bestLevel)
-                            {
-                                bestLevel = currentLevel;
-                                bestSlot = slot;
-                                bestHandler = entry.getKey();
-                            }
-                        }
-                    }
-                }
-
-                // Transfer if needed
-                if (bestHandler != null)
-                {
-                    if (!ItemStackUtils.isEmpty(virtualEquipmentSlots.get(item.getType())))
-                    {
-                        final int slot =
-                          InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getInventoryCitizen(), stack -> stack == virtualEquipmentSlots.get(item.getType()));
-                        if (slot > -1)
-                        {
-                            InventoryUtils.transferItemStackIntoNextFreeSlotInProvider(worker.getInventoryCitizen(), slot, building);
-                        }
-                    }
-
-                    // Used for further comparisons, set to the right inventory slot afterwards
-                    virtualEquipmentSlots.put(item.getType(), bestHandler.getStackInSlot(bestSlot));
-                    InventoryUtils.transferItemStackIntoNextFreeSlotInItemHandler(bestHandler, bestSlot, worker.getInventoryCitizen());
+                    InventoryUtils.transferItemStackIntoNextFreeSlotInProvider(bag, carried, building);
                 }
             }
         }
@@ -1026,7 +1007,9 @@ public class EntityAIWorkNether extends AbstractEntityAICrafting<JobNetherWorker
                 healAmount = 1 * (1.0 + citizen.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(REGENERATION));
             }
 
+            final float before = citizen.getHealth();
             citizen.heal((float) healAmount);
+            return Math.max(0, citizen.getHealth() - before);
         }
 
         return (float) healAmount;

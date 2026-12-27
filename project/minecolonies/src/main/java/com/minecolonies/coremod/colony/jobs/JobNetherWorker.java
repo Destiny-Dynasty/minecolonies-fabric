@@ -1,7 +1,8 @@
 package com.minecolonies.coremod.colony.jobs;
 
+import com.minecolonies.api.util.InventoryUtils;
 import java.util.Collection;
-import java.util.LinkedList;
+import java.util.ArrayDeque;
 import java.util.Queue;
 
 import com.minecolonies.api.client.render.modeltype.ModModelTypes;
@@ -24,16 +25,18 @@ public class JobNetherWorker extends AbstractJobCrafter<EntityAIWorkNether, JobN
      * Is the worker in the nether?
      */
     private boolean citizenInNether = false;
+    private boolean returning;
+    private static final String TAG_RETURNING = "returningHome";
 
     /**
      * Queue of items produced from the initial crafting, containing tokens to be processed
      */
-    private Queue<ItemStack> craftedResults =new LinkedList<>();
+    private final Queue<ItemStack> craftedResults = new ArrayDeque<>();
 
     /**
      * Post processed queue, no longer contains tokens, or items that were unable to be 'mined' due to tool breakage
      */
-    private Queue<ItemStack> processedResults = new LinkedList<>();
+    private final Queue<ItemStack> processedResults = new ArrayDeque<>();
 
     /**
      * Tag for storage of the citizenInNether value
@@ -75,6 +78,7 @@ public class JobNetherWorker extends AbstractJobCrafter<EntityAIWorkNether, JobN
         compound.put(TAG_PROCESSED, processedList);
 
         compound.putBoolean(TAG_IN_NETHER, citizenInNether);
+        compound.putBoolean(TAG_RETURNING, returning);
         return compound;
     }
 
@@ -82,6 +86,8 @@ public class JobNetherWorker extends AbstractJobCrafter<EntityAIWorkNether, JobN
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
+        craftedResults.clear();
+        processedResults.clear();
 
         final ListTag craftedList = compound.getList(TAG_CRAFTED, CompoundTag.TAG_COMPOUND);
         for (int i = 0; i < craftedList.size(); ++i)
@@ -98,10 +104,8 @@ public class JobNetherWorker extends AbstractJobCrafter<EntityAIWorkNether, JobN
         }
 
 
-        if (compound.contains(TAG_IN_NETHER))
-        {
-            citizenInNether = compound.getBoolean(TAG_IN_NETHER);
-        }
+        citizenInNether = compound.getBoolean(TAG_IN_NETHER);
+        returning = citizenInNether && compound.getBoolean(TAG_RETURNING);
     }
 
     @Override
@@ -148,6 +152,36 @@ public class JobNetherWorker extends AbstractJobCrafter<EntityAIWorkNether, JobN
     public void setInNether(boolean away)
     {
         citizenInNether = away;
+        returning = false;
+    }
+
+    public void startReturn()
+    {
+        returning = true;
+    }
+
+    public boolean isReturning()
+    {
+        return returning;
+    }
+
+    @Override
+    protected void releaseJobData()
+    {
+        super.releaseJobData();
+        if (!citizenInNether) return;
+        setInNether(false);
+        getCitizen().getEntity().ifPresent(worker -> {
+            worker.setInvisible(false);
+            worker.setSilent(false);
+            if (!worker.isAlive()) return;
+            // Results already earned belong to the worker. Adventure tokens are not items.
+            while (!processedResults.isEmpty())
+            {
+                final ItemStack rest = InventoryUtils.addItemStackToItemHandlerWithResult(worker.getInventoryCitizen(), processedResults.remove());
+                if (!rest.isEmpty()) worker.spawnAtLocation(rest);
+            }
+        });
     }
 
     /**

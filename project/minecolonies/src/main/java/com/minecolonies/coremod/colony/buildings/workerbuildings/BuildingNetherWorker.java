@@ -86,10 +86,11 @@ public class BuildingNetherWorker extends AbstractBuilding
      */
     private int currentTrips = 0;
 
-    /**
-     * ServerTime for the last 'day' snapshot, to track days when doDaylightCycle is not happening.
-     */
-    private long snapTime;
+    private static final long DAY_TICKS = 24000L;
+    private static final String TAG_LAST_DAY = "last_trip_day";
+    private static final String TAG_LAST_TICK = "last_trip_tick";
+    private long lastDay = Long.MIN_VALUE;
+    private long lastTick;
 
     public BuildingNetherWorker(@NotNull IColony colony, BlockPos pos)
     {
@@ -143,31 +144,17 @@ public class BuildingNetherWorker extends AbstractBuilding
     public void onWakeUp()
     {
         super.onWakeUp();
-        snapTime = colony.getWorld().getDayTime();
-        if(this.currentPeriodDay < getPeriodDays())
-        {
-            this.currentPeriodDay++;
-        }
-        else
-        {
-            this.currentPeriodDay = 0;
-            this.currentTrips = 0;
-        }
+        refreshPeriod();
     }
 
     @Override
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
-        if(compound.contains(TAG_CURRENT_TRIPS))
-        {
-            this.currentTrips = compound.getInt(TAG_CURRENT_TRIPS);
-        }
-
-        if(compound.contains(TAG_CURRENT_DAY))
-        {
-            this.currentPeriodDay = compound.getInt(TAG_CURRENT_DAY);
-        }
+        currentTrips = Math.max(0, compound.getInt(TAG_CURRENT_TRIPS));
+        currentPeriodDay = Math.max(0, compound.getInt(TAG_CURRENT_DAY));
+        lastDay = compound.contains(TAG_LAST_DAY) ? compound.getLong(TAG_LAST_DAY) : Long.MIN_VALUE;
+        lastTick = compound.getLong(TAG_LAST_TICK);
     }
 
     @Override
@@ -177,6 +164,8 @@ public class BuildingNetherWorker extends AbstractBuilding
 
         compound.putInt(TAG_CURRENT_TRIPS, this.currentTrips);
         compound.putInt(TAG_CURRENT_DAY, this.currentPeriodDay);
+        compound.putLong(TAG_LAST_DAY, lastDay);
+        compound.putLong(TAG_LAST_TICK, lastTick);
 
         return compound;
     }
@@ -194,24 +183,22 @@ public class BuildingNetherWorker extends AbstractBuilding
             return stack.getCount();
         }
 
-        // Check for materials needed to go to the Nether: 
-        IRecipeStorage rs = getFirstModuleOccurance(BuildingNetherWorker.CraftingModule.class).getFirstRecipe(ItemStack::isEmpty);
-        if(rs != null)
+        final IRecipeStorage recipe = getFirstModuleOccurance(BuildingNetherWorker.CraftingModule.class).getFirstRecipe(ItemStack::isEmpty);
+        if (recipe != null)
         {
-            final ItemStorage kept = new ItemStorage(stack);
-            boolean containsItem = rs.getInput().contains(kept);
-            int keptCount = localAlreadyKept.stream().filter(storage -> storage.equals(kept)).mapToInt(ItemStorage::getAmount).sum();
-            if(containsItem  && (keptCount < STACKSIZE || !inventory))
+            final ItemStorage input = new ItemStorage(stack);
+            if (recipe.getInput().contains(input))
             {
-                if (localAlreadyKept.contains(kept))
-                {
-                    kept.setAmount(localAlreadyKept.remove(localAlreadyKept.indexOf(kept)).getAmount());
-                }
-                localAlreadyKept.add(kept);
-                return 0;
+                if (!inventory) return 0;
+                final int index = localAlreadyKept.indexOf(input);
+                final ItemStorage reserved = index < 0 ? input : localAlreadyKept.get(index);
+                final int before = index < 0 ? 0 : reserved.getAmount();
+                final int kept = Math.min(stack.getCount(), Math.max(0, STACKSIZE - before));
+                reserved.setAmount(before + kept);
+                if (index < 0) localAlreadyKept.add(reserved);
+                return stack.getCount() - kept;
             }
         }
-
         return super.buildingRequiresCertainAmountOfItem(stack, localAlreadyKept, inventory, jobEntry);
     }
 
@@ -233,16 +220,30 @@ public class BuildingNetherWorker extends AbstractBuilding
      */
     public boolean isReadyForTrip()
     {
-        if(snapTime == 0)
+        refreshPeriod();
+        return currentTrips < getMaxPerPeriod();
+    }
+
+    /** A sunrise and the AI polling on that same day must not advance the period twice.
+     * Game time also advances on servers with a frozen daylight cycle. */
+    private void refreshPeriod()
+    {
+        final long day = Math.floorDiv(colony.getWorld().getDayTime(), DAY_TICKS);
+        final long tick = colony.getWorld().getGameTime();
+        if (lastDay == Long.MIN_VALUE || tick < lastTick || day < lastDay)
         {
-            snapTime = colony.getWorld().getDayTime();
+            lastDay = day;
+            lastTick = tick;
         }
-        if(Math.abs(colony.getWorld().getDayTime() - snapTime) >= 24000)
-        {
-            //Make sure we're incrementing if day/night cycle isn't running. 
-            this.currentPeriodDay++;
-        }
-        return this.currentTrips < getMaxPerPeriod();
+
+        final long elapsed = Math.max(day - lastDay, (tick - lastTick) / DAY_TICKS);
+        if (elapsed == 0 && currentPeriodDay < getPeriodDays()) return;
+        final long days = elapsed + currentPeriodDay;
+        if (days >= getPeriodDays()) currentTrips = 0;
+        currentPeriodDay = (int) (days % getPeriodDays());
+        lastTick = day > lastDay ? tick : tick - (tick - lastTick) % DAY_TICKS;
+        lastDay = day;
+        markDirty();
     }
 
     /**
@@ -250,7 +251,9 @@ public class BuildingNetherWorker extends AbstractBuilding
      */
     public void recordTrip()
     {
-        this.currentTrips++;
+        refreshPeriod();
+        currentTrips++;
+        markDirty();
     }
 
     /**
