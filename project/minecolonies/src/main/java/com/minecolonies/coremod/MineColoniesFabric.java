@@ -1,5 +1,6 @@
 package com.minecolonies.coremod;
 
+import com.minecolonies.coremod.util.BackUpHelper;
 import com.minecolonies.fabric.capability.MinecoloniesColonySavedData;
 import com.minecolonies.coremod.util.ChunkClaimBatch;
 import com.minecolonies.api.crafting.CountedIngredient;
@@ -155,6 +156,7 @@ public final class MineColoniesFabric implements ModInitializer
         ServerLifecycleEvents.SERVER_STARTING.register(server ->
         {
             ServerLifecycleHooks.setCurrentServer(server);
+            BackUpHelper.serverStarting();
             com.minecolonies.fabric.config.FabricConfiguration.serverStarting(server);
             MinecraftForge.EVENT_BUS.post(new ServerAboutToStartEvent(server));
         });
@@ -171,7 +173,7 @@ public final class MineColoniesFabric implements ModInitializer
             {
                 com.minecolonies.fabric.capability.MinecoloniesColonySavedData.markDirty(level);
             }
-            com.minecolonies.coremod.util.BackUpHelper.saveColonies();
+            BackUpHelper.serverStopping();
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server ->
         {

@@ -1,13 +1,13 @@
 package com.minecolonies.coremod.util;
 
-import com.minecolonies.fabric.capability.CapabilityHooks;
-import com.google.common.io.Files;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.colony.Colony;
+import com.minecolonies.fabric.capability.CapabilityHooks;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
@@ -19,27 +19,28 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.server.ServerLifecycleHooks;
+
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static com.minecolonies.api.util.constant.ColonyManagerConstants.*;
+import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_DIMENSION;
+import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_ID;
 import static com.minecolonies.coremod.MineColonies.COLONY_MANAGER_CAP;
 
 public final class BackUpHelper
 {
-    /**
-     * The maximum amount of colonies we're trying to load from a backup
-     */
-    private final static int MAX_COLONY_LOAD = 5000;
+    private static boolean shuttingDown;
 
     /**
      * Base name of region data folders
@@ -70,106 +71,93 @@ public final class BackUpHelper
     /**
      * Backup the colony
      *
-     * @return true if succesful.
+     * @return true after publishing a new archive.
      */
     public static boolean backupColonyData()
     {
-        // The per-colony NBT files are the legacy/export recovery format. Keep
-        // them current on every flush; only creation of the dated ZIP is throttled.
-        BackUpHelper.saveColonies();
-        if (System.currentTimeMillis() - lastBackupTime < MAX_TIME_TO_NEXT_BACKUP)
-        {
-            return false;
-        }
-        lastBackupTime = System.currentTimeMillis();
-
-        try (FileOutputStream fos = new FileOutputStream(getBackupSaveLocation(new Date())))
-        {
-            @NotNull final File saveDir =
-              new File(ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-            final ZipOutputStream zos = new ZipOutputStream(fos);
-
-            for (final ResourceKey<Level> dimensionType : net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().levelKeys())
-            {
-                for (int i = 1; i <= IColonyManager.getInstance().getTopColonyId() + 1; i++)
-                {
-                    @NotNull final File file = new File(saveDir, getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY, i));
-                    @NotNull final File fileDeleted = new File(saveDir, getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY_DELETED, i));
-                    if (file.exists())
-                    {
-                        // mark existing files
-                        if (IColonyManager.getInstance().getColonyByDimension(i, dimensionType) == null)
-                        {
-                            markColonyDeleted(i, dimensionType);
-                            addToZipFile(getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY_DELETED, i), zos, saveDir);
-                        }
-                        else
-                        {
-                            addToZipFile(getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY, i), zos, saveDir);
-                        }
-                    }
-                    else if (fileDeleted.exists())
-                    {
-                        addToZipFile(getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY_DELETED, i), zos, saveDir);
-                    }
-                }
-            }
-            addToZipFile(getSaveLocation().getName(), zos, saveDir);
-            zos.close();
-
-            File[] files = saveDir.listFiles();
-
-            if (files == null)
-            {
-                return true;
-            }
-
-            final List<File> fileList = new ArrayList<>();
-
-            for (final File current : files)
-            {
-                if (current.isDirectory() || !current.exists() || !current.getName().contains("colonies-"))
-                {
-                    continue;
-                }
-
-                fileList.add(current);
-            }
-
-            if (fileList.size() <= MineColonies.getConfig().getServer().maxkeptbackups.get())
-            {
-                return true;
-            }
-
-            fileList.sort(Comparator.comparingLong(File::lastModified));
-
-            int deleteCount = fileList.size() - MineColonies.getConfig().getServer().maxkeptbackups.get();
-            for (File current : fileList)
-            {
-                if (deleteCount <= 0)
-                {
-                    break;
-                }
-
-                deleteCount--;
-                current.delete();
-            }
-        }
-        catch (final Exception e)
-        {
-            /*
-             * Intentionally not being thrown.
-             */
-            Log.getLogger().warn("Unable to backup colony data, please contact an administrator", e);
-            return false;
-        }
-
-        return true;
+        return backup(false, false);
     }
 
-    /**
-     * Loads the colony managers backup file
-     */
+    /** Deletion and export need current files even when ZIP creation is throttled. */
+    public static boolean saveCurrentFiles()
+    {
+        return backup(true, false);
+    }
+
+    public static void serverStarting()
+    {
+        lastBackupTime = 0;
+        shuttingDown = false;
+    }
+
+    /** Fabric fires one unload per dimension after STOPPING. Capture the live state exactly once. */
+    public static void serverStopping()
+    {
+        shuttingDown = true;
+        backup(false, true);
+    }
+
+    public static void beforeWorldUnload()
+    {
+        if (!shuttingDown) backupColonyData();
+    }
+
+    private static boolean backup(final boolean allowThrottled, final boolean skipEmpty)
+    {
+        try
+        {
+            final List<IColony> colonies = IColonyManager.getInstance().getAllColonies();
+            if (!saveColonies(colonies)) return false;
+            if (skipEmpty && colonies.isEmpty()) return true;
+            if (System.currentTimeMillis() - lastBackupTime < MAX_TIME_TO_NEXT_BACKUP) return allowThrottled;
+
+            final Path manager = getSaveLocation().toPath();
+            final Path root = manager.getParent();
+            final String stamp = new SimpleDateFormat("yyyy-MM-dd_HH.mm.ss", Locale.ROOT).format(new Date());
+            Path target = root.resolve(String.format(FILENAME_MINECOLONIES_BACKUP, stamp));
+            for (int index = 1; Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS); ++index)
+            {
+                target = root.resolve(String.format(FILENAME_MINECOLONIES_BACKUP, stamp + "-" + index));
+            }
+
+            ColonyBackupFiles.zip(target, zip ->
+            {
+                for (final ResourceKey<Level> key : ServerLifecycleHooks.getCurrentServer().levelKeys())
+                {
+                    final Path folder = folder(root, key);
+                    for (final var entry : ColonyBackupFiles.list(folder))
+                    {
+                        // Only explicit deletions move a file. A failed load must never mark good data as deleted.
+                        ColonyBackupFiles.add(zip, root.relativize(entry.path()).toString(), entry.path());
+                    }
+                }
+                ColonyBackupFiles.add(zip, manager.getFileName().toString(), manager);
+            });
+            lastBackupTime = System.currentTimeMillis();
+            try
+            {
+                ColonyBackupFiles.rotate(target, MineColonies.getConfig().getServer().maxkeptbackups.get());
+            }
+            catch (final IOException failure)
+            {
+                Log.getLogger().warn("Could not rotate old colony archives in {}", root, failure);
+            }
+            return true;
+        }
+        catch (final IOException | RuntimeException failure)
+        {
+            Log.getLogger().warn("Unable to back up colony data", failure);
+            return false;
+        }
+    }
+
+    private static Path folder(final Path root, final ResourceKey<Level> dimension) throws IOException
+    {
+        final ResourceLocation id = dimension.location();
+        return ColonyBackupFiles.dimension(root, id.getNamespace(), id.getPath());
+    }
+
+    /** Load the manager from its legacy copy when native SavedData is absent. */
     public static void loadManagerBackup()
     {
         try
@@ -203,76 +191,26 @@ public final class BackUpHelper
     /** One-time legacy migration must not restore colonies belonging to an already-loaded native dimension. */
     public static void loadMissingColonies(final ResourceKey<Level> dimensionType)
     {
-        @NotNull final File saveDir = new File(ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-        int missingFilesInRow = 0;
-        for (int i = 1; i <= MAX_COLONY_LOAD && missingFilesInRow < 5; i++)
+        restoreDimension(dimensionType, true);
+    }
+
+    private static void restoreDimension(final ResourceKey<Level> dimension, final boolean onlyMissing)
+    {
+        try
         {
-            // Check non-deleted files for colony id + dim
-            @NotNull final File file = new File(saveDir, getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY, i));
-            if (file.exists())
+            final Path folder = folder(getSaveLocation().toPath().getParent(), dimension);
+            for (final var entry : ColonyBackupFiles.list(folder))
             {
-                missingFilesInRow = 0;
-                // Legacy colony files have no arbitrary/manual chunk claims. Restore
-                // only the inferable Town Hall and building area during migration.
-                if (IColonyManager.getInstance().getColonyByDimension(i, dimensionType) == null)
+                if (entry.deleted() || (onlyMissing && IColonyManager.getInstance().getColonyByDimension(entry.id(), dimension) != null))
                 {
-                    loadColonyBackup(i, dimensionType, false, true);
+                    continue;
                 }
-            }
-            else
-            {
-                missingFilesInRow++;
+                loadColonyBackup(entry.id(), dimension, false, onlyMissing);
             }
         }
-    }
-
-    /**
-     * Get save location for Minecolonies backup data, from the world/save directory.
-     *
-     * @param date the current time.
-     * @return Save file for minecolonies.
-     */
-    @NotNull
-    private static File getBackupSaveLocation(final Date date)
-    {
-        @NotNull final File saveDir =
-          new File(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-        return new File(saveDir, String.format(FILENAME_MINECOLONIES_BACKUP, new SimpleDateFormat("yyyy-MM-dd_HH.mm.ss").format(date)));
-    }
-
-    /**
-     * Add zip to file.
-     *
-     * @param fileName the file name.
-     * @param zos      the output stream.
-     * @param folder   the folder.
-     */
-    private static void addToZipFile(final String fileName, final ZipOutputStream zos, final File folder)
-    {
-        final File file = new File(folder, fileName);
-        addFileToZipWithPath(fileName, zos, file);
-    }
-
-    /**
-     * Add the file to the given zip, with the path
-     *
-     * @param zipPath path to use in the zip
-     * @param zos     zip
-     * @param file    file to put
-     */
-    private static void addFileToZipWithPath(final String zipPath, final ZipOutputStream zos, final File file)
-    {
-        try (FileInputStream fis = new FileInputStream(file))
+        catch (final IOException failure)
         {
-            zos.putNextEntry(new ZipEntry(zipPath));
-            Files.copy(file, zos);
-        }
-        catch (final Exception e)
-        {
-            /*
-             * Intentionally not being thrown.
-             */
-            Log.getLogger().warn("Error packing " + zipPath + " into the zip.", e);
+            Log.getLogger().error("Unable to list colony backups in {}", dimension.location(), failure);
         }
     }
 
@@ -296,34 +234,20 @@ public final class BackUpHelper
      */
     public static void saveNBTToPath(@Nullable final File file, @NotNull final CompoundTag compound)
     {
-        File temporaryFile = null;
+        if (file != null) writeTag(file.toPath(), compound);
+    }
+
+    private static boolean writeTag(final Path path, final CompoundTag tag)
+    {
         try
         {
-            if (file != null)
-            {
-                file.getParentFile().mkdirs();
-                temporaryFile = new File(file.getParentFile(), file.getName() + ".tmp");
-                NbtIo.write(compound, temporaryFile);
-                try
-                {
-                    java.nio.file.Files.move(temporaryFile.toPath(), file.toPath(),
-                      java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                      java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                }
-                catch (final java.nio.file.AtomicMoveNotSupportedException ignored)
-                {
-                    java.nio.file.Files.move(temporaryFile.toPath(), file.toPath(),
-                      java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                }
-            }
+            ColonyBackupFiles.publish(path, temp -> NbtIo.write(tag, temp.toFile()));
+            return true;
         }
-        catch (final IOException exception)
+        catch (final IOException | RuntimeException failure)
         {
-            if (temporaryFile != null)
-            {
-                temporaryFile.delete();
-            }
-            Log.getLogger().error("Exception when saving ColonyManager", exception);
+            Log.getLogger().error("Could not save colony data to {}", path, failure);
+            return false;
         }
     }
 
@@ -337,14 +261,14 @@ public final class BackUpHelper
     {
         try
         {
-            if (file != null && file.exists())
+            if (file != null && Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
             {
                 return NbtIo.read(file);
             }
         }
-        catch (final IOException exception)
+        catch (final IOException | RuntimeException exception)
         {
-            Log.getLogger().error("Exception when loading file from path in ColonyManager!", exception);
+            Log.getLogger().error("Could not load colony data from {}", file, exception);
         }
         return null;
     }
@@ -354,19 +278,33 @@ public final class BackUpHelper
      */
     public static void saveColonies()
     {
-        @NotNull final CompoundTag compound = new CompoundTag();
-        IColonyManager.getInstance().write(compound);
+        saveColonies(IColonyManager.getInstance().getAllColonies());
+    }
 
-        @NotNull final File file = getSaveLocation();
-        saveNBTToPath(file, compound);
-        @NotNull final File saveDir =
-          new File(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-        for (final IColony colony : IColonyManager.getInstance().getAllColonies())
+    private static boolean saveColonies(final List<IColony> colonies)
+    {
+        final CompoundTag manager = new CompoundTag();
+        IColonyManager.getInstance().write(manager);
+        final Path file = getSaveLocation().toPath();
+        boolean success = writeTag(file, manager);
+        for (final IColony colony : colonies)
         {
-            final CompoundTag colonyCompound = new CompoundTag();
-            colony.write(colonyCompound);
-            saveNBTToPath(new File(saveDir, getFolderForDimension(colony.getDimension().location()) + String.format(FILENAME_COLONY, colony.getID())), colonyCompound);
+            try
+            {
+                final Path folder = folder(file.getParent(), colony.getDimension());
+                final Path path = folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY, colony.getID()));
+                // Force a fresh snapshot for shutdown and manual backups. Native SavedData reuses this tag.
+                final CompoundTag data = new CompoundTag();
+                colony.write(data);
+                success &= writeTag(path, data);
+            }
+            catch (final IOException | RuntimeException failure)
+            {
+                success = false;
+                Log.getLogger().error("Could not save colony {} in {}", colony.getID(), colony.getDimension().location(), failure);
+            }
         }
+        return success;
     }
 
     /**
@@ -377,14 +315,18 @@ public final class BackUpHelper
      */
     public static void markColonyDeleted(final int colonyID, final ResourceKey<Level> dimensionID)
     {
-        @NotNull final File saveDir =
-          new File(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-        final File toDelete = new File(saveDir, getFolderForDimension(dimensionID.location()) + String.format(FILENAME_COLONY, colonyID));
-        if (toDelete.exists())
+        try
         {
-            final String fileName = getFolderForDimension(dimensionID.location()) + String.format(FILENAME_COLONY_DELETED, colonyID);
-            new File(saveDir, fileName).delete();
-            toDelete.renameTo(new File(saveDir, fileName));
+            final Path folder = folder(getSaveLocation().toPath().getParent(), dimensionID);
+            final Path active = folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY, colonyID));
+            if (Files.isRegularFile(active, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            {
+                ColonyBackupFiles.move(active, folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY_DELETED, colonyID)));
+            }
+        }
+        catch (final IOException failure)
+        {
+            Log.getLogger().error("Could not mark colony {} as deleted in {}", colonyID, dimensionID.location(), failure);
         }
     }
 
@@ -393,30 +335,7 @@ public final class BackUpHelper
      */
     public static void loadAllBackups()
     {
-        @NotNull final File saveDir =
-          new File(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-
-        ServerLifecycleHooks.getCurrentServer().levelKeys().forEach(dimensionType -> {
-            for (int i = 1; i <= IColonyManager.getInstance().getTopColonyId() + 1; i++)
-            {
-                @NotNull final File file = new File(saveDir, getFolderForDimension(dimensionType.location()) + String.format(FILENAME_COLONY, i));
-                if (file.exists())
-                {
-                    loadColonyBackup(i, dimensionType, false, false);
-                }
-            }
-        });
-    }
-
-    /**
-     * Resource location name to file name
-     *
-     * @param location resource location
-     * @return file name to look for
-     */
-    private static String getFolderForDimension(final ResourceLocation location)
-    {
-        return location.getNamespace() + File.separator + location.getPath() + File.separator;
+        ServerLifecycleHooks.getCurrentServer().levelKeys().forEach(dimension -> restoreDimension(dimension, false));
     }
 
     /**
@@ -429,20 +348,26 @@ public final class BackUpHelper
      */
     public static void loadColonyBackup(final int colonyId, final ResourceKey<Level> dimension, boolean loadDeleted, boolean claimChunks)
     {
-        @NotNull final File saveDir = new File(ServerLifecycleHooks.getCurrentServer().getWorldPath(LevelResource.ROOT).toFile(), FILENAME_MINECOLONIES_PATH);
-        @NotNull final File backupFile = new File(saveDir, getFolderForDimension(dimension.location()) + String.format(FILENAME_COLONY, colonyId));
-        CompoundTag compound = loadNBTFromPath(backupFile);
-        if (compound == null)
+        final Path folder;
+        try
         {
-            if (loadDeleted)
-            {
-                compound = loadNBTFromPath(new File(saveDir, String.format(getFolderForDimension(dimension.location()) + String.format(FILENAME_COLONY_DELETED, colonyId))));
-            }
-            if (compound == null)
-            {
-                Log.getLogger().warn("Can't find NBT of colony: " + colonyId + " at location: " + backupFile);
-                return;
-            }
+            folder = folder(getSaveLocation().toPath().getParent(), dimension);
+        }
+        catch (final IOException failure)
+        {
+            Log.getLogger().warn("Invalid backup directory for {}", dimension.location(), failure);
+            return;
+        }
+        final Path backupFile = folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY, colonyId));
+        CompoundTag compound = loadNBTFromPath(backupFile.toFile());
+        if (compound == null && loadDeleted)
+        {
+            compound = loadNBTFromPath(folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY_DELETED, colonyId)).toFile());
+        }
+        if (compound == null || compound.getInt(TAG_ID) != colonyId || !dimension.location().toString().equals(compound.getString(TAG_DIMENSION)))
+        {
+            Log.getLogger().warn("Missing or mismatched colony data at {}", backupFile);
+            return;
         }
 
         IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, dimension);
@@ -454,8 +379,8 @@ public final class BackUpHelper
         {
             Log.getLogger().warn("Colony:" + colonyId + " is missing, loading backup!");
             final Level colonyWorld = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getLevel(dimension);
-            final Colony loadedColony = Colony.loadColony(compound, colonyWorld);
-            if (loadedColony == null || colonyWorld == null)
+            final Colony loadedColony = colonyWorld == null ? null : Colony.loadColony(compound, colonyWorld);
+            if (loadedColony == null)
             {
                 Log.getLogger().warn("Colony:" + colonyId + " loadBackup failed!");
                 return;
@@ -494,165 +419,92 @@ public final class BackUpHelper
         }
     }
 
-    /**
-     * Exports a certain colony and its part of the world and colony data data to a zip
-     *
-     * @param colony colony to export
-     * @return file Path and name
-     */
+    /** Exports a colony with relative world paths, without replacing a working export on failure. */
+    @Nullable
     public static String exportColony(final IColony colony)
     {
-        final MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
-        final File topworldDir = server.getWorldPath(LevelResource.ROOT).toFile();
-        final File minecraftDir = new File(topworldDir.getAbsolutePath().replace(topworldDir.getPath(), ""));
-
-        final String worldname = topworldDir.getParent().replace("." + File.separator, "");
-        final String minecoloniesZipDir = worldname + File.separator + "minecolonies";
-        final File saveDir = new File(topworldDir, FILENAME_MINECOLONIES_PATH);
-        try (FileOutputStream fos = new FileOutputStream(new File(saveDir, String.format(FILENAME_EXPORT, colony.getID()))))
+        final MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        final Path world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        final String prefix = world.getFileName() + "/";
+        final Path saveDir = world.resolve(FILENAME_MINECOLONIES_PATH);
+        final Path target = saveDir.resolve(String.format(Locale.ROOT, FILENAME_EXPORT, colony.getID()));
+        try
         {
-            final ZipOutputStream zos = new ZipOutputStream(fos);
-
-            // Save region content for Colony
-            final File regionDir = new File(DimensionType.getStorageFolder(colony.getDimension(), server.getWorldPath(LevelResource.ROOT)).toFile(), REGION_FOLDER);
-
-            int maxX = Integer.MIN_VALUE;
-            int minX = Integer.MAX_VALUE;
-            int maxZ = Integer.MIN_VALUE;
-            int minZ = Integer.MAX_VALUE;
-
-            for (final BlockPos buildingPos : colony.getBuildingManager().getBuildings().keySet())
+            ColonyBackupFiles.zip(target, zip ->
             {
-                if (buildingPos.getX() > maxX)
+                addRegions(colony, world, prefix, zip);
+                final Path folder = folder(saveDir, colony.getDimension());
+                final Path data = folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY, colony.getID()));
+                final Path deleted = folder.resolve(String.format(Locale.ROOT, FILENAME_COLONY_DELETED, colony.getID()));
+                ColonyBackupFiles.add(zip, prefix + world.relativize(data), data);
+                if (Files.isRegularFile(deleted)) ColonyBackupFiles.add(zip, prefix + world.relativize(deleted), deleted);
+                final Path manager = saveDir.resolve(FILENAME_MINECOLONIES);
+                ColonyBackupFiles.add(zip, prefix + world.relativize(manager), manager);
+                final Path level = world.resolve("level.dat");
+                if (Files.isRegularFile(level)) ColonyBackupFiles.add(zip, prefix + "level.dat", level);
+
+                final String configName = "serverconfig/minecolonies-server.toml";
+                final Path active = com.minecolonies.fabric.config.FabricConfiguration.activeServerFile();
+                final Path config = active == null ? world.resolve(configName) : active;
+                if (Files.isRegularFile(config)) ColonyBackupFiles.add(zip, prefix + configName, config);
+
+                final Path game = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir();
+                final String[] mods = game.resolve("mods").toFile().list();
+                if (mods != null && mods.length > 0)
                 {
-                    maxX = buildingPos.getX();
+                    Arrays.sort(mods);
+                    zip.putNextEntry(new ZipEntry(prefix + "mods.txt"));
+                    for (final String mod : mods) zip.write((mod + "\n").getBytes(StandardCharsets.UTF_8));
+                    zip.closeEntry();
                 }
-
-                if (buildingPos.getX() < minX)
-                {
-                    minX = buildingPos.getX();
-                }
-
-                if (buildingPos.getZ() > maxZ)
-                {
-                    maxZ = buildingPos.getZ();
-                }
-
-                if (buildingPos.getZ() < minZ)
-                {
-                    minZ = buildingPos.getZ();
-                }
-            }
-
-            // Convert to region coords
-            maxX = maxX >> 9;
-            minX = minX >> 9;
-            maxZ = maxZ >> 9;
-            minZ = minZ >> 9;
-
-            for (final File currentRegion : regionDir.listFiles())
-            {
-                if (currentRegion != null && currentRegion.getName().contains(".mca"))
-                {
-                    final String[] split = currentRegion.getName().split("\\.");
-                    if (split.length != 4)
-                    {
-                        continue;
-                    }
-
-                    // Current region file X/Z positions
-                    final int regionX = Integer.parseInt(split[1]);
-                    final int regionZ = Integer.parseInt(split[2]);
-
-                    if (regionX <= maxX && regionX >= minX && regionZ <= maxZ && regionZ >= minZ)
-                    {
-                        addFileToZipWithPath(regionDir.getPath().replace("." + File.separator, "") + File.separator + currentRegion.getName(), zos, currentRegion);
-                    }
-                }
-            }
-
-            // Save colony.dat backup
-            final File file = new File(saveDir, getFolderForDimension(colony.getDimension().location()) + String.format(FILENAME_COLONY, colony.getID()));
-            final File fileDeleted = new File(saveDir, getFolderForDimension(colony.getDimension().location()) + String.format(FILENAME_COLONY_DELETED, colony.getID()));
-            if (file.exists())
-            {
-                addFileToZipWithPath(
-                  minecoloniesZipDir + File.separator + getFolderForDimension(colony.getDimension().location()) + String.format(FILENAME_COLONY, colony.getID()), zos, file);
-            }
-
-            if (fileDeleted.exists())
-            {
-                addFileToZipWithPath(
-                  minecoloniesZipDir + File.separator + getFolderForDimension(colony.getDimension().location()) + String.format(FILENAME_COLONY_DELETED, colony.getID()),
-                  zos,
-                  file);
-            }
-
-            // Save colony manager
-            final File colonyManager = getSaveLocation();
-            if (colonyManager.exists())
-            {
-                addFileToZipWithPath(minecoloniesZipDir + File.separator + colonyManager.getName(), zos, colonyManager);
-            }
-
-            // Save level.dat
-            final File levelDat = new File(topworldDir, "level.dat");
-            if (levelDat.exists())
-            {
-                addFileToZipWithPath(worldname + File.separator + levelDat.getName(), zos, levelDat);
-            }
-
-            // Save config
-            final java.nio.file.Path activeConfig = com.minecolonies.fabric.config.FabricConfiguration.activeServerFile();
-            final File config = activeConfig == null
-                ? new File(topworldDir, "serverconfig" + File.separator + "minecolonies-server.toml") : activeConfig.toFile();
-            if (config.exists())
-            {
-                addFileToZipWithPath(worldname + File.separator + "serverconfig" + File.separator + "minecolonies-server.toml", zos, config);
-            }
-
-            // Mod list
-            final File modFolder = new File(minecraftDir, "mods");
-            final Set<String> mods = new HashSet<>();
-            if (modFolder.exists() && modFolder.isDirectory())
-            {
-                for (final File mod : modFolder.listFiles())
-                {
-                    if (mod.exists())
-                    {
-                        mods.add(mod.getName());
-                    }
-                }
-            }
-
-            if (!mods.isEmpty())
-            {
-                zos.putNextEntry(new ZipEntry(worldname + File.separator + "mods.txt"));
-                for (final String mod : mods)
-                {
-                    zos.write(mod.concat("\n").getBytes());
-                }
-            }
-
-            // Latest.log
-            final File latestlog = new File(minecraftDir, "logs" + File.separator + "latest.log");
-            if (latestlog.exists())
-            {
-                addFileToZipWithPath(worldname + File.separator + latestlog.getName(), zos, latestlog);
-            }
-
-            zos.close();
+                final Path log = game.resolve("logs/latest.log");
+                if (Files.isRegularFile(log)) ColonyBackupFiles.add(zip, prefix + "latest.log", log);
+            });
+            return target.toString();
         }
-        catch (final Exception e)
+        catch (final IOException | RuntimeException failure)
         {
-            /*
-             * Intentionally not being thrown.
-             */
-            Log.getLogger().warn("Unable to to create colony export", e);
-            return "Unable to to create colony export";
+            Log.getLogger().warn("Unable to create colony export {}", target, failure);
+            return null;
         }
+    }
 
+    private static void addRegions(final IColony colony, final Path world, final String prefix, final ZipOutputStream zip) throws IOException
+    {
+        final Path region = DimensionType.getStorageFolder(colony.getDimension(), world).resolve(REGION_FOLDER);
+        if (!Files.isDirectory(region)) return;
 
-        return new File(saveDir, String.format(FILENAME_EXPORT, colony.getID())).getAbsolutePath();
+        int maxX = colony.getCenter().getX() >> 9;
+        int minX = maxX;
+        int maxZ = colony.getCenter().getZ() >> 9;
+        int minZ = maxZ;
+        for (final BlockPos pos : colony.getBuildingManager().getBuildings().keySet())
+        {
+            maxX = Math.max(maxX, pos.getX() >> 9);
+            minX = Math.min(minX, pos.getX() >> 9);
+            maxZ = Math.max(maxZ, pos.getZ() >> 9);
+            minZ = Math.min(minZ, pos.getZ() >> 9);
+        }
+        try (var files = Files.newDirectoryStream(region, "r.*.*.mca"))
+        {
+            for (final Path file : files)
+            {
+                final String[] parts = file.getFileName().toString().split("\\.");
+                if (parts.length != 4) continue;
+                try
+                {
+                    final int x = Integer.parseInt(parts[1]);
+                    final int z = Integer.parseInt(parts[2]);
+                    if (x >= minX && x <= maxX && z >= minZ && z <= maxZ)
+                    {
+                        ColonyBackupFiles.add(zip, prefix + world.relativize(file), file);
+                    }
+                }
+                catch (final NumberFormatException ignored)
+                {
+                    // Not a region file.
+                }
+            }
+        }
     }
 }

@@ -1457,11 +1457,8 @@ public class Colony implements IColony
      */
     public void removeWorkOrderInView(final int orderId)
     {
-        //  Inform Subscribers of removed workOrder
-        for (final ServerPlayer player : packageManager.getCloseSubscribers())
-        {
-            Network.getNetwork().sendToPlayer(new ColonyViewRemoveWorkOrderMessage(this, orderId), player);
-        }
+        final var subscribers = packageManager.getCloseSubscribers();
+        if (!subscribers.isEmpty()) Network.getNetwork().sendToPlayers(new ColonyViewRemoveWorkOrderMessage(this, orderId), subscribers);
     }
 
     /**
@@ -1707,6 +1704,7 @@ public class Colony implements IColony
         catch (final Exception e)
         {
             Log.getLogger().warn("Something went wrong persisting colony: " + id, e);
+            return null;
         }
         return this.colonyTag;
     }

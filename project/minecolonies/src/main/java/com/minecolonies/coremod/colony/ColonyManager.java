@@ -723,18 +723,12 @@ public final class ColonyManager implements IColonyManager
     {
         if (!world.isClientSide)
         {
-            boolean hasColonies = false;
-            for (@NotNull final IColony c : getColonySnapshot(world))
+            final List<IColony> colonies = getColonySnapshot(world);
+            if (!colonies.isEmpty()) BackUpHelper.beforeWorldUnload();
+            for (final IColony colony : colonies)
             {
-                hasColonies = true;
-                c.onWorldUnload(world);
+                colony.onWorldUnload(world);
             }
-
-            if (hasColonies)
-            {
-                BackUpHelper.backupColonyData();
-            }
-
             MinecraftForge.EVENT_BUS.post(new ColonyManagerUnloadedEvent(this));
         }
     }

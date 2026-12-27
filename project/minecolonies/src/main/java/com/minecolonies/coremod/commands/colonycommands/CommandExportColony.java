@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.commands.colonycommands;
 
+import static com.minecolonies.api.util.constant.translation.CommandTranslationConstants.COMMAND_BACKUP_FAILED;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.coremod.commands.commandTypes.IMCCommand;
@@ -24,7 +25,6 @@ public class CommandExportColony implements IMCOPCommand
     public int onExecute(final CommandContext<CommandSourceStack> context)
     {
         final int colonyId = IntegerArgumentType.getInteger(context, COLONYID_ARG);
-        BackUpHelper.backupColonyData();
         final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, context.getSource().getLevel().dimension());
         if (colony == null)
         {
@@ -32,7 +32,13 @@ public class CommandExportColony implements IMCOPCommand
             return 0;
         }
 
-        context.getSource().sendSuccess(() -> Component.translatable(COMMAND_COLONY_EXPORT_SUCCESS, BackUpHelper.exportColony(colony)), true);
+        final String path = BackUpHelper.saveCurrentFiles() ? BackUpHelper.exportColony(colony) : null;
+        if (path == null)
+        {
+            context.getSource().sendFailure(Component.translatable(COMMAND_BACKUP_FAILED));
+            return 0;
+        }
+        context.getSource().sendSuccess(() -> Component.translatable(COMMAND_COLONY_EXPORT_SUCCESS, path), true);
         return 1;
     }
 

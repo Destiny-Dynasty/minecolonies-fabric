@@ -50,7 +50,11 @@ public class CommandDeleteColony implements IMCColonyOfficerCommand
 
         final boolean deleteBuildings = BoolArgumentType.getBool(context, DELETE_BUILDNGS_ARG);
 
-        BackUpHelper.backupColonyData();
+        if (!BackUpHelper.saveCurrentFiles())
+        {
+            context.getSource().sendFailure(Component.translatable(CommandTranslationConstants.COMMAND_BACKUP_FAILED));
+            return 0;
+        }
         IColonyManager.getInstance().deleteColonyByDimension(colonyID, deleteBuildings, context.getSource().getLevel().dimension());
         context.getSource().sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_COLONY_DELETE_SUCCESS, colony.getName()), true);
         return 1;
