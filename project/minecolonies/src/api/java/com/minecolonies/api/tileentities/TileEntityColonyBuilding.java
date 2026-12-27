@@ -115,10 +115,9 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     private LazyOptional<CombinedItemHandler> combinedInv;
     private boolean incompleteInventory;
 
-    /**
-     * Pending blueprint future.
-     */
-    private Future<Blueprint> pendingBlueprintFuture = null;
+    private record BlueprintRequest(String pack, String path, Future<Blueprint> result) {}
+
+    @Nullable private BlueprintRequest pendingBlueprint;
 
     /** Bounds of a plan already rotated for placement. Never retain the palette or a world reference here. */
     public record Placement(BlockPos min, BlockPos max, int rotation)
@@ -519,10 +518,11 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
             }
         }
 
-        final Future<Blueprint> request = pendingBlueprintFuture;
-        if (request != null && request.isDone())
+        final BlueprintRequest pending = pendingBlueprint;
+        if (pending != null && pending.result().isDone())
         {
-            pendingBlueprintFuture = null;
+            pendingBlueprint = null;
+            final Future<Blueprint> request = pending.result();
             if (request.isCancelled() || isRemoved() || level.getBlockEntity(worldPosition) != this) return;
             try
             {
@@ -534,7 +534,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
             }
             catch (final ExecutionException | RuntimeException e)
             {
-                Log.getLogger().warn("Cannot restore hut metadata at {} from {} / {}", worldPosition, packMeta, path, e);
+                Log.getLogger().warn("Cannot restore hut metadata at {} from {} / {}", worldPosition, pending.pack(), pending.path(), e);
             }
         }
     }
@@ -600,6 +600,13 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     public void setStructurePack(final StructurePackMeta style)
     {
         if (style != null) setPackName(style.getName());
+    }
+
+    @Override
+    public void setSchematicName(final String name)
+    {
+        if (pendingBlueprint != null && !Objects.equals(getSchematicName(), name)) cancelPendingBlueprint();
+        super.setSchematicName(name);
     }
 
     @Override
@@ -762,25 +769,32 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
 
     public void refreshSchematicData(final String fallbackPack, final String fallbackPath)
     {
-        if (pendingBlueprintFuture != null || isRemoved() || level == null || level.isClientSide) return;
+        if (pendingBlueprint != null || isRemoved() || level == null || level.isClientSide) return;
         if (!getSchematicName().isEmpty() && !path.isBlank() && StructurePacks.hasPack(packMeta)) requestBlueprint(packMeta, path);
         else requestBlueprint(fallbackPack, fallbackPath);
     }
 
     private void requestBlueprint(final String packName, final String blueprintPath)
     {
+        if (pendingBlueprint != null && pendingBlueprint.pack().equals(packName) && pendingBlueprint.path().equals(blueprintPath)
+              && !pendingBlueprint.result().isCancelled()) return;
         cancelPendingBlueprint();
         if (packName == null || packName.isBlank() || blueprintPath == null || blueprintPath.isBlank()) return;
-        pendingBlueprintFuture = StructurePacks.getBlueprintFuture(packName, blueprintPath);
+        pendingBlueprint = new BlueprintRequest(packName, blueprintPath, StructurePacks.getBlueprintFuture(packName, blueprintPath));
+    }
+
+    public boolean isRefreshingSchematic()
+    {
+        return pendingBlueprint != null;
     }
 
     private void cancelPendingBlueprint()
     {
         placement = null;
-        if (pendingBlueprintFuture != null)
+        if (pendingBlueprint != null)
         {
-            pendingBlueprintFuture.cancel(false);
-            pendingBlueprintFuture = null;
+            pendingBlueprint.result().cancel(false);
+            pendingBlueprint = null;
         }
     }
 

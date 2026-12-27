@@ -510,7 +510,8 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
           }).thenSucceed();
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_hut_refresh", timeoutTicks = 220)
+    // GameTest runs ticks without a 50 ms delay. The shared structure reader runs in wall time.
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_hut_refresh", timeoutTicks = 800)
     public void outdatedHutConsumesOneBlueprintAndRejectsStaleData(final GameTestHelper helper)
     {
         final var world = helper.getLevel();
@@ -531,15 +532,24 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         helper.assertTrue(!state.contains(NbtTagConstants.TAG_ROTATION) && building.cachedRotation == -1, "Saving decoded an uncached blueprint");
         tile.setSchematicName("outdated");
         building.setTileEntity(tile);
-        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(!tile.isOutdated() && tile.getSchematicName().equals("builder1"),
-          "Outdated hut never consumed its asynchronous blueprint")).thenExecute(() -> {
+        helper.assertTrue(tile.isRefreshingSchematic(), "No blueprint was requested when attaching an outdated hut");
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(!tile.isRefreshingSchematic(),
+          "Asynchronous hut refresh did not finish at " + pos)).thenExecute(() -> {
+              helper.assertTrue(!tile.isOutdated() && tile.getSchematicName().equals("builder1"),
+                "Completed blueprint was not applied to the original hut");
               helper.assertTrue(tile.getBlueprintPath().equals(path), "The hut lost its pack-relative path");
               tile.setSchematicName("local");
               building.onColonyTick(colony);
               building.onColonyTick(colony);
               helper.assertTrue(tile.getSchematicName().equals("local"), "Completed request applied more than once");
               tile.reactivate();
+              helper.assertTrue(tile.isRefreshingSchematic(), "Reactivation did not request a refresh");
+              tile.setSchematicName("local-override");
+              helper.assertTrue(!tile.isRefreshingSchematic(), "A local edit left an obsolete blueprint active");
+              tile.setSchematicName("local");
+              tile.reactivate();
               tile.setBlueprintPath("fundamentals/builder2.blueprint");
+              helper.assertTrue(!tile.isRefreshingSchematic(), "Changing the path did not cancel the stale blueprint");
           }).thenExecuteAfter(10, () -> helper.assertTrue(tile.getSchematicName().equals("local")
             && tile.getBlueprintPath().endsWith("builder2.blueprint"), "Stale blueprint overwrote a subsequent edit")).thenSucceed();
     }
