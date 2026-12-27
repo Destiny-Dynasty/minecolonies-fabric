@@ -1,5 +1,6 @@
 package com.ldtteam.structurize.placement.handlers.placement;
 
+import net.minecraft.world.Containers;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.placement.structure.IStructureHandler;
 import com.ldtteam.structurize.util.BlockUtils;
@@ -132,7 +133,8 @@ public interface IPlacementHandler
             final List<ItemStack> items = BlockUtils.getBlockDrops(world, pos, 0, handler.getHeldItem());
             for (final ItemStack item : items)
             {
-                InventoryUtils.transferIntoNextBestSlot(item, handler.getInventory());
+                final ItemStack extra = InventoryUtils.insert(item, handler.getInventory());
+                if (!extra.isEmpty()) Containers.dropItemStack(world, pos.getX(), pos.getY(), pos.getZ(), extra);
             }
         }
         world.removeBlock(pos, false);

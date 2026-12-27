@@ -1,5 +1,8 @@
 package com.ldtteam.structurize.placement.structure;
 
+import net.minecraft.world.Containers;
+import com.ldtteam.structurize.util.InventoryUtils;
+import com.ldtteam.structurize.api.util.ItemStackUtils;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.util.PlacementSettings;
@@ -169,6 +172,16 @@ public interface IStructureHandler
      * @return true if so.
      */
     boolean hasRequiredItems(final List<ItemStack> requiredItems);
+
+    /** Consume only on successful placement. Keep the same matching rules as the availability check. */
+    default void consume(final List<ItemStack> requiredItems)
+    {
+        if (requiredItems.isEmpty()) return;
+        InventoryUtils.consume(requiredItems, getInventory(), ItemStackUtils::compareItemStacksIgnoreStackSize, extra -> {
+            final BlockPos pos = getWorldPos();
+            Containers.dropItemStack(getWorld(), pos.getX(), pos.getY(), pos.getZ(), extra);
+        });
+    }
 
     /**
      * Get the position in the world translated from a local pos in the structure.

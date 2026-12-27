@@ -19,6 +19,13 @@ public interface IItemHandler
 
     ItemStack extractItem(int slot, int amount, boolean simulate);
 
+    /** Items available for placement, excluding slots which reject extraction. */
+    default int getExtractableCount(final int slot)
+    {
+        final ItemStack stack = getStackInSlot(slot);
+        return stack.isEmpty() ? 0 : extractItem(slot, stack.getCount(), true).getCount();
+    }
+
     int getSlotLimit(int slot);
 
     boolean isItemValid(int slot, ItemStack stack);

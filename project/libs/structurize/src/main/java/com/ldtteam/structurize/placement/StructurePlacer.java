@@ -11,7 +11,6 @@ import com.ldtteam.structurize.placement.structure.IStructureHandler;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.ldtteam.structurize.util.ChangeStorage;
 import com.ldtteam.structurize.util.EntityNbtUtils;
-import com.ldtteam.structurize.util.InventoryUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.entity.Entity;
@@ -337,25 +336,22 @@ public class StructurePlacer
                             if (!handler.isCreative())
                             {
                                 requiredItems.addAll(ItemStackUtils.getListOfStackForEntity(entity, pos));
-                                if (!InventoryUtils.hasRequiredItems(handler.getInventory(), requiredItems))
+                                if (!handler.hasRequiredItems(requiredItems))
                                 {
                                     return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.MISSING_ITEMS, requiredItems);
                                 }
                             }
 
-                            world.addFreshEntity(entity);
+                            if (!world.addFreshEntity(entity))
+                            {
+                                return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.FAIL);
+                            }
                             if (storage != null)
                             {
                                 storage.addToBeKilledEntity(entity);
                             }
 
-                            for (final ItemStack tempStack : requiredItems)
-                            {
-                                if (!ItemStackUtils.isEmpty(tempStack))
-                                {
-                                    InventoryUtils.consumeStack(tempStack, handler.getInventory());
-                                }
-                            }
+                            handler.consume(requiredItems);
                             this.handler.triggerEntitySuccess(localPos, requiredItems, true);
                         }
                     }
@@ -445,13 +441,7 @@ public class StructurePlacer
 
                 if (!this.handler.isCreative() && !sameBlockInWorld)
                 {
-                    for (final ItemStack tempStack : requiredItems)
-                    {
-                        if (!ItemStackUtils.isEmpty(tempStack))
-                        {
-                            InventoryUtils.consumeStack(tempStack, handler.getInventory());
-                        }
-                    }
+                    handler.consume(requiredItems);
                 }
 
                 return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.SUCCESS);

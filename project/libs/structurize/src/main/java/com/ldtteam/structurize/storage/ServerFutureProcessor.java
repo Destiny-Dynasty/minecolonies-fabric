@@ -42,6 +42,12 @@ public final class ServerFutureProcessor
         enqueue(data.level(), data.blueprintFuture(), data.consumer());
     }
 
+    /** Call failure on the owning server thread when a cancelled or failed read has no result. */
+    public static void queueBlueprint(@NotNull final BlueprintProcessingData data, @NotNull final Runnable failure)
+    {
+        enqueue(data.level(), data.blueprintFuture(), data.consumer(), failure);
+    }
+
     public static void queueBlueprintList(@NotNull final BlueprintListProcessingData data)
     {
         enqueue(data.level(), data.blueprintFuture(), data.consumer());
@@ -54,16 +60,21 @@ public final class ServerFutureProcessor
 
     private static <T> void enqueue(final Level world, final Future<T> future, final Consumer<T> consumer)
     {
+        enqueue(world, future, consumer, null);
+    }
+
+    private static <T> void enqueue(final Level world, final Future<T> future, final Consumer<T> consumer, final Runnable failure)
+    {
         if (!(world instanceof ServerLevel level)) return;
         final var server = level.getServer();
         if (!server.isSameThread())
         {
             server.execute(() -> {
-                if (server.getLevel(level.dimension()) == level) enqueue(level, future, consumer);
+                if (server.getLevel(level.dimension()) == level) enqueue(level, future, consumer, failure);
             });
             return;
         }
-        pending.computeIfAbsent(level, ignored -> new ArrayDeque<>()).addLast(new Pending<>(future, consumer));
+        pending.computeIfAbsent(level, ignored -> new ArrayDeque<>()).addLast(new Pending<>(future, consumer, failure));
     }
 
     private static void processCompleted(final ServerLevel level)
@@ -80,26 +91,38 @@ public final class ServerFutureProcessor
         if (queue.isEmpty()) pending.remove(level);
     }
 
-    private record Pending<T>(Future<T> future, Consumer<T> consumer)
+    private record Pending<T>(Future<T> future, Consumer<T> consumer, Runnable failure)
     {
         void accept()
         {
-            if (future.isCancelled()) return;
             try
             {
-                consumer.accept(future.get());
+                final T value;
+                try
+                {
+                    value = future.get();
+                }
+                catch (final InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                    if (failure != null) failure.run();
+                    return;
+                }
+                catch (final CancellationException e)
+                {
+                    if (failure != null) failure.run();
+                    return;
+                }
+                catch (final ExecutionException e)
+                {
+                    Log.getLogger().error("Unable to read a structure", e.getCause());
+                    if (failure != null) failure.run();
+                    return;
+                }
+                consumer.accept(value);
             }
-            catch (final InterruptedException e)
+            catch (final RuntimeException e)
             {
-                Thread.currentThread().interrupt();
-            }
-            catch (final CancellationException ignored)
-            {
-                // The request was cancelled after the completion check.
-            }
-            catch (final ExecutionException | RuntimeException e)
-            {
-                // An IO error must not set the interrupt flag on the server thread.
                 Log.getLogger().error("Unable to process a structure request", e);
             }
         }
