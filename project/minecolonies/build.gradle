@@ -153,6 +153,34 @@ processResources {
     exclude 'META-INF/accesstransformer.cfg'
     exclude '**/.cache/**'
 
+    // The block atlas chooses one mip limit for *all* mods. Keep its four vanilla
+    // levels without resizing the 190x244 paper used by BlockUI. Always read the
+    // original art, including on incremental builds. Model UVs are normalized.
+    def atlasSprites = [
+        'block/books/paper_graveyard': 'block/books/paper_graveyard',
+        'block/info/info_poster_wax': 'block/info/info_poster_wax',
+        'gui/builderhut/builder_paper_block': 'gui/builderhut/builder_paper'
+    ]
+    inputs.property 'atlasSprites', atlasSprites
+    doLast {
+        atlasSprites.each { target, source ->
+            def original = javax.imageio.ImageIO.read(file("src/main/resources/assets/minecolonies/textures/${source}.png"))
+            int width = (original.width + 15) & ~15
+            int height = (original.height + 15) & ~15
+            def sprite = new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            def graphics = sprite.createGraphics()
+            try {
+                graphics.setComposite(java.awt.AlphaComposite.Src)
+                graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR)
+                graphics.drawImage(original, 0, 0, width, height, null)
+            } finally {
+                graphics.dispose()
+            }
+            javax.imageio.ImageIO.write(sprite, 'png', new File(destinationDir, "assets/minecolonies/textures/${target}.png"))
+        }
+    }
+
     // Minecraft only loads language files named for a real locale. MineColonies keeps
     // authored translations in manual_<locale>.json and datagen emits research/quest
     // strings separately, so fold the English sources together and assemble the authored

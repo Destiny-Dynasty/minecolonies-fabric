@@ -26,7 +26,8 @@
     },
     {
       "type": "minecraft:single",
-      "resource": "minecolonies:gui/builderhut/builder_paper"
+      "resource": "minecolonies:gui/builderhut/builder_paper_block",
+      "sprite": "minecolonies:gui/builderhut/builder_paper"
     },
     {
       "type": "minecraft:single",
