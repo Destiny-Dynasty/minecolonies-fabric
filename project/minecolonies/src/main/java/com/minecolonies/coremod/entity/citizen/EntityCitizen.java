@@ -1793,14 +1793,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             {
                 citizenColonyHandler.getColony().getCitizenManager().updateCitizenMourn(citizenData, true);
             }
-            else
-            {
-                // Guards skip mourning, but their family links must be removed before the ID can be reused.
-                for (final ICitizenData relative : citizenData.getColony().getCitizenManager().getCitizenSnapshot())
-                {
-                    relative.onDeath(citizenData.getId());
-                }
-            }
             getCitizenColonyHandler().getColony().getStatisticsManager().increment(DEATH);
 
             if (!isInvisible())

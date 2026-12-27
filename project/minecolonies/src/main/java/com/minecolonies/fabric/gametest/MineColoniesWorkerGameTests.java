@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.CitizenData;
+import com.minecolonies.api.colony.CitizenNameFile;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.coremod.colony.buildings.modules.GraveyardManagementModule;
@@ -64,6 +66,82 @@ import java.util.Set;
 
 public final class MineColoniesWorkerGameTests implements FabricGameTest
 {
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_family", timeoutTicks = 180)
+    public void resurrectedWorkerDoesNotAdoptAReusedSlot(final GameTestHelper helper)
+    {
+        final var hut = hut(helper, ModBlocks.blockHutFarmer, "agriculture/horticulture/farm1.blueprint");
+        final var roster = hut.getColony().getCitizenManager();
+        final var original = (CitizenData) roster.createAndRegisterCivilianData();
+        final var parent = roster.createAndRegisterCivilianData();
+        final var sibling = roster.createAndRegisterCivilianData();
+        final var partner = roster.createAndRegisterCivilianData();
+        final var child = roster.createAndRegisterCivilianData();
+        parent.addChildren(original.getId(), sibling.getId());
+        original.setParents(parent.getName(), "");
+        original.addSiblings(sibling.getId());
+        sibling.addSiblings(original.getId());
+        original.addChildren(child.getId());
+        child.setParents(original.getName(), partner.getName());
+        original.setPartner(partner.getId());
+        partner.setPartner(original.getId());
+
+        final CompoundTag grave = original.serializeForGrave();
+        final CompoundTag partnerSave = partner.serializeNBT();
+        roster.removeCivilian(original);
+        helper.assertTrue(partner.getPartner() == null && !parent.getChildren().contains(original.getId())
+            && !sibling.getSiblings().contains(original.getId()), "Roster removal did not unlink relatives");
+        final var replacement = roster.createAndRegisterCivilianData();
+        helper.assertTrue(replacement.getId() == original.getId(), "Expected reuse of the vacant slot");
+        roster.removeCivilian(child);
+        final var stranger = roster.createAndRegisterCivilianData();
+        stranger.setName(child.getName());
+        helper.assertTrue(stranger.getId() == child.getId(), "Test requires reuse of both name and slot");
+        partner.setName("New partner name");
+        final var revived = roster.resurrectCivilianData(grave.copy(), true, helper.getLevel(), hut.getID().above());
+        helper.assertTrue(revived.getId() != original.getId() && revived.getPartner() == partner
+            && partner.getPartner() == revived && parent.getChildren().contains(revived.getId())
+            && sibling.getSiblings().contains(revived.getId()) && revived.getSiblings().contains(sibling.getId()),
+          "Resurrection did not restore both sides of the surviving relationships");
+        helper.assertTrue(revived.getChildren().isEmpty() && !revived.isRelatedTo(stranger)
+            && !partner.isRelatedTo(replacement), "A new roster member inherited a family");
+        helper.assertTrue(partnerSave.hasUUID("familyIdentity")
+            && partnerSave.getUUID("familyIdentity").equals(partner.serializeNBT().getUUID("familyIdentity")),
+          "Surviving relative identity was not persisted");
+
+        final var legacy = revived.serializeNBT();
+        final var reusedId = revived.getId();
+        revived.getEntity().ifPresent(mob -> mob.discard());
+        roster.removeCivilian(revived);
+        final var old = roster.resurrectCivilianData(legacy, false, helper.getLevel(), hut.getID().above());
+        helper.assertTrue(old.getId() == reusedId && old.getPartner() == null && old.getChildren().isEmpty()
+            && parent.getChildren().contains(old.getId()), "Legacy grave attached a guessed partner or lost a known parent");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_names")
+    public void exhaustedNamesAndSingleWordParentsRemainFinite(final GameTestHelper helper)
+    {
+        final var colony = hut(helper, ModBlocks.blockHutFarmer, "agriculture/horticulture/farm1.blueprint").getColony();
+        final var roster = colony.getCitizenManager();
+        final var first = roster.createAndRegisterCivilianData();
+        final var second = roster.createAndRegisterCivilianData();
+        final var child = roster.createAndRegisterCivilianData();
+        final Random rand = new Random(218);
+        final var single = new CitizenNameFile(1, CitizenNameFile.NameOrder.WESTERN, List.of("Sol"), List.of("Sol"), List.of());
+        first.setName("Sol");
+        second.setName("Sol 2");
+        helper.assertTrue(CitizenData.generateName(rand, true, colony, single).equals("Sol 3"), "Exhausted one-name pack");
+        child.generateName(rand, "Sol", "Luna", single);
+        helper.assertTrue(child.getName().equals("Sol 3"), "One-part parents caused duplicate names");
+        final var western = new CitizenNameFile(2, CitizenNameFile.NameOrder.WESTERN, List.of("Luz"), List.of("Luz"), List.of("Rio"));
+        child.generateName(rand, "Ana de Ana", "  Bea de Ana  ", western);
+        helper.assertTrue(child.getName().equals("Luz de Ana"), "Compound family name lost part of its text");
+        final var eastern = new CitizenNameFile(2, CitizenNameFile.NameOrder.EASTERN, List.of("Ren"), List.of("Ren"), List.of("Yi"));
+        child.generateName(rand, "Lin Jin", "Lin Hui", eastern);
+        helper.assertTrue(child.getName().equals("Lin Ren"), "Family name order changed");
+        helper.succeed();
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_barrel", timeoutTicks = 300)
     public void barrelConsumesFinalFractionOnceAndResumesFromDisk(final GameTestHelper helper)
     {

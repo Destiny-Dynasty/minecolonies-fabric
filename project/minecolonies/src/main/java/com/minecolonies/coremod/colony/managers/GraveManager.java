@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.coremod.colony.CitizenData;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.GraveData;
@@ -302,7 +303,7 @@ public class GraveManager implements IGraveManager
                 final Component jobName = Component.translatable(citizenData.getJob().getJobRegistryEntry().getTranslationKey().toLowerCase());
                 graveData.setCitizenJobName(jobName.getString());
             }
-            graveData.setCitizenDataNBT(citizenData.serializeNBT());
+            graveData.setCitizenDataNBT(citizenData instanceof CitizenData resident ? resident.serializeForGrave() : citizenData.serializeNBT());
             graveEntity.setGraveData(graveData);
 
             colony.getGraveManager().addNewGrave(firstValidPosition);

@@ -262,6 +262,11 @@ public class CitizenData implements ICitizenData
      */
     private Integer partner = 0;
 
+    // Numeric roster slots are reused. Only residents referenced by a grave need a persistent identity.
+    private static final String FAMILY_ID = "familyIdentity";
+    private static final String GRAVE_RELATIVES = "graveRelatives";
+    @Nullable private UUID familyId;
+
     /**
      * If the job is currently active.
      */
@@ -367,16 +372,17 @@ public class CitizenData implements ICitizenData
         }
     }
 
-    /**
-     * Returns a random element in a list.
-     *
-     * @param rand Random object.
-     * @param list Array to select from.
-     * @return Random element from array.
-     */
-    private static String getRandomElement(@NotNull final Random rand, @NotNull final List<String> list)
+    /** Malformed or one-part name packs need not provide a surname. */
+    private static String namePart(final Random rand, final List<String> names, final String fallback)
     {
-        return list.get(rand.nextInt(list.size()));
+        if (names == null || names.isEmpty()) return fallback;
+        final int start = rand.nextInt(names.size());
+        for (int offset = 0; offset < names.size(); ++offset)
+        {
+            final String part = names.get((start + offset) % names.size());
+            if (part != null && !part.isBlank()) return part.strip();
+        }
+        return fallback;
     }
 
     /**
@@ -537,168 +543,72 @@ public class CitizenData implements ICitizenData
      * @param colony the colony.
      * @return Name of the citizen.
      */
-    public static String generateName(@NotNull final Random rand, final boolean female, final IColony colony, final CitizenNameFile nameFile)
+    public static String generateName(@NotNull final Random rand, final boolean female, final IColony colony, final CitizenNameFile file)
     {
-        String citizenName;
-        final String firstName;
-        final String middleInitial;
-        final String lastName;
-
-        if (female)
-        {
-            firstName = getRandomElement(rand, nameFile.femalefirstNames);
-        }
-        else
-        {
-            firstName = getRandomElement(rand, nameFile.maleFirstNames);
-        }
-
-        middleInitial = String.valueOf(getRandomLetter(rand));
-        lastName = getRandomElement(rand, nameFile.surnames);
-
-        if (nameFile.order == CitizenNameFile.NameOrder.EASTERN)
-        {
-            //For now, don't include middle names, as their rules (and presence) vary heavily by region.
-            citizenName = String.format("%s %s", lastName, firstName);
-        }
-        else
-        {
-            if (nameFile.parts == 3)
-            {
-                citizenName = String.format("%s %s. %s", firstName, middleInitial, lastName);
-            }
-            else if (nameFile.parts == 2)
-            {
-                citizenName = String.format("%s %s", firstName, lastName);
-            }
-            else
-            {
-                citizenName = firstName;
-            }
-        }
-
-        // Check whether there's already a citizen with this name
-        for (final ICitizenData citizen : colony.getCitizenManager().getCitizenSnapshot())
-        {
-            if (citizen != null && citizen.getName().equals(citizenName))
-            {
-                // Oops - recurse this function and try again
-                citizenName = generateName(rand, female, colony, nameFile);
-                break;
-            }
-        }
-
-        return citizenName;
+        return uniqueName(rand, female, colony, file, null, null, null);
     }
 
-    /**
-     * Generates a random name considering both parent names.
-     *
-     * @param rand Random object.
-     */
-    public void generateName(@NotNull final Random rand, final String firstParentName, final String secondParentName, final CitizenNameFile nameFile)
+    @Override
+    public void generateName(@NotNull final Random rand, final String firstParentName, final String secondParentName, final CitizenNameFile file)
     {
-        String nameA = firstParentName;
-        String nameB = secondParentName;
+        this.name = uniqueName(rand, female, colony, file, firstParentName, secondParentName, this);
+    }
 
-        String citizenName;
-        final String firstName;
-        String middleInitial = "";
-        final String lastName;
-
-        if (firstParentName == null || firstParentName.isEmpty())
+    private static String uniqueName(final Random rand, final boolean female, final IColony colony, final CitizenNameFile file,
+      final String firstParent, final String secondParent, final ICitizenData self)
+    {
+        final boolean eastern = file.order == CitizenNameFile.NameOrder.EASTERN;
+        final String firstFamily = surname(firstParent, file.parts, eastern);
+        final String secondFamily = surname(secondParent, file.parts, eastern);
+        final List<ICitizenData> residents = colony.getCitizenManager().getCitizenSnapshot();
+        final List<String> names = female ? file.femalefirstNames : file.maleFirstNames;
+        String candidate = composeName(rand, names, file, firstFamily, secondFamily, eastern);
+        for (final ICitizenData other : residents)
         {
-            nameA = generateName(rand, rand.nextBoolean(), colony, nameFile);
-        }
+            if (other == self || !candidate.equals(other.getName())) continue;
 
-        if (secondParentName == null || secondParentName.isEmpty())
-        {
-            nameB = generateName(rand, rand.nextBoolean(), colony, nameFile);
-        }
-
-        final String[] firstParentNameSplit = nameA.split(" ");
-        final String[] secondParentNameSplit = nameB.split(" ");
-
-        if (firstParentNameSplit.length <= 1)
-        {
-            generateName(rand, "", secondParentName, nameFile);
-            return;
-        }
-
-        if (secondParentNameSplit.length <= 1)
-        {
-            generateName(rand, firstParentName, "", nameFile);
-            return;
-        }
-
-        final boolean eastern = nameFile.order == CitizenNameFile.NameOrder.EASTERN;
-
-        if (random.nextBoolean())
-        {
-            if (nameFile.parts == 3)
+            final Set<String> used = new HashSet<>();
+            for (final ICitizenData resident : residents)
             {
-                middleInitial = firstParentNameSplit[eastern ? 0 : firstParentNameSplit.length - 1].substring(0, 1);
-                lastName = secondParentNameSplit[eastern ? 0 : secondParentNameSplit.length - 1];
+                if (resident != self) used.add(resident.getName());
             }
-            else
+            // A custom pack may have fewer possible names than citizens, even with two parents.
+            for (int retry = 0; retry < 16; ++retry)
             {
-                lastName = eastern ? secondParentNameSplit[0] : nameB.replace(secondParentNameSplit[0], "").trim();
+                candidate = composeName(rand, names, file, firstFamily, secondFamily, eastern);
+                if (!used.contains(candidate)) return candidate;
             }
+            int suffix = 2;
+            while (used.contains(candidate + " " + suffix)) ++suffix;
+            return candidate + " " + suffix;
         }
-        else
-        {
-            if (nameFile.parts == 3)
-            {
-                middleInitial = secondParentNameSplit[eastern ? 0 : secondParentNameSplit.length - 1].substring(0, 1);
-                lastName = firstParentNameSplit[eastern ? 0 : firstParentNameSplit.length - 1];
-            }
-            else
-            {
-                lastName = eastern ? firstParentNameSplit[0] : nameA.replace(firstParentNameSplit[0], "").trim();
-            }
-        }
+        return candidate;
+    }
 
-        if (female)
-        {
-            firstName = getRandomElement(rand, nameFile.femalefirstNames);
-        }
-        else
-        {
-            firstName = getRandomElement(rand, nameFile.maleFirstNames);
-        }
+    private static String surname(final String parent, final int parts, final boolean eastern)
+    {
+        if (parent == null || parent.isBlank() || parts <= 1) return "";
+        final String full = parent.strip();
+        final int split = !eastern && parts == 3 ? full.lastIndexOf(' ') : full.indexOf(' ');
+        if (split < 0) return "";
+        return eastern ? full.substring(0, split) : full.substring(split + 1).strip();
+    }
 
-        if (nameFile.order == CitizenNameFile.NameOrder.EASTERN)
-        {
-            //For now, don't include middle names, as their rules (and presence) vary heavily by region.
-            citizenName = String.format("%s %s", lastName, firstName);
-        }
-        else
-        {
-            if (nameFile.parts == 3)
-            {
-                citizenName = String.format("%s %s. %s", firstName, middleInitial, lastName);
-            }
-            else if (nameFile.parts == 2)
-            {
-                citizenName = String.format("%s %s", firstName, lastName);
-            }
-            else
-            {
-                citizenName = firstName;
-            }
-        }
-
-        // Check whether there's already a citizen with this name
-        for (final ICitizenData citizen : this.getColony().getCitizenManager().getCitizenSnapshot())
-        {
-            if (citizen != null && citizen.getName().equals(citizenName))
-            {
-                // Oops - recurse this function and try again
-                generateName(rand, firstParentName, secondParentName, nameFile);
-                return;
-            }
-        }
-        this.name = citizenName;
+    private static String composeName(final Random rand, final List<String> names, final CitizenNameFile file,
+      final String firstFamily, final String secondFamily, final boolean eastern)
+    {
+        final String given = namePart(rand, names, "Alex");
+        if (file.parts <= 1) return given;
+        final boolean first = (!firstFamily.isEmpty() || !secondFamily.isEmpty()) && rand.nextBoolean();
+        final String selected = first ? firstFamily : secondFamily;
+        final String inherited = first ? secondFamily : firstFamily;
+        final String family = selected.isEmpty() ? namePart(rand, file.surnames, inherited) : selected;
+        if (family.isEmpty()) return given;
+        if (eastern) return family + " " + given;
+        if (file.parts != 3) return given + " " + family;
+        final String initial = inherited.isEmpty() ? String.valueOf(getRandomLetter(rand))
+          : inherited.substring(0, inherited.offsetByCodePoints(0, 1));
+        return given + " " + initial + ". " + family;
     }
 
     @Override
@@ -946,14 +856,6 @@ public class CitizenData implements ICitizenData
             job.serializeToView(buf);
         }
 
-        if (colony.getCitizenManager().getCivilian(partner) == null)
-        {
-            partner = 0;
-        }
-
-        siblings.removeIf(s -> colony.getCitizenManager().getCivilian(s) == null);
-        children.removeIf(c -> colony.getCitizenManager().getCivilian(c) == null);
-
         buf.writeInt(partner);
         buf.writeInt(siblings.size());
         for (int sibling : siblings)
@@ -1142,6 +1044,7 @@ public class CitizenData implements ICitizenData
         final CompoundTag nbtTagCompound = new CompoundTag();
 
         nbtTagCompound.putInt(TAG_ID, id);
+        if (familyId != null) nbtTagCompound.putUUID(FAMILY_ID, familyId);
         nbtTagCompound.putString(TAG_NAME, name);
         nbtTagCompound.putString(TAG_SUFFIX, textureSuffix);
         nbtTagCompound.putInt(TAG_SOUND_PROFILE, soundProfile);
@@ -1243,6 +1146,7 @@ public class CitizenData implements ICitizenData
     public void deserializeNBT(final CompoundTag nbtTagCompound)
     {
         name = nbtTagCompound.getString(TAG_NAME);
+        familyId = nbtTagCompound.hasUUID(FAMILY_ID) ? nbtTagCompound.getUUID(FAMILY_ID) : null;
         female = nbtTagCompound.getBoolean(TAG_FEMALE);
         paused = nbtTagCompound.getBoolean(TAG_PAUSED);
         isChild = nbtTagCompound.getBoolean(TAG_CHILD);
@@ -1358,6 +1262,8 @@ public class CitizenData implements ICitizenData
         final String parentB = nbtTagCompound.getString(TAG_PARENT_B);
 
         this.parents = new Tuple<>(parentA, parentB);
+        siblings.clear();
+        children.clear();
         @NotNull final ListTag siblingsNBT = nbtTagCompound.getList(TAG_SIBLINGS, Tag.TAG_INT);
         for (int i = 0; i < siblingsNBT.size(); i++)
         {
@@ -1678,6 +1584,112 @@ public class CitizenData implements ICitizenData
         return isWorking;
     }
 
+    /** Called once, after the full roster was read and before unused IDs can be reassigned. */
+    public void validateFamily()
+    {
+        final var manager = colony.getCitizenManager();
+        if (partner != 0 && (partner == id || manager.getCivilian(partner) == null)) partner = 0;
+        if (!children.isEmpty()) children.removeIf(child -> child == id || manager.getCivilian(child) == null);
+        if (!siblings.isEmpty()) siblings.removeIf(sibling -> sibling == id || manager.getCivilian(sibling) == null);
+    }
+
+    /** Record family links before the old roster slot is released, independently of chunk loading. */
+    public CompoundTag serializeForGrave()
+    {
+        final CompoundTag relatives = new CompoundTag();
+        for (final ICitizenData member : colony.getCitizenManager().getCitizenSnapshot())
+        {
+            if (member == this || !(member instanceof CitizenData relative)) continue;
+            if (!isRelatedTo(relative) && !relative.children.contains(id)) continue;
+            if (relative.familyId == null) relative.familyId = UUID.randomUUID();
+            relatives.putUUID(Integer.toString(relative.id), relative.familyId);
+            if (relative.children.contains(id))
+            {
+                relatives.putUUID(relative.name.equals(parents.getA()) ? TAG_PARENT_A : TAG_PARENT_B, relative.familyId);
+            }
+        }
+        final CompoundTag saved = serializeNBT();
+        saved.put(GRAVE_RELATIVES, relatives);
+        return saved;
+    }
+
+    /** Restore reciprocal links only with the same person, even if either slot has changed. */
+    public void restoreFamily(final CompoundTag grave)
+    {
+        if (!grave.contains(GRAVE_RELATIVES, Tag.TAG_COMPOUND))
+        {
+            // Old graves have names for parents but only a recyclable slot number for a spouse.
+            // Reconnect children and siblings only where surviving family records corroborate it.
+            restoreLegacyFamily();
+            return;
+        }
+        final CompoundTag relatives = grave.getCompound(GRAVE_RELATIVES);
+        final Map<UUID, CitizenData> alive = new HashMap<>();
+        for (final ICitizenData member : colony.getCitizenManager().getCitizenSnapshot())
+        {
+            if (member instanceof CitizenData relative && relative != this && relative.familyId != null)
+            {
+                alive.put(relative.familyId, relative);
+            }
+        }
+
+        final CitizenData spouse = findRelative(relatives, Integer.toString(partner), alive);
+        partner = 0;
+        if (spouse != null && spouse.getPartner() == null)
+        {
+            spouse.setPartner(id);
+            partner = spouse.id;
+        }
+        children = restoreMembers(children, relatives, alive, false);
+        siblings = restoreMembers(siblings, relatives, alive, true);
+        final CitizenData first = findRelative(relatives, TAG_PARENT_A, alive);
+        final CitizenData second = findRelative(relatives, TAG_PARENT_B, alive);
+        if (first != null) first.addChildren(id);
+        if (second != null) second.addChildren(id);
+        parents = new Tuple<>(first == null ? parents.getA() : first.name, second == null ? parents.getB() : second.name);
+    }
+
+    private boolean namesParent(final String candidate)
+    {
+        return !candidate.isEmpty() && (candidate.equals(parents.getA()) || candidate.equals(parents.getB()));
+    }
+
+    private void restoreLegacyFamily()
+    {
+        final var roster = colony.getCitizenManager();
+        partner = 0;
+        children.removeIf(child -> !(roster.getCivilian(child) instanceof CitizenData relative) || !relative.namesParent(name));
+        siblings.removeIf(sibling -> !(roster.getCivilian(sibling) instanceof CitizenData relative)
+          || (!relative.namesParent(parents.getA()) && !relative.namesParent(parents.getB())));
+        for (final int sibling : siblings) roster.getCivilian(sibling).addSiblings(id);
+        for (final ICitizenData member : roster.getCitizenSnapshot())
+        {
+            if (namesParent(member.getName())) member.addChildren(id);
+        }
+    }
+
+    private Set<Integer> restoreMembers(final Set<Integer> saved, final CompoundTag relatives,
+      final Map<UUID, CitizenData> alive, final boolean sibling)
+    {
+        final Set<Integer> result = new HashSet<>();
+        for (final int old : saved)
+        {
+            final CitizenData relative = findRelative(relatives, Integer.toString(old), alive);
+            if (relative != null)
+            {
+                result.add(relative.id);
+                if (sibling) relative.addSiblings(id);
+            }
+        }
+        return result;
+    }
+
+    @Nullable
+    private static CitizenData findRelative(final CompoundTag references, final String key, final Map<UUID, CitizenData> alive)
+    {
+        return references.hasUUID(key) ? alive.get(references.getUUID(key)) : null;
+    }
+
     @Override
     public void onResurrect()
     {
@@ -1732,30 +1744,32 @@ public class CitizenData implements ICitizenData
     @Override
     public void addSiblings(final Integer... siblings)
     {
-        Collections.addAll(this.siblings, siblings);
+        if (Collections.addAll(this.siblings, siblings)) markDirty(0);
     }
 
     @Override
     public void addChildren(final Integer... children)
     {
-        Collections.addAll(this.children, children);
+        if (Collections.addAll(this.children, children)) markDirty(0);
     }
 
     @Override
     public void setPartner(final int id)
     {
-        this.partner = id;
+        if (id != this.id && partner != id)
+        {
+            this.partner = id;
+            markDirty(0);
+        }
     }
 
     @Override
     public void onDeath(final Integer id)
     {
-        this.children.remove(id);
-        this.siblings.remove(id);
-        if (this.partner.equals(id))
-        {
-            this.partner = 0;
-        }
+        final boolean child = children.remove(id);
+        final boolean sibling = siblings.remove(id);
+        if (partner.equals(id)) setPartner(0);
+        else if (child || sibling) markDirty(0);
     }
 
     @Override

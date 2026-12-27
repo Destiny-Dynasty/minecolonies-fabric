@@ -203,7 +203,11 @@ public class CitizenManager implements ICitizenManager
 
         // Update child state after loading citizen data
         invalidateMembers();
-        for (final ICitizenData member : citizens.values()) onEmploymentChanged(member);
+        for (final ICitizenData member : citizens.values())
+        {
+            if (member instanceof CitizenData resident) resident.validateFamily();
+            onEmploymentChanged(member);
+        }
         colony.updateHasChilds();
     }
 
@@ -350,6 +354,7 @@ public class CitizenManager implements ICitizenManager
 
         final ICitizenData citizenData = deserializeCitizen(compoundNBT);
         citizenData.onResurrect();
+        if (citizenData instanceof CitizenData resident) resident.restoreFamily(compoundNBT);
         citizens.put(citizenData.getId(), citizenData);
         invalidateMembers();
         onEmploymentChanged(citizenData);
@@ -372,6 +377,8 @@ public class CitizenManager implements ICitizenManager
         // IDs are reused. A stale removal must not evict a different citizen.
         if (citizens.get(citizen.getId()) != citizen) return;
         citizens.remove(citizen.getId());
+        // Includes guards and administrative removals. Notify once before recycling this ID.
+        for (final ICitizenData relative : citizens.values()) relative.onDeath(citizen.getId());
         if (citizen.getId() > 0) nextFreeId = Math.min(nextFreeId, citizen.getId());
         employed.remove(citizen.getId());
         invalidateMembers();
@@ -646,7 +653,6 @@ public class CitizenManager implements ICitizenManager
                 citizen.getCitizenMournHandler().removeDeceasedCitizen(data.getName());
                 if (!citizen.getCitizenMournHandler().shouldMourn()) citizen.getCitizenMournHandler().setMourning(false);
             }
-            if (mourn) citizen.onDeath(data.getId());
         }
     }
 
