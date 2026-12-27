@@ -1,5 +1,11 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.entity.animal.Bee;
+import com.minecolonies.api.util.constant.BuildingConstants;
+import com.minecolonies.coremod.entity.ai.citizen.beekeeper.EntityAIWorkBeekeeper;
+import com.minecolonies.coremod.colony.jobs.JobBeekeeper;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingBeekeeper;
 import net.minecraft.world.level.block.LiquidBlock;
 import com.minecolonies.coremod.colony.jobs.JobConcreteMixer;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingConcreteMixer;
@@ -1314,6 +1320,90 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(order.getID() > 0, "Builder order did not receive a persistent id");
         helper.assertTrue(colony.getWorkManager().getWorkOrder(order.getID()) == order,
           "Builder order was not registered in the colony WorkManager");
+        helper.succeed();
+    }
+
+    private record AssignedHerder(IColony colony, IBuilding hut, ICitizenData citizen, AbstractEntityCitizen worker) {}
+
+    private AssignedHerder assignHerder(final GameTestHelper helper, final Block type, final String blueprint)
+    {
+        final AssignedBuilder setup = setupAssignedBuilder(helper);
+        final BlockPos pos = helper.absolutePos(new BlockPos(6, 1, 2));
+        final ServerLevel level = helper.getLevel();
+        level.setBlockAndUpdate(pos, type.defaultBlockState());
+        final TileEntityColonyBuilding hut = (TileEntityColonyBuilding) level.getBlockEntity(pos);
+        hut.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        hut.setBlueprintPath("agriculture/husbandry/" + blueprint + "1.blueprint");
+        hut.setSchematicName(blueprint + "1");
+        final IBuilding building = setup.colony().getBuildingManager().addNewBuilding(hut, level);
+        helper.assertTrue(building != null && building.getBuildingLevel() == 1, "Invalid herder hut " + blueprint);
+        final ICitizenData citizen = setup.citizen();
+        setup.builder().getFirstModuleOccurance(WorkerBuildingModule.class).removeCitizen(citizen);
+        helper.assertTrue(building.getFirstModuleOccurance(WorkerBuildingModule.class).assignCitizen(citizen), "Could not assign " + blueprint);
+        final AbstractEntityCitizen worker = (AbstractEntityCitizen) citizen.getEntity().orElseThrow();
+        worker.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 1.5);
+        for (int slot = 0; slot < worker.getInventoryCitizen().getSlots(); ++slot)
+        {
+            worker.getInventoryCitizen().setStackInSlot(slot, ItemStack.EMPTY);
+        }
+        return new AssignedHerder(setup.colony(), building, citizen, worker);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_apiary", timeoutTicks = 200)
+    public void apiarySharesBeesAndConsumesOnlyAllowedFlowers(final GameTestHelper helper)
+    {
+        final AssignedHerder setup = assignHerder(helper, ModBlocks.blockHutBeekeeper, "apiary");
+        final BuildingBeekeeper hut = (BuildingBeekeeper) setup.hut();
+        final EntityAIWorkBeekeeper ai = setup.citizen().getJob(JobBeekeeper.class).getWorkerAI();
+        final ServerLevel level = helper.getLevel();
+        final BlockPos first = hut.getPosition().east();
+        final BlockPos second = first.east();
+        final BlockPos stale = second.east();
+        level.setBlockAndUpdate(first, Blocks.BEEHIVE.defaultBlockState());
+        level.setBlockAndUpdate(second, Blocks.BEE_NEST.defaultBlockState());
+        level.setBlockAndUpdate(stale, Blocks.CHEST.defaultBlockState());
+        final BlockPos.MutableBlockPos cursor = first.mutable();
+        hut.addHive(cursor);
+        final var snapshot = hut.getHives();
+        hut.addHive(cursor.set(second));
+        hut.addHive(stale);
+        helper.assertTrue(snapshot.size() == 1 && snapshot.contains(first) && hut.getHives() == hut.getHives(), "Hive snapshot changed under iteration");
+
+        final Bee a = helper.spawn(EntityType.BEE, new BlockPos(7, 1, 3));
+        final Bee b = helper.spawn(EntityType.BEE, new BlockPos(8, 1, 3));
+        final var bees = EntityAIWorkBeekeeper.searchForAnimals(level, hut);
+        helper.assertTrue(bees.size() == 2 && bees.contains(a) && bees.contains(b), "Overlapping hives counted a bee more than once");
+        final ItemListModule flowers = hut.getModuleMatching(ItemListModule.class, m -> m.getId().equals(BuildingConstants.BUILDING_FLOWER_LIST));
+        final ItemStorage option = new ItemStorage(new ItemStack(Items.POPPY));
+        flowers.addItem(option);
+        final var inventory = setup.worker().getInventoryCitizen();
+        inventory.setStackInSlot(0, new ItemStack(Items.DANDELION, 5));
+        inventory.setStackInSlot(1, new ItemStack(Items.POPPY));
+        inventory.setStackInSlot(2, new ItemStack(Items.POPPY));
+        ai.resetAI();
+        ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.DECIDE));
+        for (int i = 0; i < 500 && !b.isInLove(); ++i) ai.tick();
+        helper.assertTrue(a.isInLove() && b.isInLove(), "Two distinct adults could not be bred in an overlapping apiary, state=" + ai.getState());
+        helper.assertTrue(!hut.getHives().contains(stale) && hut.getHives().size() == 2, "A non-hive block entity survived validation");
+        helper.assertTrue(inventory.getStackInSlot(0).getCount() == 5 && inventory.getStackInSlot(1).isEmpty() && inventory.getStackInSlot(2).isEmpty()
+          && option.getItemStack().getCount() == 1 && setup.worker().getMainHandItem().isEmpty(), "Breeding consumed the wrong flower or mutated the filter");
+        hut.getSetting(BuildingBeekeeper.MODE).set(BuildingBeekeeper.HONEY);
+        flowers.clearItems();
+        inventory.setStackInSlot(1, new ItemStack(Items.GLASS_BOTTLE));
+        level.setBlockAndUpdate(first, Blocks.BEEHIVE.defaultBlockState().setValue(BlockStateProperties.LEVEL_HONEY, 5));
+        ai.resetAI();
+        ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.DECIDE));
+        for (int i = 0; i < 500 && level.getBlockState(first).getValue(BlockStateProperties.LEVEL_HONEY) != 0; ++i) ai.tick();
+        helper.assertTrue(level.getBlockState(first).getValue(BlockStateProperties.LEVEL_HONEY) == 0
+          && InventoryUtils.getItemCountInItemHandler(inventory, stack -> stack.is(Items.HONEY_BOTTLE)) == 1
+          && InventoryUtils.getItemCountInItemHandler(inventory, stack -> stack.is(Items.GLASS_BOTTLE)) == 0,
+          "Harvest required breeding flowers or consumed the wrong number of bottles, state=" + ai.getState());
+        level.setBlockAndUpdate(first, Blocks.CHEST.defaultBlockState());
+        ai.resetAI();
+        ai.registerTarget(new AIOneTimeEventTarget<>(AIWorkerState.BEEKEEPER_HARVEST));
+        for (int i = 0; i < 250 && hut.getHives().contains(first); ++i) ai.tick();
+        helper.assertTrue(!hut.getHives().contains(first) && hut.getHives().contains(second)
+          && level.getBlockState(first).is(Blocks.CHEST), "Worker harvested a replaced hive");
         helper.succeed();
     }
 

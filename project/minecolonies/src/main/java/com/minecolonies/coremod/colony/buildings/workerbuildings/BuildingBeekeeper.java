@@ -62,7 +62,8 @@ public class BuildingBeekeeper extends AbstractBuilding
     /**
      * List of hives.
      */
-    private Set<BlockPos> hives = new HashSet<>();
+    private final Set<BlockPos> hives = new LinkedHashSet<>();
+    private Set<BlockPos> hiveSnapshot;
 
     /**
      * The abstract constructor of the building.
@@ -105,6 +106,8 @@ public class BuildingBeekeeper extends AbstractBuilding
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
+        hives.clear();
+        hiveSnapshot = null;
         NBTUtils.streamCompound(compound.getList(NbtTagConstants.TAG_HIVES, Tag.TAG_COMPOUND))
           .map(NbtUtils::readBlockPos)
           .forEach(this.hives::add);
@@ -137,7 +140,11 @@ public class BuildingBeekeeper extends AbstractBuilding
      */
     public Set<BlockPos> getHives()
     {
-        return Collections.unmodifiableSet(new HashSet<>(hives));
+        if (hiveSnapshot == null)
+        {
+            hiveSnapshot = Collections.unmodifiableSet(new LinkedHashSet<>(hives));
+        }
+        return hiveSnapshot;
     }
 
     /**
@@ -147,7 +154,11 @@ public class BuildingBeekeeper extends AbstractBuilding
      */
     public void removeHive(final BlockPos pos)
     {
-        hives.remove(pos);
+        if (hives.remove(pos))
+        {
+            hiveSnapshot = null;
+            markDirty();
+        }
     }
 
     /**
@@ -157,7 +168,11 @@ public class BuildingBeekeeper extends AbstractBuilding
      */
     public void addHive(final BlockPos pos)
     {
-        hives.add(pos);
+        if (hives.add(pos.immutable()))
+        {
+            hiveSnapshot = null;
+            markDirty();
+        }
     }
 
     /**
@@ -185,7 +200,7 @@ public class BuildingBeekeeper extends AbstractBuilding
      */
     public static class View extends AbstractBuildingView
     {
-        private Set<BlockPos> hives;
+        private Set<BlockPos> hives = Collections.emptySet();
 
         /**
          * Instantiates the view of the building.
@@ -204,16 +219,17 @@ public class BuildingBeekeeper extends AbstractBuilding
             super.deserialize(buf);
 
             final int hiveCount = buf.readVarInt();
-            this.hives = new HashSet<>();
+            final Set<BlockPos> positions = new LinkedHashSet<>();
             for (int i = 0; i < hiveCount; ++i)
             {
-                this.hives.add(buf.readBlockPos());
+                positions.add(buf.readBlockPos());
             }
+            this.hives = Collections.unmodifiableSet(positions);
         }
 
         public Set<BlockPos> getHives()
         {
-            return Collections.unmodifiableSet(new HashSet<>(hives));
+            return hives;
         }
     }
 

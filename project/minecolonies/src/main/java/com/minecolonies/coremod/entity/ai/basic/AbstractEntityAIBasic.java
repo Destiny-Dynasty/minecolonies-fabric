@@ -1408,13 +1408,41 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
     }
 
     /** Transfer what fits and calculate the shortfall from the actual transfer result. */
-    private int collectAvailable(final Predicate<ItemStack> accepts, final int count)
+    protected final int collectAvailable(final Predicate<ItemStack> accepts, final int count)
     {
         final var inventory = getInventory();
         final int needed = count - InventoryUtils.getItemCountInItemHandler(inventory, accepts);
         if (needed <= 0) return 0;
         return InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandlerWithResult(building, accepts, needed, inventory);
     }
+
+    /** The displayed stack may still refer to a slot replaced during a walk or inventory dump. */
+    protected final boolean consumeHeldItem(final InteractionHand hand)
+    {
+        final InventoryCitizen inventory = getInventory();
+        final int slot = inventory.getHeldItemSlot(hand);
+        final ItemStack held = worker.getItemInHand(hand);
+        if (held.isEmpty() || slot < 0 || slot >= inventory.getSlots() || held != inventory.getStackInSlot(slot))
+        {
+            return false;
+        }
+        if (inventory.shrinkInventoryItem(slot))
+        {
+            worker.setItemInHand(hand, ItemStack.EMPTY);
+        }
+        return true;
+    }
+
+    /** Keep any unexpected remainder in the world, even for integration-provided drops. */
+    protected final void storeOrDrop(final ItemStack stack)
+    {
+        final ItemStack remainder = InventoryUtils.transferItemStackIntoNextBestSlotInItemHandlerWithResult(stack, getInventory());
+        if (!remainder.isEmpty())
+        {
+            worker.spawnAtLocation(remainder);
+        }
+    }
+
 
     /**
      * Requests a list of itemstacks.

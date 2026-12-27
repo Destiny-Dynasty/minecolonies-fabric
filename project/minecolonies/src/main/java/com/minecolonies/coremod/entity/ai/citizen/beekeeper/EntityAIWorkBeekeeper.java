@@ -1,6 +1,7 @@
 package com.minecolonies.coremod.entity.ai.citizen.beekeeper;
 
-import com.google.common.reflect.TypeToken;
+import net.minecraft.world.level.block.state.BlockState;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
 import com.minecolonies.api.colony.requestsystem.requestable.StackList;
 import com.minecolonies.api.compatibility.Compatibility;
@@ -8,7 +9,6 @@ import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.constant.ToolType;
 import com.minecolonies.api.util.constant.translation.RequestSystemTranslationConstants;
 import com.minecolonies.coremod.colony.buildings.modules.ItemListModule;
@@ -18,7 +18,6 @@ import com.minecolonies.coremod.colony.jobs.JobBeekeeper;
 import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIInteract;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -35,7 +34,6 @@ import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.util.constant.BuildingConstants.BUILDING_FLOWER_LIST;
@@ -117,36 +115,10 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
         return 5;
     }
 
-    /**
-     * Checks the beehives/beenests and their surroundings if the maximum number of bees is reached
-     *
-     * @param allBees all bees in the area around the beehives/beenests
-     * @return true if the maximum nuber of bees is reached els false
-     */
-    private boolean hasMaxAnimals(final List<Bee> allBees)
+    private static boolean fullHive(final BlockState state)
     {
-        final int numOfBeesInHive = getBeesInHives();
-        final int numOfAnimals = allBees.size();
-        final int maxAnimals = building.getBuildingLevel() * BEES_PER_LEVEL;
-
-        return (numOfAnimals + numOfBeesInHive) >= maxAnimals;
-    }
-
-    /**
-     * Get the number of bees in assigned hives.
-     *
-     * @return the number of bees in assigned hives.
-     */
-    private int getBeesInHives()
-    {
-        return building
-          .getHives()
-          .stream()
-          .map(world::getBlockEntity)
-          .filter(Objects::nonNull)
-          .map(BeehiveBlockEntity.class::cast)
-          .mapToInt(BeehiveBlockEntity::getOccupantCount)
-          .sum();
+        return state.getBlock() instanceof BeehiveBlock && state.hasProperty(BlockStateProperties.LEVEL_HONEY)
+          && BeehiveBlockEntity.getHoneyLevel(state) >= 5;
     }
 
     /**
@@ -188,215 +160,190 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
         return PREPARING;
     }
 
-    /**
-     * Decides what job the beekeeper should switch to, breeding or harvesting.
-     *
-     * @return The next {@link IAIState} the beekeeper should switch to, after executing this method.
-     */
     private IAIState decideWhatToDo()
     {
-        setDelay(DECIDING_DELAY + (99 / getSecondarySkillLevel() - 1));
-
-        final Set<BlockPos> hives = building.getHives();
-
-        if (hives.isEmpty())
+        setDelay(DECIDING_DELAY + 99 / Math.max(1, getSecondarySkillLevel()) - 1);
+        int occupants = 0;
+        boolean unloaded = false;
+        boolean canHarvest = false;
+        for (final BlockPos pos : building.getHives())
+        {
+            if (!WorldUtil.isBlockLoaded(world, pos))
+            {
+                unloaded = true;
+                continue;
+            }
+            final BlockState state = world.getBlockState(pos);
+            if (!(state.getBlock() instanceof BeehiveBlock))
+            {
+                building.removeHive(pos);
+                continue;
+            }
+            if (world.getBlockEntity(pos) instanceof BeehiveBlockEntity hive)
+            {
+                occupants += hive.getOccupantCount();
+                canHarvest |= fullHive(state);
+            }
+        }
+        if (building.getHives().isEmpty())
         {
             worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(NO_HIVES), ChatPriority.BLOCKING));
             setDelay(NO_HIVES_DELAY);
             return DECIDE;
         }
+        if (canHarvest) return BEEKEEPER_HARVEST;
 
-        ItemListModule flowersModule = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(BUILDING_FLOWER_LIST));
-        if (flowersModule.getList().isEmpty() && building.getSetting(BuildingBeekeeper.BREEDING).getValue())
+        // A missing chunk is not an empty hive. Do not overbreed or remove its assignment.
+        if (unloaded) return DECIDE;
+        final boolean breeding = building.getSetting(BuildingBeekeeper.BREEDING).getValue();
+        final int capacity = building.getBuildingLevel() * BEES_PER_LEVEL - occupants;
+        if (occupants > 0 && (!breeding || capacity < NUM_OF_ANIMALS_TO_BREED + 1))
+        {
+            job.resetCounter();
+            return DECIDE;
+        }
+        final List<Bee> bees = searchForAnimals(world, building);
+        if (bees.isEmpty() && occupants == 0)
+        {
+            job.tickNoBees();
+            if (job.checkForBeeInteraction())
+            {
+                worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(NO_BEES), ChatPriority.BLOCKING));
+            }
+            setDelay(NO_ANIMALS_DELAY);
+            return DECIDE;
+        }
+        job.resetCounter();
+        if (!breeding || bees.size() >= capacity || bees.size() < NUM_OF_ANIMALS_TO_BREED) return DECIDE;
+        final ItemListModule flowers = flowers();
+        if (flowers.getList().isEmpty())
         {
             worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(COM_MINECOLONIES_COREMOD_BEEKEEPER_NOFLOWERS), ChatPriority.BLOCKING));
             setDelay(NO_FLOWERS_DELAY);
             return DECIDE;
         }
 
-        for (BlockPos pos : hives)
+        // The first adult can be on cooldown, isolated or already in love. Find an actual pair.
+        for (int i = 0; i < bees.size(); ++i)
         {
-            if (!(world.getBlockState(pos).getBlock() instanceof BeehiveBlock))
+            final Bee first = bees.get(i);
+            if (!eligible(first)) continue;
+            for (int j = i + 1; j < bees.size(); ++j)
             {
-                building.removeHive(pos);
+                final Bee second = bees.get(j);
+                if (!eligible(second) || (first.isInLove() && second.isInLove()) || first.distanceToSqr(second) > DISTANCE_TO_BREED * DISTANCE_TO_BREED) continue;
+                final int needed = first.isInLove() || second.isInLove() ? 1 : NUM_OF_FLOWERS_TO_BREED;
+                if (!collectFlowers(flowers, needed)) return DECIDE;
+                // Retain only IDs, never unloaded entities. Resume the same pair after walking.
+                firstBee = first.getId();
+                secondBee = second.getId();
+                breedUntil = world.getGameTime() + 20L * TICKS_SECOND;
+                return HERDER_BREED;
             }
         }
-
-        final Optional<BlockPos> hive = building.getHives()
-          .stream()
-          .filter(pos -> BeehiveBlockEntity.getHoneyLevel(world.getBlockState(pos)) >= 5)
-          .findFirst();
-
-        if (hive.isPresent())
-        {
-            return BEEKEEPER_HARVEST;
-        }
-
-        final List<Bee> bees = searchForAnimals(world, building);
-
-        final JobBeekeeper job = worker.getCitizenJobHandler().getColonyJob(JobBeekeeper.class);
-        if (bees.isEmpty())
-        {
-            if (getBeesInHives() <= 0)
-            {
-                job.tickNoBees();
-                if (job.checkForBeeInteraction())
-                {
-                    worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(NO_BEES), ChatPriority.BLOCKING));
-                }
-            }
-            else
-            {
-                job.resetCounter();
-            }
-            setDelay(NO_ANIMALS_DELAY);
-            return DECIDE;
-        }
-        else
-        {
-            job.resetCounter();
-        }
-
-        if (isReadyForBreeding())
-        {
-            return HERDER_BREED;
-        }
-
-        return START_WORKING;
+        return DECIDE;
     }
 
-    /**
-     * Breed some animals together.
-     *
-     * @return The next {@link IAIState}.
-     */
+    private int firstBee;
+    private int secondBee;
+    private long breedUntil;
+
+    private static boolean eligible(final Bee bee)
+    {
+        return bee.isAlive() && !bee.isRemoved() && !bee.hasStung() && !bee.isAngry() && bee.getAge() == 0
+          && (bee.isInLove() || bee.canFallInLove());
+    }
+
     private IAIState breedAnimals()
     {
         setDelay(BREEDING_DELAY);
-
-        final List<Bee> animals = searchForAnimals(world, building);
-
-        final Animal animalOne = animals
-          .stream()
-          .filter(animal -> !animal.isBaby())
-          .findAny()
-          .orElse(null);
-
-        if (animalOne == null)
+        if (world.getGameTime() > breedUntil || !building.getSetting(BuildingBeekeeper.BREEDING).getValue()
+          || !(world.getEntity(firstBee) instanceof Bee first) || !(world.getEntity(secondBee) instanceof Bee second)
+          || first == second || !eligible(first) || !eligible(second) || first.distanceToSqr(second) > DISTANCE_TO_BREED * DISTANCE_TO_BREED
+          || !nearHive(first, building.getHives()) || !nearHive(second, building.getHives()))
         {
             return DECIDE;
         }
-
-        final Animal animalTwo = animals.stream().filter(animal ->
-          {
-              final float range = animal.distanceTo(animalOne);
-              final boolean isAnimalOne = animalOne.equals(animal);
-              return animal.getAge() == 0 && range <= DISTANCE_TO_BREED && !isAnimalOne;
-          }
-        ).findAny().orElse(null);
-
-        if (animalTwo == null)
-        {
-            return DECIDE;
-        }
-
-        if (!equipBreedItem(InteractionHand.MAIN_HAND))
-        {
-            return START_WORKING;
-        }
-
-        breedTwoAnimals(animalOne, animalTwo);
-
+        final ItemListModule flowers = flowers();
+        if (!first.isInLove() && !feed(first, flowers)) return getState();
+        if (!second.isInLove() && !feed(second, flowers)) return getState();
         incrementActionsDoneAndDecSaturation();
         return DECIDE;
     }
 
-    /**
-     * Harvest honey/honeycomb from full beehives.
-     *
-     * @return The next {@link IAIState}.
-     */
+    private boolean feed(final Bee bee, final ItemListModule flowers)
+    {
+        if (walkingToAnimal(bee)) return false;
+        if (!equipFlower(InteractionHand.MAIN_HAND, flowers) || !consumeHeldItem(InteractionHand.MAIN_HAND))
+        {
+            breedUntil = -1;
+            return false;
+        }
+        bee.setInLove(null);
+        worker.swing(InteractionHand.MAIN_HAND);
+        return true;
+    }
+
     private IAIState harvestHoney()
     {
-        final List<BlockPos> hives = building
-          .getHives()
-          .stream()
-          .filter(pos -> BeehiveBlockEntity.getHoneyLevel(world.getBlockState(pos)) >= 5)
-          .collect(Collectors.toList());
-
-        if (hives.isEmpty())
+        for (final BlockPos pos : building.getHives())
         {
-            return DECIDE;
-        }
-        if (building.getHarvestTypes().equals(BuildingBeekeeper.HONEYCOMB) || (building.getHarvestTypes().equals(BuildingBeekeeper.BOTH) && lastHarvestedBottle))
-        {
-            if (!equipTool(InteractionHand.MAIN_HAND, ToolType.SHEARS))
+            if (!WorldUtil.isBlockLoaded(world, pos)) continue;
+            final BlockState state = world.getBlockState(pos);
+            if (!fullHive(state) || !(world.getBlockEntity(pos) instanceof BeehiveBlockEntity hive)) continue;
+            if (walkToBlock(pos)) return getState();
+            final String mode = building.getHarvestTypes();
+            final boolean shear = BuildingBeekeeper.HONEYCOMB.equals(mode) || (BuildingBeekeeper.BOTH.equals(mode) && lastHarvestedBottle);
+            final List<ItemStack> products;
+            if (shear)
             {
+                if (!equipTool(InteractionHand.MAIN_HAND, ToolType.SHEARS)) return PREPARING;
+                products = Compatibility.getCombsFromHive(pos, world, getHoneycombsPerHarvest());
+                if (products.isEmpty()) return DECIDE;
+                for (final ItemStack product : products)
+                {
+                    if (!InventoryUtils.canInsertAll(getInventory(), product)) return INVENTORY_FULL;
+                }
+            }
+            else
+            {
+                if (!equipItem(InteractionHand.MAIN_HAND, new ItemStack(Items.GLASS_BOTTLE))) return PREPARING;
+                final ItemStack honey = new ItemStack(Items.HONEY_BOTTLE, getHoneyBottlesPerHarvest());
+                if (worker.getMainHandItem().getCount() > 1 && !InventoryUtils.canInsertAll(getInventory(), honey)) return INVENTORY_FULL;
+                products = List.of(honey);
+            }
+            final BlockState harvested = state.setValue(BlockStateProperties.LEVEL_HONEY, 0);
+            if (!world.setBlockAndUpdate(pos, harvested)) return DECIDE;
+            if (shear)
+            {
+                worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
+            }
+            else if (!consumeHeldItem(InteractionHand.MAIN_HAND))
+            {
+                if (world.getBlockState(pos) == harvested) world.setBlockAndUpdate(pos, state);
                 return PREPARING;
             }
-        }
-        else
-        {
-            if (!equipItem(InteractionHand.MAIN_HAND, new ItemStack(Items.GLASS_BOTTLE)))
-            {
-                return PREPARING;
-            }
-        }
-        final BlockPos hive = hives.get(0);
-        if (!world.getBlockState(hive).is(BlockTags.BEEHIVES))
-        {
-            building.removeHive(hive);
-            return PREPARING;
-        }
-        if (walkToBlock(hive))
-        {
-            return getState();
-        }
-
-        worker.swing(InteractionHand.MAIN_HAND);
-        final ItemStack itemStack = worker.getMainHandItem();
-        if (!building.getHarvestTypes().equals(BuildingBeekeeper.HONEY) && ItemStackUtils.isTool(itemStack, ToolType.SHEARS))
-        {
-            worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
-
-            for (ItemStack stackItem : Compatibility.getCombsFromHive(hive, world, getHoneycombsPerHarvest()))
-            {
-                InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(stackItem, worker.getItemHandlerCitizen());
-            }
-            world.setBlockAndUpdate(hive, world.getBlockState(hive).setValue(BlockStateProperties.LEVEL_HONEY, 0));
+            for (final ItemStack product : products) storeOrDrop(product);
+            lastHarvestedBottle = !shear;
+            worker.swing(InteractionHand.MAIN_HAND);
             worker.getCitizenExperienceHandler().addExperience(EXP_PER_HARVEST);
-            lastHarvestedBottle = false;
-        }
-        else if (!building.getHarvestTypes().equals(BuildingBeekeeper.HONEYCOMB) && itemStack.getItem() == Items.GLASS_BOTTLE)
-        {
-            int i;
-            for (i = 0; i < getHoneyBottlesPerHarvest() && !itemStack.isEmpty(); i++)
+
+            if (!hive.isRemoved() && (50 - getPrimarySkillLevel() / 99. * 50.) / 100 > worker.getRandom().nextDouble())
             {
-                itemStack.shrink(1);
+                for (final Entity entity : com.minecolonies.fabric.compat.FabricVanillaCompat.releaseAllOccupants(
+                  hive, harvested, BeehiveBlockEntity.BeeReleaseStatus.EMERGENCY))
+                {
+                    if (entity instanceof Bee bee && worker.distanceToSqr(bee) <= 16.0D)
+                    {
+                        bee.setRemainingPersistentAngerTime(400 + worker.getRandom().nextInt(400));
+                        bee.setLastHurtByMob(worker);
+                    }
+                }
             }
-            InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(new ItemStack(Items.HONEY_BOTTLE, i), worker.getItemHandlerCitizen());
-            world.setBlockAndUpdate(hive, world.getBlockState(hive).setValue(BlockStateProperties.LEVEL_HONEY, 0));
-            worker.getCitizenExperienceHandler().addExperience(EXP_PER_HARVEST);
-            lastHarvestedBottle = true;
+            incrementActionsDoneAndDecSaturation();
+            return START_WORKING;
         }
-
-        final int dex = getPrimarySkillLevel();
-        if ((50 - (dex / 99. * 50.)) / 100 > worker.getRandom().nextDouble())
-        {
-            final List<Entity> bees = com.minecolonies.fabric.compat.FabricVanillaCompat.releaseAllOccupants(
-              (BeehiveBlockEntity) world.getBlockEntity(hive), world.getBlockState(hive), BeehiveBlockEntity.BeeReleaseStatus.EMERGENCY);
-            bees.stream()
-              .filter(entity -> entity instanceof Bee)
-              .map(entity -> (Bee) entity)
-              .filter(bee -> worker.position().distanceToSqr(bee.position()) <= 16.0D)
-              .forEach(bee -> {
-                  bee.setRemainingPersistentAngerTime(400 + worker.getRandom().nextInt(400));
-                  bee.setLastHurtByMob(worker);
-              });
-        }
-        incrementActionsDoneAndDecSaturation();
-
-        return START_WORKING;
+        return DECIDE;
     }
 
     /**
@@ -417,65 +364,47 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
         }
     }
 
-    /**
-     * Determines if the beekeeper is ready to start breeding.
-     *
-     * @return whether the beekeeper is ready to start breeding.
-     */
-    private boolean isReadyForBreeding()
+    private ItemListModule flowers()
     {
-        if (!building.getSetting(BuildingBeekeeper.BREEDING).getValue())
+        return building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(BUILDING_FLOWER_LIST));
+    }
+
+    private static boolean allowedFlower(final ItemListModule flowers, final ItemStack stack)
+    {
+        if (!stack.is(ItemTags.FLOWERS)) return false;
+        for (final ItemStorage item : flowers.getList())
         {
-            return false;
+            if (ItemStack.isSameItemSameTags(item.getItemStack(), stack)) return true;
         }
-
-        final ItemListModule flowersModule = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(BUILDING_FLOWER_LIST));
-        final List<Bee> bees = searchForAnimals(world, building);
-
-        final int breedableAnimals = (int) bees.stream().filter(animal -> animal.getAge() == 0).count();
-
-        boolean canBreed = !hasMaxAnimals(bees) && breedableAnimals >= NUM_OF_ANIMALS_TO_BREED;
-        if (canBreed)
-        {
-            int flowerCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), (stack) -> flowersModule.isItemInList(new ItemStorage(stack)))
-                                + InventoryUtils.getCountFromBuilding(building, flowersModule.getList());
-
-            if (flowerCount < NUM_OF_FLOWERS_TO_BREED && !building.hasWorkerOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(StackList.class)))
-            {
-                worker.getCitizenData().createRequestAsync(new StackList(flowersModule.getList().stream()
-                  .map(ItemStorage::getItemStack)
-                  .peek((stack) -> stack.setCount(NUM_OF_WANTED_FLOWERS))
-                  .collect(Collectors.toList()), RequestSystemTranslationConstants.REQUEST_TYPE_FLOWERS, NUM_OF_WANTED_FLOWERS, NUM_OF_FLOWERS_TO_BREED));
-                return false;
-            }
-
-            return flowerCount >= NUM_OF_FLOWERS_TO_BREED;
-        }
-
         return false;
     }
 
-    /**
-     * Breed two animals together!
-     *
-     * @param animalOne the first {@link Animal} to breed.
-     * @param animalTwo the second {@link Animal} to breed.
-     */
-    private void breedTwoAnimals(final Animal animalOne, final Animal animalTwo)
+    private boolean collectFlowers(final ItemListModule flowers, final int needed)
     {
-        final List<Animal> animalsToBreed = new ArrayList<>();
-        animalsToBreed.add(animalOne);
-        animalsToBreed.add(animalTwo);
-
-        for (final Animal animal : animalsToBreed)
+        final int missing = collectAvailable(stack -> allowedFlower(flowers, stack), needed);
+        if (missing == 0) return true;
+        if (building.hasWorkerRequest(worker.getCitizenData(), r -> r.getRequest() instanceof StackList list
+          && list.getStacks().stream().anyMatch(stack -> allowedFlower(flowers, stack)))) return false;
+        final List<ItemStack> options = new ArrayList<>();
+        for (final ItemStorage item : flowers.getList())
         {
-            if (!animal.isInLove() && !walkingToAnimal(animal))
-            {
-                animal.setInLove(null);
-                worker.swing(InteractionHand.MAIN_HAND);
-                InventoryUtils.reduceStackInItemHandler(worker.getInventoryCitizen(), worker.getMainHandItem());
-            }
+            final ItemStack option = item.getItemStack();
+            if (option.is(ItemTags.FLOWERS)) options.add(option.copyWithCount(NUM_OF_WANTED_FLOWERS));
         }
+        if (!options.isEmpty())
+        {
+            worker.getCitizenData().createRequestAsync(new StackList(options, RequestSystemTranslationConstants.REQUEST_TYPE_FLOWERS,
+              NUM_OF_WANTED_FLOWERS - needed + missing, missing));
+        }
+        return false;
+    }
+
+    private boolean equipFlower(final InteractionHand hand, final ItemListModule flowers)
+    {
+        final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(), stack -> allowedFlower(flowers, stack));
+        if (slot < 0) return false;
+        worker.getCitizenItemHandler().setHeldItem(hand, slot);
+        return true;
     }
 
     /**
@@ -487,12 +416,10 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
      */
     public boolean equipTool(final InteractionHand hand, final ToolType toolType)
     {
-        if (getToolSlot(toolType) != -1)
-        {
-            worker.getCitizenItemHandler().setHeldItem(hand, getToolSlot(toolType));
-            return true;
-        }
-        return false;
+        final int slot = getToolSlot(toolType);
+        if (slot < 0) return false;
+        worker.getCitizenItemHandler().setHeldItem(hand, slot);
+        return true;
     }
 
     /**
@@ -522,12 +449,11 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
      */
     public boolean equipItem(final InteractionHand hand, final ItemStack itemStack)
     {
-        if (checkIfRequestForItemExistOrCreateAsync(itemStack))
-        {
-            worker.getCitizenItemHandler().setHeldItem(hand, getItemSlot(itemStack.getItem()));
-            return true;
-        }
-        return false;
+        if (!checkIfRequestForItemExistOrCreateAsync(itemStack)) return false;
+        final int slot = getItemSlot(itemStack.getItem());
+        if (slot < 0) return false;
+        worker.getCitizenItemHandler().setHeldItem(hand, slot);
+        return true;
     }
 
     /**
@@ -538,14 +464,8 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
      */
     public boolean equipBreedItem(final InteractionHand hand)
     {
-        if (checkIfRequestForTagExistOrCreateAsync(ItemTags.FLOWERS, NUM_OF_FLOWERS_TO_BREED))
-        {
-            ItemListModule flowersModule = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(BUILDING_FLOWER_LIST));
-            worker.getCitizenItemHandler()
-              .setHeldItem(hand, InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(), stack -> flowersModule.isItemInList(new ItemStorage(stack))));
-            return true;
-        }
-        return false;
+        final ItemListModule flowers = flowers();
+        return collectFlowers(flowers, NUM_OF_FLOWERS_TO_BREED) && equipFlower(hand, flowers);
     }
 
     /**
@@ -566,18 +486,36 @@ public class EntityAIWorkBeekeeper extends AbstractEntityAIInteract<JobBeekeeper
      */
     public static List<Bee> searchForAnimals(final Level world, final BuildingBeekeeper ownBuilding)
     {
-        if (ownBuilding == null)
+        if (ownBuilding == null || ownBuilding.getHives().isEmpty()) return new ArrayList<>();
+        final Set<BlockPos> hives = ownBuilding.getHives();
+        AABB bounds = new AABB(hives.iterator().next());
+        if (hives.size() == 1)
         {
-            return new ArrayList<>();
+            return world.getEntitiesOfClass(Bee.class, bounds.inflate(HIVE_BEE_RADIUS), Bee::isAlive);
         }
-        return ownBuilding
-          .getHives()
-          .stream()
-          .map(AABB::new)
-          .map(aabb -> aabb.inflate(HIVE_BEE_RADIUS))
-          .map(aabb -> world.getEntitiesOfClass(Bee.class, aabb))
-          .flatMap(Collection::stream)
-          .collect(Collectors.toList());
+        for (final BlockPos hive : hives) bounds = bounds.minmax(new AABB(hive));
+        // Most apiaries have tightly packed hives. Limit the broad phase for distant outliers.
+        if (bounds.getXsize() <= HIVE_BEE_RADIUS && bounds.getYsize() <= HIVE_BEE_RADIUS && bounds.getZsize() <= HIVE_BEE_RADIUS)
+        {
+            return world.getEntitiesOfClass(Bee.class, bounds.inflate(HIVE_BEE_RADIUS), bee -> bee.isAlive() && nearHive(bee, hives));
+        }
+        final Set<Bee> unique = new LinkedHashSet<>();
+        for (final BlockPos hive : hives)
+        {
+            unique.addAll(world.getEntitiesOfClass(Bee.class, new AABB(hive).inflate(HIVE_BEE_RADIUS), Bee::isAlive));
+        }
+        return new ArrayList<>(unique);
+    }
+
+    private static boolean nearHive(final Bee bee, final Set<BlockPos> hives)
+    {
+        final AABB box = bee.getBoundingBox();
+        for (final BlockPos pos : hives)
+        {
+            if (box.intersects(pos.getX() - HIVE_BEE_RADIUS, pos.getY() - HIVE_BEE_RADIUS, pos.getZ() - HIVE_BEE_RADIUS,
+              pos.getX() + 1 + HIVE_BEE_RADIUS, pos.getY() + 1 + HIVE_BEE_RADIUS, pos.getZ() + 1 + HIVE_BEE_RADIUS)) return true;
+        }
+        return false;
     }
 
     private int getHoneyBottlesPerHarvest()

@@ -1,9 +1,9 @@
 package com.minecolonies.coremod.items;
 
+import com.minecolonies.api.colony.permissions.Action;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
-import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.items.IBlockOverlayItem;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.MessageUtils;
@@ -25,7 +25,6 @@ import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
@@ -54,57 +53,47 @@ public class ItemScepterBeekeeper extends AbstractItemMinecolonies implements IB
     @Override
     public InteractionResult useOn(final UseOnContext useContext)
     {
-        // if server world, do nothing
-        if (useContext.getLevel().isClientSide)
+        final BlockPos pos = useContext.getClickedPos();
+        if (useContext.getLevel().isClientSide) return InteractionResult.SUCCESS;
+        if (!(useContext.getPlayer() instanceof ServerPlayer player)) return InteractionResult.FAIL;
+
+        final ItemStack scepter = useContext.getItemInHand();
+        final CompoundTag compound = scepter.getTag();
+        if (compound == null || !compound.contains(TAG_ID) || !compound.contains(TAG_POS)) return InteractionResult.FAIL;
+        final IColony colony = IColonyManager.getInstance().getColonyByWorld(compound.getInt(TAG_ID), useContext.getLevel());
+        if (colony == null || !colony.getPermissions().hasPermission(player, Action.MANAGE_HUTS)
+          || !(colony.getBuildingManager().getBuilding(BlockPosUtil.read(compound, TAG_POS)) instanceof BuildingBeekeeper building))
         {
             return InteractionResult.FAIL;
         }
 
-        final Player player = useContext.getPlayer();
-
-        final ItemStack scepter = useContext.getPlayer().getItemInHand(useContext.getHand());
-        final CompoundTag compound = scepter.getOrCreateTag();
-
-        final IColony colony = IColonyManager.getInstance().getColonyByWorld(compound.getInt(TAG_ID), useContext.getLevel());
-        final BlockPos hutPos = BlockPosUtil.read(compound, TAG_POS);
-        final IBuilding hut = colony.getBuildingManager().getBuilding(hutPos);
-        final BuildingBeekeeper building = (BuildingBeekeeper) hut;
-
-        if (useContext.getLevel().getBlockState(useContext.getClickedPos()).getBlock() instanceof BeehiveBlock)
+        if (!(useContext.getLevel().getBlockState(pos).getBlock() instanceof BeehiveBlock))
         {
-
-            final Collection<BlockPos> positions = building.getHives();
-
-            final BlockPos pos = useContext.getClickedPos();
-            if (positions.contains(pos))
-            {
-                MessageUtils.format(TOOL_BEEHIVE_SCEPTER_REMOVE_HIVE).sendTo(useContext.getPlayer());
-                building.removeHive(pos);
-                SoundUtils.playSoundForPlayer((ServerPlayer) player, SoundEvents.NOTE_BLOCK_BELL.value(), (float) SoundUtils.VOLUME * 2, 0.5f);
-                Network.getNetwork().sendToPlayer(new ColonyViewBuildingViewMessage(building), (ServerPlayer) player);
-            }
-            else
-            {
-                if (positions.size() < building.getMaximumHives())
-                {
-                    MessageUtils.format(TOOL_BEEHIVE_SCEPTER_ADD_HIVE).sendTo(useContext.getPlayer());
-                    building.addHive(pos);
-                    SoundUtils.playSuccessSound(player, player.blockPosition());
-                    Network.getNetwork().sendToPlayer(new ColonyViewBuildingViewMessage(building), (ServerPlayer) player);
-                }
-                if (positions.size() >= building.getMaximumHives())
-                {
-                    MessageUtils.format(TOOL_BEEHIVE_SCEPTER_MAX_HIVES).sendTo(useContext.getPlayer());
-                    player.getInventory().removeItemNoUpdate(player.getInventory().selected);
-                }
-            }
+            player.setItemInHand(useContext.getHand(), ItemStack.EMPTY);
+            return InteractionResult.CONSUME;
+        }
+        if (building.getHives().contains(pos))
+        {
+            building.removeHive(pos);
+            MessageUtils.format(TOOL_BEEHIVE_SCEPTER_REMOVE_HIVE).sendTo(player);
+            SoundUtils.playSoundForPlayer(player, SoundEvents.NOTE_BLOCK_BELL.value(), (float) SoundUtils.VOLUME * 2, 0.5f);
         }
         else
         {
-            player.getInventory().removeItemNoUpdate(player.getInventory().selected);
+            if (building.getHives().size() < building.getMaximumHives())
+            {
+                building.addHive(pos);
+                MessageUtils.format(TOOL_BEEHIVE_SCEPTER_ADD_HIVE).sendTo(player);
+                SoundUtils.playSuccessSound(player, player.blockPosition());
+            }
+            if (building.getHives().size() >= building.getMaximumHives())
+            {
+                MessageUtils.format(TOOL_BEEHIVE_SCEPTER_MAX_HIVES).sendTo(player);
+                player.setItemInHand(useContext.getHand(), ItemStack.EMPTY);
+            }
         }
-
-        return super.useOn(useContext);
+        Network.getNetwork().sendToPlayer(new ColonyViewBuildingViewMessage(building), player);
+        return InteractionResult.CONSUME;
     }
 
     @NotNull
