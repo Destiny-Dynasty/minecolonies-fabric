@@ -193,8 +193,8 @@ public final class ColonyManager implements IColonyManager
                 return;
             }
 
+            colony.getQuestManager().onWorldUnload();
             colony.releaseChunkTickets();
-            if (colony.getEventHandler() != null) MinecraftForge.EVENT_BUS.unregister(colony.getEventHandler());
             cap.deleteColony(id);
             BackUpHelper.markColonyDeleted(colony.getID(), colony.getDimension());
             colony.getImportantMessageEntityPlayers()

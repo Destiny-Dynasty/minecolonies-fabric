@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.quests.objectives;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import net.minecraft.core.BlockPos;
 import com.google.gson.JsonObject;
 import com.minecolonies.api.IMinecoloniesAPI;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -138,72 +140,41 @@ public class BuildBuildingObjectiveTemplate extends DialogueObjectiveTemplateTem
     public IObjectiveInstance startObjective(final IQuestInstance colonyQuest)
     {
         super.startObjective(colonyQuest);
-
+        final var progress = new BuildingProgressInstance(this, 0);
         if (countExisting)
         {
-            checkInitialObjectiveProgress(colonyQuest);
-            final IObjectiveInstance progressToNext = advanceIfFinished(colonyQuest);
-            if (progressToNext != null)
+            for (final IBuilding building : colonyQuest.getColony().getBuildingManager().getBuildings().values())
             {
-                return progressToNext;
+                if (building.getBuildingType() == buildingEntry) progress.record(building.getID(), building.getBuildingLevel(), true);
             }
         }
-
-        if (colonyQuest.getColony() instanceof Colony)
-        {
-            // Only serverside cleanup.
-            colonyQuest.getColony().getBuildingManager().trackBuildingLevelUp(this.buildingEntry, colonyQuest);
-        }
-        return createObjectiveInstance();
+        return progress;
     }
 
-    /**
-     * Upon start, we want to check if the necessary buildings already exist.
-     *
-     * @param colonyQuest the quest instance.
-     */
-    private void checkInitialObjectiveProgress(final IQuestInstance colonyQuest)
+    @Override
+    public void onActivated(final IQuestInstance quest)
     {
-        if (colonyQuest.getCurrentObjectiveInstance() instanceof BuildingProgressInstance progressInstance)
+        if (!(quest.getColony() instanceof Colony colony) || !(quest.getCurrentObjectiveInstance() instanceof BuildingProgressInstance progress)) return;
+        if (progress.isFulfilled())
         {
-            if (qty > 0)
-            {
-                for (final IBuilding building : colonyQuest.getColony().getBuildingManager().getBuildings().values())
-                {
-                    if (building.getBuildingType() == buildingEntry && building.getBuildingLevel() >= lvl)
-                    {
-                        progressInstance.currentProgress++;
-                    }
-                }
-            }
-            else
-            {
-                for (final IBuilding building : colonyQuest.getColony().getBuildingManager().getBuildings().values())
-                {
-                    if (building.getBuildingType() == buildingEntry)
-                    {
-                        progressInstance.currentProgress += building.getBuildingLevel();
-                    }
-                }
-            }
+            advanceIfFinished(quest);
+        }
+        else
+        {
+            colony.getBuildingManager().trackBuildingLevelUp(buildingEntry, quest);
         }
     }
 
-    /**
-     * Advances the quest if finished, does the necessary cleanup as well.
-     *
-     * @param colonyQuest the quest instance.
-     * @return the next quest or null if not finished.
-     */
-    private IObjectiveInstance advanceIfFinished(final IQuestInstance colonyQuest)
+    private void advanceIfFinished(final IQuestInstance quest)
     {
-        final IObjectiveInstance objective = colonyQuest.getCurrentObjectiveInstance();
-        if (objective instanceof BuildingProgressInstance progressInstance && progressInstance.isFulfilled())
+        if (quest.getCurrentObjectiveInstance() instanceof BuildingProgressInstance progress && progress.isFulfilled())
         {
-            cleanupListener(colonyQuest);
-            return colonyQuest.advanceObjective(colonyQuest.getColony().getWorld().getPlayerByUUID(colonyQuest.getAssignedPlayer()), nextObjective);
+            cleanupListener(quest);
+            final var world = quest.getColony().getWorld();
+            if (world == null || world.getServer() == null || quest.getAssignedPlayer() == null) return;
+            final var player = world.getServer().getPlayerList().getPlayer(quest.getAssignedPlayer());
+            if (player != null) quest.advanceObjective(player, nextObjective);
         }
-        return null;
     }
 
     /**
@@ -252,11 +223,7 @@ public class BuildBuildingObjectiveTemplate extends DialogueObjectiveTemplateTem
     @Override
     public void onWorldLoad(final IQuestInstance colonyQuest)
     {
-        super.onWorldLoad(colonyQuest);
-        if (colonyQuest.getColony() instanceof Colony colony && advanceIfFinished(colonyQuest) == null)
-        {
-            colony.getBuildingManager().trackBuildingLevelUp(this.buildingEntry, colonyQuest);
-        }
+        onActivated(colonyQuest);
     }
 
     @Override
@@ -268,29 +235,17 @@ public class BuildBuildingObjectiveTemplate extends DialogueObjectiveTemplateTem
     @Override
     public void onBuildingUpgrade(final IObjectiveInstance progressData, final IQuestInstance colonyQuest, final int level)
     {
-        if (progressData.isFulfilled())
-        {
-            return;
-        }
+        onBuildingUpgrade(progressData, colonyQuest, null, level);
+    }
 
-        if (!(progressData instanceof BuildingProgressInstance buildingProgressInstance))
+    @Override
+    public void onBuildingUpgrade(final IObjectiveInstance progressData, final IQuestInstance colonyQuest, final BlockPos building, final int level)
+    {
+        if (progressData instanceof BuildingProgressInstance progress && progress.template == this && !progress.isFulfilled())
         {
-            return;
+            if (progress.record(building, level, false)) colonyQuest.getColony().markDirty();
+            advanceIfFinished(colonyQuest);
         }
-
-        if (qty > 0)
-        {
-            if (level >= lvl)
-            {
-                buildingProgressInstance.currentProgress++;
-            }
-        }
-        else
-        {
-            buildingProgressInstance.currentProgress++;
-        }
-
-        advanceIfFinished(colonyQuest);
     }
 
     /**
@@ -307,6 +262,21 @@ public class BuildBuildingObjectiveTemplate extends DialogueObjectiveTemplateTem
          * The current progress towards the objective.
          */
         private int currentProgress;
+        private final Long2IntOpenHashMap credited = new Long2IntOpenHashMap();
+
+        private boolean record(final BlockPos position, final int level, final boolean existing)
+        {
+            if (level <= 0 || template.qty > 0 && level < template.lvl) return false;
+            if (position != null)
+            {
+                final long key = position.asLong();
+                final int previous = credited.get(key);
+                if (template.qty > 0 ? previous > 0 : previous >= level) return false;
+                credited.put(key, level);
+            }
+            currentProgress += existing && template.qty <= 0 ? level : 1;
+            return true;
+        }
 
         public BuildingProgressInstance(final BuildBuildingObjectiveTemplate template, final int currentProgress)
         {
@@ -323,7 +293,7 @@ public class BuildBuildingObjectiveTemplate extends DialogueObjectiveTemplateTem
         @Override
         public int getMissingQuantity()
         {
-            return 0;
+            return Math.max(0, (template.qty > 0 ? template.qty : template.lvl) - currentProgress);
         }
 
         @Override
@@ -331,13 +301,24 @@ public class BuildBuildingObjectiveTemplate extends DialogueObjectiveTemplateTem
         {
             final CompoundTag compoundTag = new CompoundTag();
             compoundTag.putInt(TAG_QUANTITY, currentProgress);
+            final long[] credits = new long[credited.size() * 2];
+            int i = 0;
+            for (final var entry : credited.long2IntEntrySet())
+            {
+                credits[i++] = entry.getLongKey();
+                credits[i++] = entry.getIntValue();
+            }
+            if (credits.length > 0) compoundTag.putLongArray("creditedBuildings", credits);
             return compoundTag;
         }
 
         @Override
         public void deserializeNBT(final CompoundTag nbt)
         {
-            this.currentProgress = nbt.getInt(TAG_QUANTITY);
+            this.currentProgress = Math.max(0, nbt.getInt(TAG_QUANTITY));
+            credited.clear();
+            final long[] credits = nbt.getLongArray("creditedBuildings");
+            for (int i = 1; i < credits.length; i += 2) credited.put(credits[i - 1], (int) credits[i]);
         }
     }
 }

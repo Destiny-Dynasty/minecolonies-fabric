@@ -104,11 +104,13 @@ public class DialogueObjectiveTemplateTemplate implements IDialogueObjectiveTemp
     {
         if (target == 0)
         {
-            colonyQuest.getQuestGiver().openDialogue(colonyQuest, colonyQuest.getObjectiveIndex());
+            final var giver = colonyQuest.getQuestGiver();
+            if (giver != null) giver.openDialogue(colonyQuest, colonyQuest.getObjectiveIndex());
         }
         else
         {
-            colonyQuest.getParticipant(target).openDialogue(colonyQuest, colonyQuest.getObjectiveIndex());
+            final var participant = colonyQuest.getParticipant(target);
+            if (participant != null) participant.openDialogue(colonyQuest, colonyQuest.getObjectiveIndex());
         }
         return null;
     }

@@ -33,6 +33,7 @@ public class WindowQuestLogAvailableQuestModule implements WindowQuestLogQuestMo
     public void renderQuestItem(final IQuestInstance quest, final IColonyView colonyView, final Pane row)
     {
         IQuestTemplate questTemplate = IQuestManager.GLOBAL_SERVER_QUESTS.get(quest.getId());
+        if (questTemplate == null || quest.getObjectiveIndex() < 0 || quest.getObjectiveIndex() >= questTemplate.getObjectiveCount()) return;
 
         setText(row, LABEL_QUEST_NAME, Component.translatable(QUEST_LOG_NAME_PREFIX).append(questTemplate.getName()));
         setText(row, LABEL_QUEST_GIVER, Component.translatable(QUEST_LOG_GIVER_PREFIX).append(getQuestGiverName(colonyView, quest)));

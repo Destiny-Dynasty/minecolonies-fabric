@@ -17,7 +17,6 @@ import com.minecolonies.api.colony.managers.interfaces.IRegisteredStructureManag
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.quests.IQuestInstance;
 import com.minecolonies.api.quests.IQuestManager;
-import com.minecolonies.api.quests.IQuestObjectiveTemplate;
 import com.minecolonies.api.tileentities.AbstractTileEntityColonyBuilding;
 import com.minecolonies.api.util.*;
 import com.minecolonies.coremod.MineColonies;
@@ -67,7 +66,7 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     /**
      * Mine block objective tracker.
      */
-    private static final Map<BuildingEntry, List<IQuestInstance>> buildBuildingObjectives = new HashMap<>();
+    private final Map<BuildingEntry, List<IQuestInstance>> buildBuildingObjectives = new HashMap<>();
 
     /**
      * List of building in the colony.
@@ -922,20 +921,18 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     @Override
     public void onBuildingUpgradeComplete(@Nullable final IBuilding building, final int level)
     {
-        if (building != null)
+        if (building == null || building.getColony() != colony) return;
+        colony.getCitizenManager().calculateMaxCitizens();
+        markBuildingsDirty();
+        final var active = buildBuildingObjectives.get(building.getBuildingType());
+        if (active == null) return;
+        for (final var instance : List.copyOf(active))
         {
-            colony.getCitizenManager().calculateMaxCitizens();
-            markBuildingsDirty();
-            if (buildBuildingObjectives.containsKey(building.getBuildingType()))
+            if (instance.getColony() != colony || colony.getQuestManager().getAvailableOrInProgressQuest(instance.getId()) != instance) continue;
+            final var objective = IQuestManager.getObjective(instance.getId(), instance.getObjectiveIndex());
+            if (objective instanceof IBuildingUpgradeObjectiveTemplate buildingTemplate && instance.getCurrentObjectiveInstance() != null)
             {
-                for (final IQuestInstance instance : new ArrayList<>(buildBuildingObjectives.get(building.getBuildingType())))
-                {
-                    final IQuestObjectiveTemplate objective = IQuestManager.GLOBAL_SERVER_QUESTS.get(instance.getId()).getObjective(instance.getObjectiveIndex());
-                    if (objective instanceof IBuildingUpgradeObjectiveTemplate buildingTemplate)
-                    {
-                        buildingTemplate.onBuildingUpgrade(instance.getCurrentObjectiveInstance(), instance, level);
-                    }
-                }
+                buildingTemplate.onBuildingUpgrade(instance.getCurrentObjectiveInstance(), instance, building.getID(), level);
             }
         }
     }
@@ -943,15 +940,16 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     @Override
     public void trackBuildingLevelUp(final @NotNull BuildingEntry buildingEntry, final @NotNull IQuestInstance colonyQuest)
     {
-        final List<IQuestInstance> currentMap = buildBuildingObjectives.getOrDefault(buildingEntry, new ArrayList<>());
-        currentMap.add(colonyQuest);
-        buildBuildingObjectives.put(buildingEntry, currentMap);
+        if (colonyQuest.getColony() != colony) return;
+        final var active = buildBuildingObjectives.computeIfAbsent(buildingEntry, ignored -> new ArrayList<>());
+        if (!active.contains(colonyQuest)) active.add(colonyQuest);
     }
 
     @Override
     public void stopTrackingBuildingLevelUp(final @NotNull BuildingEntry buildingEntry, final @NotNull IQuestInstance colonyQuest)
     {
-        buildBuildingObjectives.getOrDefault(buildingEntry, new ArrayList<>()).remove(colonyQuest);
+        final var active = buildBuildingObjectives.get(buildingEntry);
+        if (active != null && active.remove(colonyQuest) && active.isEmpty()) buildBuildingObjectives.remove(buildingEntry);
     }
 
     @Override

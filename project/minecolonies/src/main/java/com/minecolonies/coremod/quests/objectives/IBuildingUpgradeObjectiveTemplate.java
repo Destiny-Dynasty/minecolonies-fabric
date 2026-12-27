@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.quests.objectives;
 
+import net.minecraft.core.BlockPos;
 import com.minecolonies.api.quests.IObjectiveInstance;
 import com.minecolonies.api.quests.IQuestInstance;
 
@@ -16,4 +17,9 @@ public interface IBuildingUpgradeObjectiveTemplate
      * @param level        reached lvl.
      */
     void onBuildingUpgrade(IObjectiveInstance progressData, final IQuestInstance colonyQuest, final int level);
+
+    default void onBuildingUpgrade(final IObjectiveInstance progressData, final IQuestInstance quest, final BlockPos building, final int level)
+    {
+        onBuildingUpgrade(progressData, quest, level);
+    }
 }

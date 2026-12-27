@@ -1,9 +1,10 @@
 package com.minecolonies.coremod.blocks.huts;
 
-import com.minecolonies.api.MinecoloniesAPIProxy;
+import net.minecraft.resources.ResourceKey;
+import java.util.Map;
+import java.util.WeakHashMap;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.ModBuildings;
 import com.minecolonies.api.colony.buildings.registry.BuildingEntry;
 import com.minecolonies.api.util.InventoryUtils;
@@ -16,7 +17,6 @@ import com.minecolonies.coremod.network.messages.server.OpenTownHallWindowReques
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.player.Player;
@@ -26,13 +26,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import com.minecolonies.fabric.inventory.InvWrapper;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import static com.minecolonies.api.util.constant.TranslationConstants.TOWNHALL_BREAKING_DONE_MESSAGE;
 
@@ -51,79 +49,74 @@ public class BlockHutTownHall extends AbstractBlockHut<BlockHutTownHall>
         super(Properties.of().mapColor(MapColor.WOOD).sound(SoundType.WOOD).strength(HARDNESS, RESISTANCE));
     }
 
-    /**
-     * Progress in % of breaking the townHall.
-     */
-    private int breakProgressOnTownHall = 0;
+    // Blocks are singletons. Two different attackers (or two halls in different
+    // dimensions) must never advance, interrupt or complete each other's siege.
+    private static final class BreakProgress
+    {
+        final ResourceKey<Level> dimension;
+        final BlockPos pos;
+        final int requiredTicks;
+        long lastTick;
+        int ticks;
 
-    /**
-     * Ticks at which townhall breaking started.
-     */
-    private long lastTownHallBreakingTick = 0;
+        BreakProgress(final Level level, final BlockPos pos, final int requiredTicks)
+        {
+            this.dimension = level.dimension();
+            this.pos = pos.immutable();
+            this.requiredTicks = requiredTicks;
+            this.lastTick = level.getGameTime() - 1;
+        }
 
-    /**
-     * Detect if the town-hall break was valid.
-     */
-    private boolean validTownHallBreak = false;
+        boolean matches(final Level level, final BlockPos target)
+        {
+            final long gap = level.getGameTime() - lastTick;
+            return dimension == level.dimension() && pos.equals(target) && gap >= 0 && gap < 10;
+        }
+    }
 
+    private final Map<Player, BreakProgress> attackers = new WeakHashMap<>();
 
     @Override
     public float getDestroyProgress(final BlockState state, @NotNull final Player player, @NotNull final BlockGetter blockReader, @NotNull final BlockPos pos)
     {
-        if(MineColonies.getConfig().getServer().pvp_mode.get() && player.level() instanceof ServerLevel)
+        final float base = super.getDestroyProgress(state, player, blockReader, pos);
+        if (!MineColonies.getConfig().getServer().pvp_mode.get()) return base;
+        if (player.level() instanceof ServerLevel level)
         {
-            final IBuilding building = IColonyManager.getInstance().getBuilding(player.level(), pos);
-            if (building != null && building.getColony().isCoordInColony(player.level(), pos)
-                  && building.getColony().getPermissions().getRank(player).isHostile())
+            final var colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
+            if (colony != null && colony.getPermissions().getRank(player).isHostile())
             {
-                final double localProgress = breakProgressOnTownHall;
-                final double hardness = state.getDestroySpeed(player.level(), pos) * 20.0 * 1.5;
-
-                if (localProgress >= hardness / 10.0 * 9.0 && localProgress <= hardness / 10.0 * 9.0 + 1)
+                BreakProgress progress = attackers.get(player);
+                if (progress == null || !progress.matches(level, pos))
                 {
-                    MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), 90).sendTo(building.getColony()).forAllPlayers();
+                    progress = new BreakProgress(level, pos, Math.max(1, (int) Math.ceil(state.getDestroySpeed(level, pos) * 30.0)));
+                    attackers.put(player, progress);
+                    MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), 100).sendTo(colony).forAllPlayers();
                 }
-                if (localProgress >= hardness / 4.0 * 3.0 && localProgress <= hardness / 4.0 * 3.0 + 1)
+                if (progress.lastTick != level.getGameTime() && progress.ticks < progress.requiredTicks)
                 {
-                    MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), 75).sendTo(building.getColony()).forAllPlayers();
-                }
-                else if (localProgress >= hardness / 2.0 && localProgress <= hardness / 2.0 + 1)
-                {
-                    MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), 50).sendTo(building.getColony()).forAllPlayers();
-                }
-                else if (localProgress >= hardness / 4.0 && localProgress <= hardness / 4.0 + 1)
-                {
-                    MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), 25).sendTo(building.getColony()).forAllPlayers();
-                }
-
-                if (localProgress >= hardness - 1)
-                {
-                    validTownHallBreak = true;
-                }
-
-                if (player.level().getGameTime() - lastTownHallBreakingTick < 10)
-                {
-                    breakProgressOnTownHall++;
+                    progress.lastTick = level.getGameTime();
+                    final int previous = progress.ticks * 100 / progress.requiredTicks;
+                    final int current = ++progress.ticks * 100 / progress.requiredTicks;
+                    final int milestone = current >= 90 ? 90 : current / 25 * 25;
+                    if (previous < milestone)
+                    {
+                        MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), milestone).sendTo(colony).forAllPlayers();
+                    }
                 }
                 else
                 {
-                    MessageUtils.format(TOWNHALL_BREAKING_DONE_MESSAGE, player.getName(), 100).sendTo(building.getColony()).forAllPlayers();
-                    breakProgressOnTownHall = 0;
-                    validTownHallBreak = false;
+                    progress.lastTick = level.getGameTime();
                 }
-                lastTownHallBreakingTick = player.level().getGameTime();
-            }
-            else
-            {
-                validTownHallBreak = true;
             }
         }
-        else if (!MineColonies.getConfig().getServer().pvp_mode.get())
-        {
-            validTownHallBreak = true;
-        }
-        final float def = super.getDestroyProgress(state, player, player.level(), pos);
-        return MineColonies.getConfig().getServer().pvp_mode.get() ? def / 12 : def;
+        return base / 12;
+    }
+
+    public boolean hasCompletedBreak(final Player player, final BlockPos pos)
+    {
+        final BreakProgress progress = attackers.get(player);
+        return progress != null && progress.matches(player.level(), pos) && progress.ticks >= progress.requiredTicks;
     }
 
     @Override
@@ -139,14 +132,7 @@ public class BlockHutTownHall extends AbstractBlockHut<BlockHutTownHall>
         return requirements;
     }
 
-    /**
-     * Getter for the Block's state to breakable.
-     * @return  True if the block is eligible for destruction
-     */
-    public boolean getValidBreak()
-    {
-        return validTownHallBreak;
-    }
+
 
     @NotNull
     @Override

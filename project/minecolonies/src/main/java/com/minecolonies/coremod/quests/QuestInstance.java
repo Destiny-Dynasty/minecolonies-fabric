@@ -62,6 +62,9 @@ public class QuestInstance implements IQuestInstance
      * The player that accepted this.
      */
     private UUID assignedPlayer = null;
+    private IQuestObjectiveTemplate boundObjective;
+    private CompoundTag pendingProgress;
+    private int transitionDepth;
 
     /**
      * Create a new colony quest.
@@ -88,7 +91,8 @@ public class QuestInstance implements IQuestInstance
                 ((ICitizenData) data.getContent()).addQuestParticipation(this);
             }
         }
-        IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID).getObjective(this.objectiveProgress).startObjective(this);
+        boundObjective = IQuestManager.getObjective(questTemplateID, objectiveProgress);
+        if (boundObjective != null) currentObjectiveInstance = boundObjective.startObjective(this);
     }
 
     /**
@@ -114,11 +118,10 @@ public class QuestInstance implements IQuestInstance
     @Override
     public void onStart(final Player player, final IColony colony)
     {
-        // Reset quest timeout on acceptance.
+        if (assignedPlayer != null || player == null || colony != this.colony) return;
+        if (colony.getQuestManager().getAvailableOrInProgressQuest(getId()) != this || !colony.getQuestManager().attemptAcceptQuest(getId(), player)) return;
         assignmentStart = colony.getDay();
         assignedPlayer = player.getUUID();
-        colony.getQuestManager().attemptAcceptQuest(this.getId(), player);
-        // activeEffects.addAll(type.createEffectsFor(this));
     }
 
     @Override
@@ -148,7 +151,9 @@ public class QuestInstance implements IQuestInstance
                 return false;
             }
         }
-        return colony.getDay() - assignmentStart < IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID).getQuestTimeout();
+        final var template = IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID);
+        return template != null && objectiveProgress >= 0 && objectiveProgress < template.getObjectiveCount()
+          && colony.getDay() - assignmentStart < template.getQuestTimeout();
     }
 
     @Override
@@ -160,6 +165,7 @@ public class QuestInstance implements IQuestInstance
     @Override
     public void onDeletion()
     {
+        if (colony.getQuestManager().getAvailableOrInProgressQuest(getId()) != this) return;
         if (questGiver != Integer.MIN_VALUE && colony.getCitizenManager().getCivilian(questGiver) != null)
         {
             colony.getCitizenManager().getCivilian(questGiver).onQuestDeletion(this.getId());
@@ -173,11 +179,7 @@ public class QuestInstance implements IQuestInstance
             }
         }
 
-        final IQuestTemplate instance = IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID);
-        if (instance != null && instance.getObjective(this.objectiveProgress) != null)
-        {
-            instance.getObjective(this.objectiveProgress).onCancellation(this);
-        }
+        detach();
         colony.getQuestManager().deleteQuest(this.questTemplateID);
     }
 
@@ -190,9 +192,34 @@ public class QuestInstance implements IQuestInstance
     @Override
     public void onWorldLoad()
     {
-        if (currentObjectiveInstance != null)
+        final var objective = IQuestManager.getObjective(questTemplateID, objectiveProgress);
+        if (boundObjective == objective && objective != null) return;
+        detach();
+        if (currentObjectiveInstance != null) pendingProgress = currentObjectiveInstance.serializeNBT();
+        currentObjectiveInstance = null;
+        if (objective == null) return;
+        restoreProgress(objective);
+        boundObjective = objective;
+        if (assignedPlayer != null) objective.onWorldLoad(this);
+    }
+
+    void detach()
+    {
+        if (boundObjective != null)
         {
-            IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID).getObjective(this.objectiveProgress).onWorldLoad(this);
+            final var previous = boundObjective;
+            boundObjective = null;
+            previous.onCancellation(this);
+        }
+    }
+
+    private void restoreProgress(final IQuestObjectiveTemplate objective)
+    {
+        currentObjectiveInstance = objective.createObjectiveInstance();
+        if (currentObjectiveInstance != null && pendingProgress != null)
+        {
+            currentObjectiveInstance.deserializeNBT(pendingProgress);
+            pendingProgress = null;
         }
     }
 
@@ -200,39 +227,45 @@ public class QuestInstance implements IQuestInstance
     public IObjectiveInstance advanceObjective(final Player player, final int nextObjective)
     {
         final IQuestTemplate questData = IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID);
-        final IQuestObjectiveTemplate questObjectiveTemplate = questData.getObjective(this.objectiveProgress);
+        final var objective = IQuestManager.getObjective(questTemplateID, objectiveProgress);
+        if (objective == null || questData == null || player == null || nextObjective < -1
+              || transitionDepth >= questData.getObjectiveCount()
+              || colony.getQuestManager().getAvailableOrInProgressQuest(getId()) != this) return null;
+        if (assignedPlayer == null && objectiveProgress == 0) onStart(player, colony);
+        if (!player.getUUID().equals(assignedPlayer)) return null;
 
-        // Always when advancing an objective, get the rewards from the current objective.
-        final List<Integer> rewards = questObjectiveTemplate.getRewardUnlocks();
-        if(!rewards.isEmpty())
+        ++transitionDepth;
+        try
         {
-            questData.unlockQuestRewards(colony, player, this, rewards);
-        }
+            final List<Integer> rewards = objective.getRewardUnlocks();
+            if (!rewards.isEmpty()) questData.unlockQuestRewards(colony, player, this, rewards);
 
-        colony.markDirty();
-        if (nextObjective == -1)
-        {
-            this.onCompletion();
-            return null;
+            colony.markDirty();
+            detach();
+            pendingProgress = null;
+            currentObjectiveInstance = null;
+            if (nextObjective == -1 || nextObjective >= questData.getObjectiveCount())
+            {
+                onCompletion();
+                return null;
+            }
+            objectiveProgress = nextObjective;
+            boundObjective = questData.getObjective(objectiveProgress);
+            currentObjectiveInstance = boundObjective.startObjective(this);
+            boundObjective.onActivated(this);
+            return currentObjectiveInstance;
         }
-
-        if (this.objectiveProgress == 0)
+        finally
         {
-            this.onStart(player, getColony());
+            --transitionDepth;
         }
-        this.objectiveProgress = nextObjective;
-        if (this.objectiveProgress >= questData.getObjectiveCount())
-        {
-            this.onCompletion();
-            return null;
-        }
-        currentObjectiveInstance = questData.getObjective(this.objectiveProgress).startObjective(this);
-        return currentObjectiveInstance;
     }
 
     @Override
     public void onCompletion()
     {
+        if (colony.getQuestManager().getAvailableOrInProgressQuest(getId()) != this) return;
+        detach();
         colony.getQuestManager().completeQuest(this.getId());
         final ICitizenData questGiverData = colony.getCitizenManager().getCivilian(questGiver);
         if (questGiverData != null)
@@ -249,11 +282,12 @@ public class QuestInstance implements IQuestInstance
             }
         }
 
-        final Player player = colony.getWorld().getPlayerByUUID(assignedPlayer);
+        if (assignedPlayer == null || colony.getWorld() == null || colony.getWorld().getServer() == null) return;
+        final Player player = colony.getWorld().getServer().getPlayerList().getPlayer(assignedPlayer);
         if (player != null)
         {
             final IQuestTemplate questData = IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID);
-            player.sendSystemMessage(Component.translatable("com.minecolonies.coremod.quest.completed", questData.getName()));
+            if (questData != null) player.sendSystemMessage(Component.translatable("com.minecolonies.coremod.quest.completed", questData.getName()));
         }
     }
 
@@ -276,6 +310,10 @@ public class QuestInstance implements IQuestInstance
         {
             compoundNBT.put(TAG_OBJECTIVE, this.currentObjectiveInstance.serializeNBT());
         }
+        else if (pendingProgress != null)
+        {
+            compoundNBT.put(TAG_OBJECTIVE, pendingProgress.copy());
+        }
 
         if (assignedPlayer != null)
         {
@@ -288,28 +326,21 @@ public class QuestInstance implements IQuestInstance
     @Override
     public void deserializeNBT(final CompoundTag nbt)
     {
+        detach();
         questTemplateID = new ResourceLocation(nbt.getString(TAG_ID));
         assignmentStart = nbt.getInt(TAG_ASSIGN_START);
         objectiveProgress = nbt.getInt(TAG_PROGRESS);
         questGiver = nbt.getInt(TAG_QUEST_GIVER);
-
-        final ListTag participantList = nbt.getList(TAG_PARTICIPANTS, Tag.TAG_INT);
-        for (final Tag tag : participantList)
+        questParticipants.clear();
+        for (final Tag tag : nbt.getList(TAG_PARTICIPANTS, Tag.TAG_INT))
         {
             questParticipants.add(((IntTag) tag).getAsInt());
         }
-
-        if (nbt.contains(TAG_OBJECTIVE))
-        {
-            final IObjectiveInstance data = IQuestManager.GLOBAL_SERVER_QUESTS.get(questTemplateID).getObjective(objectiveProgress).createObjectiveInstance();
-            data.deserializeNBT(nbt.getCompound(TAG_OBJECTIVE));
-            this.currentObjectiveInstance = data;
-        }
-
-        if (nbt.contains(TAG_PLAYER))
-        {
-            assignedPlayer = nbt.getUUID(TAG_PLAYER);
-        }
+        assignedPlayer = nbt.hasUUID(TAG_PLAYER) ? nbt.getUUID(TAG_PLAYER) : null;
+        currentObjectiveInstance = null;
+        pendingProgress = nbt.contains(TAG_OBJECTIVE, Tag.TAG_COMPOUND) ? nbt.getCompound(TAG_OBJECTIVE).copy() : null;
+        final var objective = IQuestManager.getObjective(questTemplateID, objectiveProgress);
+        if (objective != null && pendingProgress != null) restoreProgress(objective);
     }
 
     @Override
@@ -321,7 +352,7 @@ public class QuestInstance implements IQuestInstance
     @Override
     public IQuestParticipant getParticipant(final int target)
     {
-        return colony.getCitizenManager().getCivilian(questParticipants.get(target-1));
+        return target > 0 && target <= questParticipants.size() ? colony.getCitizenManager().getCivilian(questParticipants.get(target - 1)) : null;
     }
 
     @Override

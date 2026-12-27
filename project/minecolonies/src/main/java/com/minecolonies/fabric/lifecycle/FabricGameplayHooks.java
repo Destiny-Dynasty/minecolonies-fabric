@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.lifecycle;
 
+import com.minecolonies.coremod.event.QuestObjectiveEventHandler;
 import com.minecolonies.coremod.event.EventHandler;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import com.minecolonies.fabric.common.MinecraftForge;
@@ -27,10 +28,8 @@ import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -65,6 +64,10 @@ public final class FabricGameplayHooks
         UseEntityCallback.EVENT.register(FabricGameplayHooks::onUseEntity);
         AttackEntityCallback.EVENT.register(FabricGameplayHooks::onAttackEntity);
         PlayerBlockBreakEvents.BEFORE.register(FabricGameplayHooks::onBeforeBlockBreak);
+        PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
+            EventHandler.onBlockBroken(level, pos, state, blockEntity);
+            QuestObjectiveEventHandler.onBlockBroken(state.getBlock(), player);
+        });
 
         ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register(FabricGameplayHooks::onPlayerChangedDimension);
         ServerPlayerEvents.AFTER_RESPAWN.register(EventHandler::onPlayerRespawn);
@@ -79,39 +82,14 @@ public final class FabricGameplayHooks
         final PlayerInteractEvent.RightClickBlock event = new PlayerInteractEvent.RightClickBlock(player, level, hand, stack, hit);
         MinecraftForge.EVENT_BUS.post(event);
 
-        InteractionResult result = interactionResult(event);
-        if (result != InteractionResult.PASS)
-        {
-            return result;
-        }
+        return interactionResult(event);
+    }
 
-        // Forge's EntityPlaceEvent is emitted after a valid placement context
-        // is established.  Fabric has no matching 1.20.1 callback, so use the
-        // same placement context here before vanilla performs the placement.
-        if (!level.isClientSide() && stack.getItem() instanceof BlockItem blockItem)
-        {
-            final BlockPlaceContext placementContext = new BlockPlaceContext(player, hand, stack, hit);
-            final BlockState placedState = placementContext.canPlace()
-              ? blockItem.getBlock().getStateForPlacement(placementContext)
-              : null;
-            if (placedState != null)
-            {
-                // BlockPlaceContext.getClickedPos() already resolves the
-                // replace-vs-adjacent placement position. Do not offset it a
-                // second time, otherwise colony permission checks target the
-                // wrong block for ordinary placement.
-                final BlockPos placedPos = placementContext.getClickedPos();
-                final BlockEvent.EntityPlaceEvent placeEvent = new BlockEvent.EntityPlaceEvent(
-                  BlockSnapshot.create(level.dimension(), level, placedPos), placedState, player);
-                MinecraftForge.EVENT_BUS.post(placeEvent);
-                if (placeEvent.isCanceled() || placeEvent.getResult() == Event.Result.DENY)
-                {
-                    return InteractionResult.FAIL;
-                }
-            }
-        }
-
-        return InteractionResult.PASS;
+    /** The actual block state and target chosen by vanilla or the build tool, before changing the level. */
+    public static boolean allowsPlacement(final Level level, final Player player, final BlockPos pos, final BlockState state)
+    {
+        final BlockEvent.EntityPlaceEvent event = new BlockEvent.EntityPlaceEvent(BlockSnapshot.create(level.dimension(), level, pos), state, player);
+        return !MinecraftForge.EVENT_BUS.post(event) && event.getResult() != Event.Result.DENY;
     }
 
     private static InteractionResultHolder<ItemStack> onUseItem(final Player player, final Level level, final InteractionHand hand)
@@ -185,7 +163,7 @@ public final class FabricGameplayHooks
 
     private static void onLivingDeath(final LivingEntity entity, final net.minecraft.world.damagesource.DamageSource source)
     {
-        MinecraftForge.EVENT_BUS.post(new LivingDeathEvent(entity));
+        MinecraftForge.EVENT_BUS.post(new LivingDeathEvent(entity, source));
     }
 
     /**

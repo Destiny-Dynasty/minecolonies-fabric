@@ -2,7 +2,6 @@ package com.minecolonies.coremod.colony.interactionhandling;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import com.minecolonies.api.quests.IQuestTemplate;
 import com.minecolonies.api.quests.IDialogueObjectiveTemplate;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.ICitizen;
@@ -104,16 +103,13 @@ public class QuestDialogueInteraction extends StandardInteraction
     @Override
     public void onServerResponseTriggered(final int responseId, final Player player, final ICitizenData data)
     {
-        if (colonyQuest == null)
-        {
-            colonyQuest = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
-        }
+        if (!resolveCurrentQuest(player, data)) return;
         if (currentElement != null && colonyQuest != null)
         {
             final IQuestDialogueAnswer result = this.currentElement.getOptionResult(responseId);
             if (result instanceof IFinalQuestDialogueAnswer)
             {
-                ((IFinalQuestDialogueAnswer) result).applyToQuest(player, data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId));
+                ((IFinalQuestDialogueAnswer) result).applyToQuest(player, colonyQuest);
                 if (!(result instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer))
                 {
                     finished = true;
@@ -167,9 +163,11 @@ public class QuestDialogueInteraction extends StandardInteraction
     public void onOpened(final Player player)
     {
         super.onOpened(player);
-        if (colonyQuest == null && citizen != null)
+        if (citizen != null && citizen.getColony() != null)
         {
             colonyQuest = citizen.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
+            startElement = findDialogue();
+            currentElement = startElement;
         }
     }
 
@@ -263,11 +261,26 @@ public class QuestDialogueInteraction extends StandardInteraction
         this.finished = compoundNBT.getBoolean(TAG_FINISHED);
     }
 
+    protected boolean resolveCurrentQuest(final Player player, final ICitizenData data)
+    {
+        if (finished || data == null || player == null) return false;
+        final var current = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
+        if (current == null || current.getObjectiveIndex() != index || colonyQuest != null && colonyQuest != current
+              || current.getAssignedPlayer() != null && !player.getUUID().equals(current.getAssignedPlayer())) return false;
+        final var dialogue = findDialogue();
+        if (dialogue == null) return false;
+        if (dialogue != startElement)
+        {
+            startElement = dialogue;
+            currentElement = dialogue;
+        }
+        colonyQuest = current;
+        return true;
+    }
+
     private IDialogueObjectiveTemplate.DialogueElement findDialogue()
     {
-        final IQuestTemplate template = IQuestManager.GLOBAL_SERVER_QUESTS.get(questId);
-        if (template == null || index < 0 || index >= template.getObjectiveCount()) return null;
-        return template.getObjective(index) instanceof IDialogueObjectiveTemplate dialogue ? dialogue.getDialogueTree() : null;
+        return IQuestManager.getObjective(questId, index) instanceof IDialogueObjectiveTemplate dialogue ? dialogue.getDialogueTree() : null;
     }
 
     @Override

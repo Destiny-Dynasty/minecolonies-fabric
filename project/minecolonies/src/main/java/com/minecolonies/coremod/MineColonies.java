@@ -1,5 +1,6 @@
 package com.minecolonies.coremod;
 
+import com.minecolonies.coremod.colony.permissions.ColonyPermissionEventHandler;
 import com.ldtteam.structurize.storage.SurvivalBlueprintHandlers;
 import com.ldtteam.structurize.util.LanguageHandler;
 import com.minecolonies.api.advancements.AdvancementTriggers;
@@ -120,6 +121,7 @@ public class MineColonies
         Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(EventHandler.class);
         Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(FMLEventHandler.class);
         Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(QuestObjectiveEventHandler.class);
+        Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(ColonyPermissionEventHandler.class);
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> { Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(ClientEventHandler.class); });
         Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(DataPackSyncEventHandler.ServerEvents.class);
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> { Mod.EventBusSubscriber.Bus.FORGE.bus().get().register(DataPackSyncEventHandler.ClientEvents.class); });

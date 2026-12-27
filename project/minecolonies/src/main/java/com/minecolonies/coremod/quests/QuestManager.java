@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.quests;
 
+import com.minecolonies.coremod.quests.objectives.IBuildingUpgradeObjectiveTemplate;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.quests.FinishedQuest;
 import com.minecolonies.api.quests.IQuestInstance;
@@ -88,18 +89,10 @@ public class QuestManager implements IQuestManager
     @Override
     public void completeQuest(final ResourceLocation questId)
     {
-        if (inProgressQuests.containsKey(questId))
-        {
-            inProgressQuests.remove(questId);
-            finishedQuests.put(questId, finishedQuests.getOrDefault(questId, 0) + 1);
-        }
-        else if (availableQuests.containsKey(questId))
-        {
-            // When a player short-cut quits a job without accepting it. (E.g. been there, done that options).
-            availableQuests.remove(questId);
-            finishedQuests.put(questId, finishedQuests.getOrDefault(questId, 0) + 1);
-        }
-
+        final var quest = getAvailableOrInProgressQuest(questId);
+        if (quest == null) return;
+        deleteQuest(questId);
+        finishedQuests.merge(questId, 1, Integer::sum);
         finishedQuestsCache = null;
     }
 
@@ -137,21 +130,27 @@ public class QuestManager implements IQuestManager
             }
         }
 
-        for (final Map.Entry<ResourceLocation, IQuestInstance> availableQuest : new ArrayList<>(availableQuests.entrySet()))
-        {
-            if (!GLOBAL_SERVER_QUESTS.containsKey(availableQuest.getKey()) || !availableQuest.getValue().isValid(colony))
-            {
-                availableQuest.getValue().onDeletion();
-                this.availableQuests.remove(availableQuest.getKey());
-            }
-        }
+        validateQuests(availableQuests);
+        validateQuests(inProgressQuests);
+    }
 
-        for (final Map.Entry<ResourceLocation, IQuestInstance> inProgressQuest : new ArrayList<>(inProgressQuests.entrySet()))
+    private void validateQuests(final Map<ResourceLocation, IQuestInstance> quests)
+    {
+        if (quests.isEmpty()) return;
+        for (final var quest : List.copyOf(quests.values()))
         {
-            if (!GLOBAL_SERVER_QUESTS.containsKey(inProgressQuest.getKey()) || !inProgressQuest.getValue().isValid(colony))
+            // Removing a data pack must not erase an otherwise valid save.
+            final var objective = IQuestManager.getObjective(quest.getId(), quest.getObjectiveIndex());
+            if (objective == null) continue;
+            if (!quest.isValid(colony))
             {
-                inProgressQuest.getValue().onDeletion();
-                this.inProgressQuests.remove(inProgressQuest.getKey());
+                quest.onDeletion();
+            }
+            else if (objective instanceof IBuildingUpgradeObjectiveTemplate
+                  && quest.getCurrentObjectiveInstance() != null && quest.getCurrentObjectiveInstance().isFulfilled())
+            {
+                // A building finished while the assignee was offline. Apply rewards once they are back.
+                objective.onActivated(quest);
             }
         }
     }
@@ -159,8 +158,11 @@ public class QuestManager implements IQuestManager
     @Override
     public void deleteQuest(final ResourceLocation questID)
     {
-        this.availableQuests.remove(questID);
-        this.inProgressQuests.remove(questID);
+        final var quest = getAvailableOrInProgressQuest(questID);
+        if (quest instanceof QuestInstance active) active.detach();
+        availableQuests.remove(questID);
+        inProgressQuests.remove(questID);
+        colony.markDirty();
     }
 
     @Override
@@ -172,10 +174,16 @@ public class QuestManager implements IQuestManager
     @Override
     public void onWorldLoad()
     {
-        for (final IQuestInstance colonyQuest : inProgressQuests.values())
-        {
-            colonyQuest.onWorldLoad();
-        }
+        finishedQuestsCache = null;
+        for (final var quest : List.copyOf(availableQuests.values())) quest.onWorldLoad();
+        for (final var quest : List.copyOf(inProgressQuests.values())) quest.onWorldLoad();
+    }
+
+    @Override
+    public void onWorldUnload()
+    {
+        for (final var quest : availableQuests.values()) if (quest instanceof QuestInstance active) active.detach();
+        for (final var quest : inProgressQuests.values()) if (quest instanceof QuestInstance active) active.detach();
     }
 
     @Override
@@ -235,6 +243,7 @@ public class QuestManager implements IQuestManager
     @Override
     public void deserializeNBT(final CompoundTag nbt)
     {
+        onWorldUnload();
         final Map<ResourceLocation, IQuestInstance> localAvailableQuests = new HashMap<>();
         final ListTag availableListTag = nbt.getList(TAG_AVAILABLE, Tag.TAG_COMPOUND);
         for (final Tag element : availableListTag)
@@ -282,13 +291,23 @@ public class QuestManager implements IQuestManager
     @Override
     public List<IQuestInstance> getAvailableQuests()
     {
-        return new ArrayList<>(availableQuests.values());
+        final List<IQuestInstance> visible = new ArrayList<>();
+        for (final var quest : availableQuests.values())
+        {
+            if (IQuestManager.getObjective(quest.getId(), quest.getObjectiveIndex()) != null) visible.add(quest);
+        }
+        return visible;
     }
 
     @Override
     public List<IQuestInstance> getInProgressQuests()
     {
-        return new ArrayList<>(inProgressQuests.values());
+        final List<IQuestInstance> visible = new ArrayList<>();
+        for (final var quest : inProgressQuests.values())
+        {
+            if (IQuestManager.getObjective(quest.getId(), quest.getObjectiveIndex()) != null) visible.add(quest);
+        }
+        return visible;
     }
 
     @Override
@@ -300,7 +319,7 @@ public class QuestManager implements IQuestManager
             for (Map.Entry<ResourceLocation, Integer> entry : finishedQuests.entrySet())
             {
                 IQuestTemplate template = GLOBAL_SERVER_QUESTS.get(entry.getKey());
-                data.add(new FinishedQuest(template, entry.getValue()));
+                if (template != null) data.add(new FinishedQuest(template, entry.getValue()));
             }
             finishedQuestsCache = Collections.unmodifiableList(data);
         }

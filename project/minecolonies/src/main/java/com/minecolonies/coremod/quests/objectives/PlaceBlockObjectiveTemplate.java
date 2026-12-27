@@ -143,7 +143,9 @@ public class PlaceBlockObjectiveTemplate extends DialogueObjectiveTemplateTempla
             return;
         }
 
-        ((BlockPlacementProgressInstance) blockPlacementProgressData).currentProgress++;
+        if (!(blockPlacementProgressData instanceof BlockPlacementProgressInstance progress) || progress.template != this) return;
+        progress.currentProgress++;
+        colonyQuest.getColony().markDirty();
         if (blockPlacementProgressData.isFulfilled())
         {
             cleanupListener(colonyQuest);

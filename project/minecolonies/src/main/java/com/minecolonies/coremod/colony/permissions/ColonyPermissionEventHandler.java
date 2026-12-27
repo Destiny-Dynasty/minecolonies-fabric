@@ -1,15 +1,16 @@
 package com.minecolonies.coremod.colony.permissions;
 
+import java.util.WeakHashMap;
+import net.minecraft.server.level.ServerLevel;
+import com.minecolonies.fabric.capability.CapabilityHooks;
+import com.minecolonies.api.util.WorldUtil;
 import com.ldtteam.structurize.items.ItemScanTool;
 import com.minecolonies.api.blocks.AbstractBlockHut;
-import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.permissions.Action;
 import com.minecolonies.api.colony.permissions.Explosions;
 import com.minecolonies.api.colony.permissions.PermissionEvent;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
-import com.minecolonies.api.entity.mobs.AbstractEntityRaiderMob;
 import com.minecolonies.api.items.ModTags;
 import com.minecolonies.api.util.EntityUtils;
 import com.minecolonies.api.util.ItemStackUtils;
@@ -23,13 +24,10 @@ import com.minecolonies.coremod.colony.jobs.AbstractJobGuard;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.tags.DamageTypeTags;
-import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.animal.horse.Llama;
@@ -53,12 +51,7 @@ import com.minecolonies.fabric.event.SubscribeEvent;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.TranslationConstants.PERMISSION_DENIED;
 
@@ -75,7 +68,7 @@ public class ColonyPermissionEventHandler
     /**
      * The last time the player was notified about not having permission.
      */
-    private Map<UUID, Long> lastPlayerNotificationTick = new HashMap<>();
+    private final Map<Player, Long> lastPlayerNotificationTick = new WeakHashMap<>();
 
     /**
      * Create this EventHandler.
@@ -88,58 +81,38 @@ public class ColonyPermissionEventHandler
     }
 
     /**
-     * BlockEvent.PlaceEvent handler.
-     *
-     * @param event BlockEvent.PlaceEvent
+     * One listener per event type. Read the actual loaded claim once, not every
+     * colony in every dimension. Never generate a chunk while resolving an event.
      */
-    @SubscribeEvent
-    public void on(final BlockEvent.EntityPlaceEvent event)
+    @Nullable
+    private static ColonyPermissionEventHandler owner(final LevelAccessor world, final BlockPos pos)
     {
-        final Action action = event.getPlacedBlock().getBlock() instanceof AbstractBlockHut ? Action.PLACE_HUTS : Action.PLACE_BLOCKS;
-        if (MineColonies.getConfig().getServer().enableColonyProtection.get() && checkBlockEventDenied(event.getLevel(),
-          event.getPos(),
-          event.getEntity(),
-          event.getPlacedBlock(),
-          action))
-        {
-            cancelEvent(event, event.getEntity(), colony, action, event.getPos());
-        }
+        if (!(world instanceof ServerLevel level)) return null;
+        final var chunk = WorldUtil.getLoadedChunk(level.getChunkSource(), pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null) return null;
+        final int id = CapabilityHooks.getOwningColony(chunk);
+        return id == 0 ? null : handler(level, id);
     }
 
-    /**
-     * This method returns TRUE if this event should be denied.
-     *
-     * @param worldIn    the world to check in
-     * @param posIn      the block to check
-     * @param entity     the player who tries
-     * @param blockState the state that block is in
-     * @param action     the action that was performed on the position
-     * @return true if canceled
-     */
-    private boolean checkBlockEventDenied(
-      final LevelAccessor worldIn, final BlockPos posIn, final Entity entity, final BlockState blockState,
-      final Action action)
+    @Nullable
+    private static ColonyPermissionEventHandler handler(final Level level, final int id)
     {
-        if (entity instanceof Player)
-        {
-            @NotNull final Player player = EntityUtils.getPlayerOfFakePlayer((Player) entity, entity.level());
-            if (colony.isCoordInColony(entity.level(), posIn))
-            {
-                if (blockState.getBlock() instanceof AbstractBlockHut
-                      && colony.getPermissions().hasPermission(player, action))
-                {
-                    return false;
-                }
+        return IColonyManager.getInstance().getColonyByWorld(id, level) instanceof Colony target
+          && target.getWorld() == level ? target.getEventHandler() : null;
+    }
 
-                return !colony.getPermissions().hasPermission(player, action);
-            }
+    @SubscribeEvent
+    public static void on(final BlockEvent.EntityPlaceEvent event)
+    {
+        if (!MineColonies.getConfig().getServer().enableColonyProtection.get() || event.getPlayer() == null) return;
+        final var owner = owner(event.getLevel(), event.getPos());
+        if (owner == null) return;
+        final var player = EntityUtils.getPlayerOfFakePlayer(event.getPlayer(), event.getPlayer().level());
+        final Action action = event.getPlacedBlock().getBlock() instanceof AbstractBlockHut<?> ? Action.PLACE_HUTS : Action.PLACE_BLOCKS;
+        if (!owner.colony.getPermissions().hasPermission(player, action))
+        {
+            owner.cancelEvent(event, player, owner.colony, action, event.getPos());
         }
-        /*
-         * - We are not inside the colony
-         * - We are in but not denied
-         * - The placer is not a player.
-         */
-        return false;
     }
 
     /**
@@ -171,18 +144,13 @@ public class ColonyPermissionEventHandler
             }
 
 
-            if (entity instanceof FakePlayer)
+            if (!(entity instanceof Player player) || player instanceof FakePlayer) return;
+            final long worldTime = player.level().getGameTime();
+            final Long last = lastPlayerNotificationTick.get(player);
+            if (last == null || worldTime - last > (long) Constants.TICKS_SECOND * MineColonies.getConfig().getServer().secondsBetweenPermissionMessages.get())
             {
-                return;
-            }
-
-            final long worldTime = entity.level().getGameTime();
-            if (!lastPlayerNotificationTick.containsKey(entity.getUUID())
-                  || lastPlayerNotificationTick.get(entity.getUUID()) + (Constants.TICKS_SECOND * MineColonies.getConfig().getServer().secondsBetweenPermissionMessages.get())
-                       < worldTime)
-            {
-                MessageUtils.format(PERMISSION_DENIED).sendTo((Player) entity);
-                lastPlayerNotificationTick.put(entity.getUUID(), worldTime);
+                MessageUtils.format(PERMISSION_DENIED).sendTo(player);
+                lastPlayerNotificationTick.put(player, worldTime);
             }
         }
     }
@@ -193,117 +161,53 @@ public class ColonyPermissionEventHandler
      * @param event BlockEvent.BreakEvent
      */
     @SubscribeEvent
-    public void on(final BlockEvent.BreakEvent event)
+    public static void on(final BlockEvent.BreakEvent event)
     {
-        final LevelAccessor world = event.getLevel();
-        if (world.isClientSide())
-        {
-            return;
-        }
-
-        if (event.getState().getBlock() instanceof AbstractBlockHut)
-        {
-            @Nullable final IBuilding building = IColonyManager.getInstance().getBuilding(event.getPlayer().level(), event.getPos());
-            if (building == null)
-            {
-                return;
-            }
-
-            if (!MineColonies.getConfig().getServer().enableColonyProtection.get())
-            {
-                building.destroy();
-                return;
-            }
-
-            if (event.getState().getBlock() == ModBlocks.blockHutTownHall && !((BlockHutTownHall)event.getState().getBlock()).getValidBreak() && !event.getPlayer().isCreative())
-            {
-                cancelEvent(event, event.getPlayer(), colony, Action.BREAK_HUTS, event.getPos());
-                return;
-            }
-
-            if (!building.getColony().getPermissions().hasPermission(event.getPlayer(), Action.BREAK_HUTS))
-            {
-                if (checkEventCancelation(Action.BREAK_HUTS, event.getPlayer(), event.getPlayer().getCommandSenderWorld(), event, event.getPos()))
-                {
-                    return;
-                }
-            }
-
-            building.destroy();
-
-            if (MineColonies.getConfig().getServer().pvp_mode.get() && event.getState().getBlock() == ModBlocks.blockHutTownHall)
-            {
-                IColonyManager.getInstance().deleteColonyByWorld(building.getColony().getID(), false, event.getPlayer().level());
-            }
-        }
-        else if (event.getState().getBlock() instanceof BlockDecorationController)
-        {
-            if (checkEventCancelation(Action.BREAK_HUTS, event.getPlayer(), event.getPlayer().getCommandSenderWorld(), event, event.getPos()))
-            {
-                return;
-            }
-            colony.getBuildingManager().removeLeisureSite(event.getPos());
-        }
+        final var owner = owner(event.getLevel(), event.getPos());
+        if (owner != null) owner.checkBreak(event);
     }
 
-    /**
-     * ExplosionEvent.Detonate handler.
-     *
-     * @param event ExplosionEvent.Detonate
-     */
-    @SubscribeEvent
-    public void on(final ExplosionEvent.Detonate event)
+    private void checkBreak(final BlockEvent.BreakEvent event)
     {
-        if (MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get() == Explosions.DAMAGE_EVERYTHING)
+        if (!MineColonies.getConfig().getServer().enableColonyProtection.get()) return;
+
+        final var player = event.getPlayer();
+        final Block block = event.getState().getBlock();
+        if (block instanceof BlockHutTownHall hall && !player.isCreative() && MineColonies.getConfig().getServer().pvp_mode.get()
+            && colony.getPermissions().getRank(player).isHostile() && !hall.hasCompletedBreak(player, event.getPos()))
         {
+            cancelEvent(event, player, colony, Action.BREAK_HUTS, event.getPos());
             return;
         }
-
-        final Level eventWorld = event.getLevel();
-        final Predicate<BlockPos> getBlocksInColony = pos -> colony.isCoordInColony(eventWorld, pos);
-        Predicate<Entity> getEntitiesInColony = entity -> (!(entity instanceof Enemy) || (entity instanceof Llama))
-                                                            && colony.isCoordInColony(entity.getCommandSenderWorld(), entity.blockPosition());
-        switch(MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get())
-        {
-            case DAMAGE_NOTHING:
-                // if any entity is in colony -> remove from list
-                getEntitiesInColony = entity -> colony.isCoordInColony(entity.getCommandSenderWorld(), entity.blockPosition());
-                // intentional fall-through to next case.
-            case DAMAGE_PLAYERS:
-                // if non-mob or llama entity is in colony -> remove from list
-                final List<Entity> entitiesToRemove = event.getAffectedEntities().stream()
-                                                          .filter(getEntitiesInColony)
-                                                          .filter(entity -> !(entity instanceof ServerPlayer))
-                                                          .collect(Collectors.toList());
-                event.getAffectedEntities().removeAll(entitiesToRemove);
-                // intentional fall-through to next case.
-            case DAMAGE_ENTITIES:
-                // if block is in colony -> remove from list
-                final List<BlockPos> blocksToRemove = event.getAffectedBlocks().stream()
-                                                        .filter(getBlocksInColony)
-                                                        .collect(Collectors.toList());
-                event.getAffectedBlocks().removeAll(blocksToRemove);
-                break;
-            case DAMAGE_EVERYTHING:
-            default:
-                break;
-        }
+        final Action required = block instanceof AbstractBlockHut<?> || block instanceof BlockDecorationController
+          ? Action.BREAK_HUTS : Action.BREAK_BLOCKS;
+        checkEventCancelation(required, player, player.level(), event, event.getPos());
     }
 
-    /**
-     * ExplosionEvent.Start handler.
-     *
-     * @param event ExplosionEvent.Detonate
-     */
     @SubscribeEvent
-    public void on(final ExplosionEvent.Start event)
+    public static void on(final ExplosionEvent.Detonate event)
     {
-        if (MineColonies.getConfig().getServer().enableColonyProtection.get()
-              && MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get() == Explosions.DAMAGE_NOTHING
-              && colony.isCoordInColony(event.getLevel(), BlockPos.containing(com.minecolonies.fabric.compat.FabricVanillaCompat.getExplosionPosition(event.getExplosion()))))
-        {
-            cancelEvent(event, null, colony, Action.EXPLODE, BlockPos.containing(com.minecolonies.fabric.compat.FabricVanillaCompat.getExplosionPosition(event.getExplosion())));
-        }
+        final Level level = event.getLevel();
+        if (!(level instanceof ServerLevel)) return;
+        final Explosions policy = MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get();
+        if (policy == Explosions.DAMAGE_EVERYTHING) return;
+
+        // Explosions can straddle several colonies and unclaimed chunks.
+        event.getAffectedBlocks().removeIf(pos -> owner(level, pos) != null);
+        if (policy == Explosions.DAMAGE_ENTITIES) return;
+        event.getAffectedEntities().removeIf(entity -> !(entity instanceof ServerPlayer)
+          && (policy == Explosions.DAMAGE_NOTHING || !(entity instanceof Enemy) || entity instanceof Llama)
+          && owner(entity.level(), entity.blockPosition()) != null);
+    }
+
+    @SubscribeEvent
+    public static void on(final ExplosionEvent.Start event)
+    {
+        if (!MineColonies.getConfig().getServer().enableColonyProtection.get()
+            || MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get() != Explosions.DAMAGE_NOTHING) return;
+        final var pos = BlockPos.containing(com.minecolonies.fabric.compat.FabricVanillaCompat.getExplosionPosition(event.getExplosion()));
+        final var owner = owner(event.getLevel(), pos);
+        if (owner != null) owner.cancelEvent(event, null, owner.colony, Action.EXPLODE, pos);
     }
 
     /**
@@ -314,67 +218,72 @@ public class ColonyPermissionEventHandler
      * @param event PlayerInteractEvent
      */
     @SubscribeEvent
-    public void on(final PlayerInteractEvent event)
+    public static void on(final PlayerInteractEvent event)
     {
-        if (!(event instanceof PlayerInteractEvent.EntityInteract) && colony.isCoordInColony(event.getLevel(), event.getPos()))
+        final var owner = owner(event.getLevel(), event.getPos());
+        if (owner == null) return;
+        if (event instanceof PlayerInteractEvent.EntityInteract interaction) owner.on(interaction);
+        else owner.interact(event);
+    }
+
+    private void interact(final PlayerInteractEvent event)
+    {
+        final Block block = event.getLevel().getBlockState(event.getPos()).getBlock();
+
+        // Huts
+        if (event instanceof PlayerInteractEvent.RightClickBlock && block instanceof AbstractBlockHut
+              && !colony.getPermissions().hasPermission(event.getEntity(), Action.ACCESS_HUTS))
         {
-            final Block block = event.getLevel().getBlockState(event.getPos()).getBlock();
+            cancelEvent(event, event.getEntity(), colony, Action.ACCESS_HUTS, event.getPos());
+            return;
+        }
 
-            // Huts
-            if (event instanceof PlayerInteractEvent.RightClickBlock && block instanceof AbstractBlockHut
-                  && !colony.getPermissions().hasPermission(event.getEntity(), Action.ACCESS_HUTS))
+        final Permissions perms = colony.getPermissions();
+
+        if (isFreeToInteractWith(block, event.getPos())
+              && perms.hasPermission(event.getEntity(), Action.ACCESS_FREE_BLOCKS))
+        {
+            return;
+        }
+
+        if (MineColonies.getConfig().getServer().enableColonyProtection.get())
+        {
+            if (!perms.hasPermission(event.getEntity(), Action.RIGHTCLICK_BLOCK) && !(block instanceof AirBlock))
             {
-                cancelEvent(event, event.getEntity(), colony, Action.ACCESS_HUTS, event.getPos());
+                checkEventCancelation(Action.RIGHTCLICK_BLOCK, event.getEntity(), event.getLevel(), event, event.getPos());
                 return;
             }
 
-            final Permissions perms = colony.getPermissions();
+            if (block instanceof BaseEntityBlock && !perms.hasPermission(event.getEntity(),
+              Action.OPEN_CONTAINER))
+            {
+                cancelEvent(event, event.getEntity(), colony, Action.OPEN_CONTAINER, event.getPos());
+                return;
+            }
 
-            if (isFreeToInteractWith(block, event.getPos())
-                  && perms.hasPermission(event.getEntity(), Action.ACCESS_FREE_BLOCKS))
+            if (event.getLevel().getBlockEntity(event.getPos()) != null && !perms.hasPermission(event.getEntity(), Action.RIGHTCLICK_ENTITY))
+            {
+                checkEventCancelation(Action.RIGHTCLICK_ENTITY, event.getEntity(), event.getLevel(), event, event.getPos());
+                return;
+            }
+
+            final ItemStack stack = event.getItemStack();
+            if (ItemStackUtils.isEmpty(stack) || stack.isEdible())
             {
                 return;
             }
 
-            if (MineColonies.getConfig().getServer().enableColonyProtection.get())
+
+            if (stack.getItem() instanceof PotionItem)
             {
-                if (!perms.hasPermission(event.getEntity(), Action.RIGHTCLICK_BLOCK) && !(block instanceof AirBlock))
-                {
-                    checkEventCancelation(Action.RIGHTCLICK_BLOCK, event.getEntity(), event.getLevel(), event, event.getPos());
-                    return;
-                }
+                checkEventCancelation(Action.THROW_POTION, event.getEntity(), event.getLevel(), event, event.getPos());
+                return;
+            }
 
-                if (block instanceof BaseEntityBlock && !perms.hasPermission(event.getEntity(),
-                  Action.OPEN_CONTAINER))
-                {
-                    cancelEvent(event, event.getEntity(), colony, Action.OPEN_CONTAINER, event.getPos());
-                    return;
-                }
-
-                if (event.getLevel().getBlockEntity(event.getPos()) != null && !perms.hasPermission(event.getEntity(), Action.RIGHTCLICK_ENTITY))
-                {
-                    checkEventCancelation(Action.RIGHTCLICK_ENTITY, event.getEntity(), event.getLevel(), event, event.getPos());
-                    return;
-                }
-
-                final ItemStack stack = event.getItemStack();
-                if (ItemStackUtils.isEmpty(stack) || stack.isEdible())
-                {
-                    return;
-                }
-
-
-                if (stack.getItem() instanceof PotionItem)
-                {
-                    checkEventCancelation(Action.THROW_POTION, event.getEntity(), event.getLevel(), event, event.getPos());
-                    return;
-                }
-
-                if (stack.getItem() instanceof ItemScanTool
-                      && !perms.hasPermission(event.getEntity(), Action.USE_SCAN_TOOL))
-                {
-                    cancelEvent(event, event.getEntity(), colony, Action.USE_SCAN_TOOL, event.getPos());
-                }
+            if (stack.getItem() instanceof ItemScanTool
+                  && !perms.hasPermission(event.getEntity(), Action.USE_SCAN_TOOL))
+            {
+                cancelEvent(event, event.getEntity(), colony, Action.USE_SCAN_TOOL, event.getPos());
             }
         }
     }
@@ -398,8 +307,7 @@ public class ColonyPermissionEventHandler
      *
      * @param event PlayerInteractEvent
      */
-    @SubscribeEvent
-    public void on(final PlayerInteractEvent.EntityInteract event)
+    private void on(final PlayerInteractEvent.EntityInteract event)
     {
         if (isFreeToInteractWith(null, event.getPos())
               && colony.getPermissions().hasPermission(event.getEntity(), Action.ACCESS_FREE_BLOCKS))
@@ -432,7 +340,6 @@ public class ColonyPermissionEventHandler
             positionToCheck = player.blockPosition();
         }
         if (MineColonies.getConfig().getServer().enableColonyProtection.get()
-              && colony.isCoordInColony(player.getCommandSenderWorld(), positionToCheck)
               && !colony.getPermissions().hasPermission(player, action))
         {
             if (MineColonies.getConfig().getServer().pvp_mode.get() && !world.isClientSide && colony.isValidAttackingPlayer(playerIn))
@@ -448,147 +355,73 @@ public class ColonyPermissionEventHandler
         return false;
     }
 
-    /** Fabric's specific interaction extends EntityInteract, so only the parent overload subscribes. */
-    public void on(final PlayerInteractEvent.EntityInteractSpecific event)
-    {
-        on((PlayerInteractEvent.EntityInteract) event);
-    }
-
-    /**
-     * ItemTossEvent handler.
-     * <p>
-     * Check, if a player tossed a block. Deny if: - If the tossing happens in the colony - player is hostile to colony
-     *
-     * @param event ItemTossEvent
-     */
     @SubscribeEvent
-    public void on(final ItemTossEvent event)
+    public static void on(final ItemTossEvent event)
     {
-        if (checkEventCancelation(Action.TOSS_ITEM, event.getPlayer(), event.getPlayer().getCommandSenderWorld(), event, event.getPlayer().blockPosition()))
+        final Player player = event.getPlayer();
+        final var owner = owner(player.level(), player.blockPosition());
+        if (owner != null && owner.checkEventCancelation(Action.TOSS_ITEM, player, player.level(), event, player.blockPosition()))
         {
-            event.getPlayer().getInventory().add(event.getEntity().getItem());
+            player.getInventory().add(event.getEntity().getItem());
         }
     }
 
-    /**
-     * ItemEntityPickupEvent handler.
-     * <p>
-     * Check, if a player tries to pickup a block. Deny if: - If the pickUp happens in the colony - player is neutral or hostile to colony
-     *
-     * @param event ItemEntityPickupEvent
-     */
     @SubscribeEvent
-    public void on(final EntityItemPickupEvent event)
+    public static void on(final EntityItemPickupEvent event)
     {
-        checkEventCancelation(Action.PICKUP_ITEM, event.getEntity(), event.getEntity().getCommandSenderWorld(), event, event.getEntity().blockPosition());
+        final Player player = event.getEntity();
+        final var owner = owner(player.level(), player.blockPosition());
+        if (owner != null) owner.checkEventCancelation(Action.PICKUP_ITEM, player, player.level(), event, player.blockPosition());
     }
 
-    /**
-     * FillBucketEvent handler.
-     * <p>
-     * Check, if a player tries to fill a bucket. Deny if: - If the fill happens in the colony - player is neutral or hostile to colony
-     *
-     * @param event ItemEntityPickupEvent
-     */
     @SubscribeEvent
-    public void on(final FillBucketEvent event)
+    public static void on(final FillBucketEvent event)
     {
-        @Nullable BlockPos targetBlockPos = null;
-        if (event.getTarget() instanceof BlockHitResult)
-        {
-            targetBlockPos = ((BlockHitResult) event.getTarget()).getBlockPos();
-        }
-        else if (event.getTarget() instanceof EntityHitResult)
-        {
-            targetBlockPos = ((EntityHitResult) event.getTarget()).getEntity().blockPosition();
-        }
-        checkEventCancelation(Action.FILL_BUCKET, event.getEntity(), event.getEntity().getCommandSenderWorld(), event, targetBlockPos);
+        final Player player = event.getEntity();
+        final BlockPos pos = event.getTarget() instanceof BlockHitResult block ? block.getBlockPos()
+          : event.getTarget() instanceof EntityHitResult entity ? entity.getEntity().blockPosition() : player.blockPosition();
+        final var owner = owner(player.level(), pos);
+        if (owner != null) owner.checkEventCancelation(Action.FILL_BUCKET, player, player.level(), event, pos);
     }
 
-    /**
-     * ArrowLooseEvent handler.
-     * <p>
-     * Check if a player tries to shoot an arrow. Deny if: - If the shooting happens in the colony - player is neutral or hostile to colony
-     *
-     * @param event ItemEntityPickupEvent
-     */
     @SubscribeEvent
-    public void on(final ArrowLooseEvent event)
+    public static void on(final ArrowLooseEvent event)
     {
-        checkEventCancelation(Action.SHOOT_ARROW, event.getEntity(), event.getEntity().getCommandSenderWorld(), event, event.getEntity().blockPosition());
+        final Player player = event.getEntity();
+        final var owner = owner(player.level(), player.blockPosition());
+        if (owner != null) owner.checkEventCancelation(Action.SHOOT_ARROW, player, player.level(), event, player.blockPosition());
     }
 
-    /**
-     * LivingHurtEvent handler.
-     * <p>
-     * Check if the entity that is getting hurt is a player,
-     * players that get hurt by other players are handled elsewhere,
-     * this here is handling players getting hurt by citizens.
-     * @param event
-     */
     @SubscribeEvent
-    public void on(final LivingHurtEvent event)
+    public static void on(final LivingHurtEvent event)
     {
-        if (!allowExplosionDamage(event.getEntity(), event.getSource()))
+        final LivingEntity entity = event.getEntity();
+        if (entity instanceof ServerPlayer player)
         {
-            event.setCanceled(true);
+            if (event.getSource().getEntity() instanceof EntityCitizen citizen)
+            {
+                // Guards can leave their colony. Raid and rank belong to the
+                // attacking guard's colony, regardless of the victim's chunk.
+                final var owner = handler(citizen.level(), citizen.getCitizenColonyHandler().getColonyId());
+                if (owner != null && owner.colony.getRaiderManager().isRaided()
+                    && !owner.colony.getPermissions().hasPermission(player, Action.GUARDS_ATTACK))
+                {
+                    event.setCanceled(true);
+                }
+            }
             return;
         }
-
-        if (event.getEntity() instanceof ServerPlayer
-              && event.getSource().getEntity() instanceof EntityCitizen
-              && ((EntityCitizen) event.getSource().getEntity()).getCitizenColonyHandler().getColonyId() == colony.getID()
-              && colony.getRaiderManager().isRaided()
-              && !colony.getPermissions().hasPermission((Player) event.getEntity(), Action.GUARDS_ATTACK))
+        if (!event.getSource().is(DamageTypeTags.IS_EXPLOSION) || !MineColonies.getConfig().getServer().enableColonyProtection.get()) return;
+        final Explosions policy = MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get();
+        if ((policy == Explosions.DAMAGE_NOTHING || policy == Explosions.DAMAGE_PLAYERS && !(entity instanceof Enemy))
+            && owner(entity.level(), entity.blockPosition()) != null)
         {
             event.setCanceled(true);
         }
     }
 
-    /**
-     * Restores the entity half of the retained explosion policy through
-     * Fabric's living-damage callback.  Block damage still requires an
-     * explosion-phase hook, which Fabric 1.20.1 does not expose.
-     *
-     * @param entity entity receiving damage
-     * @param source damage source
-     * @return true when the explosion damage may proceed
-     */
-    private boolean allowExplosionDamage(final LivingEntity entity, final DamageSource source)
-    {
-        if (entity instanceof ServerPlayer || !source.is(DamageTypeTags.IS_EXPLOSION))
-        {
-            return true;
-        }
-
-        if (!MineColonies.getConfig().getServer().enableColonyProtection.get())
-        {
-            return true;
-        }
-
-        final Explosions policy = MineColonies.getConfig().getServer().turnOffExplosionsInColonies.get();
-        if (policy == Explosions.DAMAGE_EVERYTHING || policy == Explosions.DAMAGE_ENTITIES)
-        {
-            return true;
-        }
-
-        if (policy == Explosions.DAMAGE_PLAYERS && entity instanceof Enemy)
-        {
-            return true;
-        }
-
-        return !colony.isCoordInColony(entity.level(), entity.blockPosition());
-    }
-
-    /**
-     * AttackEntityEvent handler.
-     * <p>
-     * Check, if a player tries to attack an entity.. Deny if: - If the attacking happens in the colony - Player is less than officer to the colony.
-     *
-     * @param event ItemEntityPickupEvent
-     */
     @SubscribeEvent
-    public void on(final AttackEntityEvent event)
+    public static void on(final AttackEntityEvent event)
     {
         if (event.getTarget() instanceof Monster)
         {
@@ -597,9 +430,11 @@ public class ColonyPermissionEventHandler
 
         @NotNull final Player player = EntityUtils.getPlayerOfFakePlayer(event.getEntity(), event.getEntity().getCommandSenderWorld());
 
-        if (MineColonies.getConfig().getServer().enableColonyProtection.get()
-              && colony.isCoordInColony(player.getCommandSenderWorld(), player.blockPosition()))
+        if (!MineColonies.getConfig().getServer().enableColonyProtection.get()) return;
+        final var owner = owner(player.level(), player.blockPosition());
+        if (owner != null)
         {
+            final Colony colony = owner.colony;
             final Permissions perms = colony.getPermissions();
             if (event.getTarget() instanceof EntityCitizen)
             {
@@ -614,13 +449,13 @@ public class ColonyPermissionEventHandler
                     return;
                 }
 
-                cancelEvent(event, event.getEntity(), colony, Action.ATTACK_CITIZEN, event.getTarget().blockPosition());
+                owner.cancelEvent(event, event.getEntity(), colony, Action.ATTACK_CITIZEN, event.getTarget().blockPosition());
                 return;
             }
 
             if (!(event.getTarget() instanceof Enemy) && !perms.hasPermission(event.getEntity(), Action.ATTACK_ENTITY))
             {
-                cancelEvent(event, event.getEntity(), colony, Action.ATTACK_ENTITY, event.getTarget().blockPosition());
+                owner.cancelEvent(event, event.getEntity(), colony, Action.ATTACK_ENTITY, event.getTarget().blockPosition());
             }
         }
     }

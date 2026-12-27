@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.event;
 
+import com.minecolonies.api.blocks.ModBlocks;
+import com.minecolonies.coremod.blocks.BlockDecorationController;
+import org.jetbrains.annotations.Nullable;
 import com.minecolonies.coremod.util.ChunkClaimBatch;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.blocks.interfaces.IRSComponentBlock;
@@ -336,35 +339,35 @@ public class EventHandler
         }
     }
 
-    /**
-     * Event called on player block breaks.
-     *
-     * @param event the event.
-     */
-    @SubscribeEvent
-    public static void onBlockBreak(@NotNull final BlockEvent.BreakEvent event)
+    /** Count an event spawner only after the player actually broke it. */
+    public static void onBlockBroken(final Level level, final BlockPos pos, final BlockState state, @Nullable final BlockEntity entity)
     {
-        if (event.getLevel().isClientSide() || !(event.getLevel() instanceof Level))
+        if (state.getBlock() instanceof AbstractBlockHut<?>)
         {
+            // A later Fabric listener may still veto BEFORE. Only the committed action
+            // removes the building and its requests, even when protection is disabled.
+            final var building = IColonyManager.getInstance().getBuilding(level, pos);
+            if (building == null) return;
+            final var colony = building.getColony();
+            building.destroy();
+            if (state.is(ModBlocks.blockHutTownHall) && MineColonies.getConfig().getServer().enableColonyProtection.get()
+                && MineColonies.getConfig().getServer().pvp_mode.get())
+            {
+                IColonyManager.getInstance().deleteColonyByWorld(colony.getID(), false, level);
+            }
             return;
         }
-
-        final Level world = (Level) event.getLevel();
-
-        if (event.getState().getBlock() instanceof SpawnerBlock)
+        if (state.getBlock() instanceof BlockDecorationController)
         {
-            final BlockEntity spawner = event.getLevel().getBlockEntity(event.getPos());
-            if (spawner instanceof SpawnerBlockEntity)
-            {
-                final IColony colony = IColonyManager.getInstance()
-                  .getColonyByDimension(com.minecolonies.fabric.compat.FabricVanillaCompat.getSpawnerEntityTag(((SpawnerBlockEntity) spawner).getSpawner()).getInt(TAG_COLONY_ID),
-                    world.dimension());
-                if (colony != null)
-                {
-                    colony.getEventManager().onTileEntityBreak(com.minecolonies.fabric.compat.FabricVanillaCompat.getSpawnerEntityTag(((SpawnerBlockEntity) spawner).getSpawner()).getInt(TAG_EVENT_ID), spawner);
-                }
-            }
+            final var colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
+            if (colony != null) colony.getBuildingManager().removeLeisureSite(pos);
+            return;
         }
+        if (!(state.getBlock() instanceof SpawnerBlock) || !(entity instanceof SpawnerBlockEntity spawner)) return;
+        final var tag = com.minecolonies.fabric.compat.FabricVanillaCompat.getSpawnerEntityTag(spawner.getSpawner());
+        if (!tag.contains(TAG_COLONY_ID) || !tag.contains(TAG_EVENT_ID)) return;
+        final IColony colony = IColonyManager.getInstance().getColonyByDimension(tag.getInt(TAG_COLONY_ID), level.dimension());
+        if (colony != null) colony.getEventManager().onTileEntityBreak(tag.getInt(TAG_EVENT_ID), spawner);
     }
 
     /**

@@ -20,6 +20,9 @@ public interface IQuestObjectiveTemplate
     @Nullable
     IObjectiveInstance startObjective(final IQuestInstance colonyQuest);
 
+    /** Called after the newly created progress has been installed on the quest. */
+    default void onActivated(final IQuestInstance quest) {}
+
     /**
      * On objective abort.
      *

@@ -62,7 +62,6 @@ import net.minecraft.world.level.block.entity.BannerPatterns;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.scores.PlayerTeam;
-import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.fabric.event.TickEvent;
 import com.minecolonies.fabric.registry.FabricRegistries;
 import org.jetbrains.annotations.NotNull;
@@ -849,6 +848,7 @@ public class Colony implements IColony
         }
         this.day = compound.getInt(COLONY_DAY);
         this.colonyTag = compound;
+        if (world != null) questManager.onWorldLoad();
     }
 
     /**
@@ -1002,7 +1002,6 @@ public class Colony implements IColony
             {
                 eventHandler = new ColonyPermissionEventHandler(this);
                 questManager.onWorldLoad();
-                MinecraftForge.EVENT_BUS.register(eventHandler);
             }
             setColonyColor(this.colonyTeamColor);
         }
@@ -1025,14 +1024,11 @@ public class Colony implements IColony
             return;
         }
 
+        questManager.onWorldUnload();
         releaseChunkTickets();
         for (final IBuilding building : buildingManager.getBuildings().values()) ContainerUpdateHooks.track(building, false);
         loadedChunks.clear();
-        if (eventHandler != null)
-        {
-            MinecraftForge.EVENT_BUS.unregister(eventHandler);
-            eventHandler = null;
-        }
+        eventHandler = null;
         world = null;
     }
 

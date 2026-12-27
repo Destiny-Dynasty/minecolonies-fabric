@@ -7,11 +7,19 @@ import net.minecraft.world.damagesource.DamageSource;
 public class LivingDeathEvent extends Event
 {
     private final LivingEntity entity;
-    public LivingDeathEvent(final LivingEntity entity) { this.entity = entity; }
-    public LivingEntity getEntity() { return entity; }
-    public DamageSource getSource()
+    private final DamageSource source;
+
+    public LivingDeathEvent(final LivingEntity entity)
     {
-        final DamageSource source = entity.getLastDamageSource();
-        return source == null ? entity.damageSources().generic() : source;
+        this(entity, entity.getLastDamageSource());
     }
+
+    public LivingDeathEvent(final LivingEntity entity, final DamageSource source)
+    {
+        this.entity = entity;
+        this.source = source == null ? entity.damageSources().generic() : source;
+    }
+
+    public LivingEntity getEntity() { return entity; }
+    public DamageSource getSource() { return source; }
 }

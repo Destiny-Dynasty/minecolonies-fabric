@@ -44,44 +44,24 @@ public class QuestDeliveryInteraction extends QuestDialogueInteraction
     @Override
     public void onServerResponseTriggered(final int responseId, final Player player, final ICitizenData data)
     {
-        if (colonyQuest == null)
-        {
-            colonyQuest = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
-        }
-        final IQuestObjectiveTemplate objective = IQuestManager.GLOBAL_SERVER_QUESTS.get(questId).getObjective(index);
+        if (!resolveCurrentQuest(player, data)) return;
+        final var objective = IQuestManager.getObjective(questId, index);
+        if (!(objective instanceof IQuestDeliveryObjective delivery)) return;
         triggerResponseState(player, objective);
-        if (currentElement != null && colonyQuest != null)
+        if (currentElement == null) return;
+        final IQuestDialogueAnswer result = currentElement.getOptionResult(responseId);
+        if (result instanceof IFinalQuestDialogueAnswer answer)
         {
-            final IQuestDialogueAnswer result = this.currentElement.getOptionResult(responseId);
-            if (result instanceof IFinalQuestDialogueAnswer)
-            {
-                if (result instanceof IQuestPositiveDialogueAnswer)
-                {
-                    if (((IQuestDeliveryObjective) objective).hasItem(player, colonyQuest) && ((IQuestDeliveryObjective) objective).tryDiscountItem(player, colonyQuest))
-                    {
-                        ((IFinalQuestDialogueAnswer) result).applyToQuest(player, colonyQuest);
-                        finished = true;
-                    }
-                }
-                else
-                {
-                    if (!(result instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer))
-                    {
-                        currentElement = null;
-                        data.getColony().markDirty();
-                        return;
-                    }
-                }
-                currentElement = startElement;
-            }
-            else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement)
-            {
-                this.currentElement = (DialogueObjectiveTemplateTemplate.DialogueElement) result;
-                if (data != null && data.getJob() != null)
-                {
-                    ((AbstractEntityAIBasic) data.getJob().getWorkerAI()).setDelay(TICKS_SECOND * 3);
-                }
-            }
+            if (answer instanceof IQuestPositiveDialogueAnswer && !delivery.tryDiscountItem(player, colonyQuest)) return;
+            answer.applyToQuest(player, colonyQuest);
+            finished = !(answer instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer);
+            currentElement = finished ? null : startElement;
+            data.getColony().markDirty();
+        }
+        else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement element)
+        {
+            currentElement = element;
+            if (data.getJob() != null && data.getJob().getWorkerAI() instanceof AbstractEntityAIBasic worker) worker.setDelay(TICKS_SECOND * 3);
         }
     }
 
@@ -117,8 +97,8 @@ public class QuestDeliveryInteraction extends QuestDialogueInteraction
     @OnlyIn(Dist.CLIENT)
     public void onOpened(final Player player)
     {
-        final IQuestObjectiveTemplate objective = IQuestManager.GLOBAL_SERVER_QUESTS.get(questId).getObjective(index);
-        triggerResponseState(player, objective);
+        super.onOpened(player);
+        triggerResponseState(player, IQuestManager.getObjective(questId, index));
     }
 
     /**

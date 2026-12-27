@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.event;
 
+import java.util.ArrayList;
+import java.util.List;
 import com.minecolonies.api.quests.IQuestInstance;
 import com.minecolonies.api.quests.IQuestManager;
 import com.minecolonies.api.quests.IQuestObjectiveTemplate;
@@ -9,10 +11,8 @@ import com.minecolonies.coremod.quests.objectives.IKillEntityObjectiveTemplate;
 import com.minecolonies.coremod.quests.objectives.IPlaceBlockObjectiveTemplate;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.Block;
 import com.minecolonies.fabric.event.entity.living.LivingDeathEvent;
-import com.minecolonies.fabric.event.level.BlockEvent;
 import com.minecolonies.fabric.event.EventPriority;
 import com.minecolonies.fabric.event.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -27,99 +27,94 @@ import java.util.UUID;
 @Mod.EventBusSubscriber(modid = Constants.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public class QuestObjectiveEventHandler
 {
-    /**
-     * Mine block objective tracker.
-     */
-    private static final Map<Block, Map<UUID, IQuestInstance>> breakBlockObjectives = new HashMap<>();
+    private static final Targets<Block> MINED = new Targets<>();
+    private static final Targets<Block> PLACED = new Targets<>();
+    private static final Targets<EntityType<?>> KILLED = new Targets<>();
 
-    /**
-     * Entity kill objective tracker.
-     */
-    private static final Map<EntityType<?>, Map<UUID, IQuestInstance>> entityKillObjectives = new HashMap<>();
-
-    /**
-     * Place block objective tracker.
-     */
-    private static final Map<Block, Map<UUID, IQuestInstance>> placeBlockObjectives = new HashMap<>();
-
-    /**
-     * BlockEvent.BreakEvent handler.
-     *
-     * @param event BlockEvent.BreakEvent
-     */
-    @SubscribeEvent(priority = EventPriority.LOWEST)
-    public static void on(final BlockEvent.BreakEvent event)
+    /** Registration is rare. Publish an immutable list so completing a quest may change its subscriptions. */
+    private static final class Targets<T>
     {
-        final LevelAccessor world = event.getLevel();
-        if (world.isClientSide())
+        private final Map<T, Map<UUID, List<IQuestInstance>>> byTarget = new HashMap<>();
+
+        private void add(final T target, final UUID player, final IQuestInstance quest)
         {
-            return;
+            if (player == null) return;
+            final var byPlayer = byTarget.computeIfAbsent(target, ignored -> new HashMap<>());
+            final var active = byPlayer.getOrDefault(player, List.of());
+            for (final var current : active) if (current == quest) return;
+            final var next = new ArrayList<>(active);
+            next.add(quest);
+            byPlayer.put(player, List.copyOf(next));
         }
 
-        final Block block = event.getLevel().getBlockState(event.getPos()).getBlock();
-        if (breakBlockObjectives.containsKey(block) && breakBlockObjectives.get(block).containsKey(event.getPlayer().getUUID()))
+        private void remove(final T target, final UUID player, final IQuestInstance quest)
         {
-            final IQuestInstance colonyQuest = breakBlockObjectives.get(block).get(event.getPlayer().getUUID());
-            final IQuestObjectiveTemplate objective = IQuestManager.GLOBAL_SERVER_QUESTS.get(colonyQuest.getId()).getObjective(colonyQuest.getObjectiveIndex());
-            if (objective instanceof IBreakBlockObjectiveTemplate)
+            final var byPlayer = byTarget.get(target);
+            if (byPlayer == null) return;
+            final var active = byPlayer.get(player);
+            if (active == null) return;
+            final var next = new ArrayList<>(active);
+            if (!next.removeIf(current -> current == quest)) return;
+            if (next.isEmpty()) byPlayer.remove(player);
+            else byPlayer.put(player, List.copyOf(next));
+            if (byPlayer.isEmpty()) byTarget.remove(target);
+        }
+
+        private void dispatch(final T target, final Player player, final Progress progress)
+        {
+            final var byPlayer = byTarget.get(target);
+            if (byPlayer == null || player.level().isClientSide) return;
+            final UUID id = player.getUUID();
+            final var active = byPlayer.get(id);
+            if (active == null) return;
+            for (int i = 0; i < active.size(); ++i)
             {
-                ((IBreakBlockObjectiveTemplate) objective).onBlockBreak(colonyQuest.getCurrentObjectiveInstance(), colonyQuest, event.getPlayer());
-            }
-            else
-            {
-                breakBlockObjectives.get(block).remove(event.getPlayer().getUUID());
+                final var quest = active.get(i);
+                final var colony = quest.getColony();
+                final var objective = IQuestManager.getObjective(quest.getId(), quest.getObjectiveIndex());
+                if (colony.getWorld() == null || player.getServer() != colony.getWorld().getServer() || !id.equals(quest.getAssignedPlayer())
+                      || colony.getQuestManager().getAvailableOrInProgressQuest(quest.getId()) != quest
+                      || quest.getCurrentObjectiveInstance() == null || !progress.apply(objective, quest, player))
+                {
+                    remove(target, id, quest);
+                }
             }
         }
+    }
+
+    @FunctionalInterface
+    private interface Progress
+    {
+        boolean apply(IQuestObjectiveTemplate objective, IQuestInstance quest, Player player);
+    }
+
+    public static void onBlockBroken(final Block block, final Player player)
+    {
+        MINED.dispatch(block, player, (objective, quest, actor) -> {
+            if (!(objective instanceof IBreakBlockObjectiveTemplate mining)) return false;
+            mining.onBlockBreak(quest.getCurrentObjectiveInstance(), quest, actor);
+            return true;
+        });
+    }
+
+    public static void onBlockPlaced(final Block block, final Player player)
+    {
+        PLACED.dispatch(block, player, (objective, quest, actor) -> {
+            if (!(objective instanceof IPlaceBlockObjectiveTemplate placement)) return false;
+            placement.onBlockPlace(quest.getCurrentObjectiveInstance(), quest, actor);
+            return true;
+        });
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void on(final LivingDeathEvent event)
     {
-        if (event.getSource().getEntity() instanceof Player
-              && entityKillObjectives.containsKey(event.getEntity().getType())
-              && entityKillObjectives.get(event.getEntity().getType()).containsKey(event.getSource().getEntity().getUUID()))
-        {
-            final IQuestInstance colonyQuest = entityKillObjectives.get(event.getEntity().getType()).get(event.getSource().getEntity().getUUID());
-            final IQuestObjectiveTemplate objective = IQuestManager.GLOBAL_SERVER_QUESTS.get(colonyQuest.getId()).getObjective(colonyQuest.getObjectiveIndex());
-            if (objective instanceof IKillEntityObjectiveTemplate)
-            {
-                ((IKillEntityObjectiveTemplate) objective).onEntityKill(colonyQuest.getCurrentObjectiveInstance(), colonyQuest, (Player) event.getSource().getEntity());
-            }
-            else
-            {
-                entityKillObjectives.get(event.getEntity().getType()).remove(event.getEntity().getUUID());
-            }
-        }
-    }
-
-    /**
-     * BlockEvent.Place handler.
-     *
-     * @param event BlockEvent.BreakEvent
-     */
-    @SubscribeEvent(priority = EventPriority.LOWEST)
-    public static void on(final BlockEvent.EntityPlaceEvent event)
-    {
-        final LevelAccessor world = event.getLevel();
-        if (world.isClientSide() || !(event.getEntity() instanceof Player))
-        {
-            return;
-        }
-
-        final Block block =  event.getPlacedBlock().getBlock();
-        if (placeBlockObjectives.containsKey(block) && placeBlockObjectives.get(block).containsKey(event.getEntity().getUUID()))
-        {
-            final IQuestInstance colonyQuest = placeBlockObjectives.get(block).get(event.getEntity().getUUID());
-            final IQuestObjectiveTemplate objective = IQuestManager.GLOBAL_SERVER_QUESTS.get(colonyQuest.getId()).getObjective(colonyQuest.getObjectiveIndex());
-            if (objective instanceof IPlaceBlockObjectiveTemplate)
-            {
-                ((IPlaceBlockObjectiveTemplate) objective).onBlockPlace(colonyQuest.getCurrentObjectiveInstance(), colonyQuest, (Player) event.getEntity());
-            }
-            else
-            {
-                placeBlockObjectives.get(block).remove(event.getEntity().getUUID());
-            }
-        }
+        if (!(event.getSource().getEntity() instanceof Player player) || event.getEntity().level().isClientSide) return;
+        KILLED.dispatch(event.getEntity().getType(), player, (objective, quest, actor) -> {
+            if (!(objective instanceof IKillEntityObjectiveTemplate kill)) return false;
+            kill.onEntityKill(quest.getCurrentObjectiveInstance(), quest, actor);
+            return true;
+        });
     }
 
     /**
@@ -131,9 +126,7 @@ public class QuestObjectiveEventHandler
      */
     public static void addQuestMineObjectiveListener(final Block blockToMine, final UUID assignedPlayer, final IQuestInstance colonyQuest)
     {
-        final Map<UUID, IQuestInstance> currentMap = breakBlockObjectives.getOrDefault(blockToMine, new HashMap<>());
-        currentMap.put(assignedPlayer, colonyQuest);
-        breakBlockObjectives.put(blockToMine, currentMap);
+        MINED.add(blockToMine, assignedPlayer, colonyQuest);
     }
 
     /**
@@ -145,7 +138,7 @@ public class QuestObjectiveEventHandler
      */
     public static void removeQuestMineObjectiveListener(final Block blockToMine, final UUID assignedPlayer, final IQuestInstance colonyQuest)
     {
-        breakBlockObjectives.getOrDefault(blockToMine, new HashMap<>()).remove(assignedPlayer);
+        MINED.remove(blockToMine, assignedPlayer, colonyQuest);
     }
 
     /**
@@ -157,9 +150,7 @@ public class QuestObjectiveEventHandler
      */
     public static void addQuestPlaceObjectiveListener(final Block blockToPlace, final UUID assignedPlayer, final IQuestInstance colonyQuest)
     {
-        final Map<UUID, IQuestInstance> currentMap = placeBlockObjectives.getOrDefault(blockToPlace, new HashMap<>());
-        currentMap.put(assignedPlayer, colonyQuest);
-        placeBlockObjectives.put(blockToPlace, currentMap);
+        PLACED.add(blockToPlace, assignedPlayer, colonyQuest);
     }
 
     /**
@@ -171,7 +162,7 @@ public class QuestObjectiveEventHandler
      */
     public static void removeQuestPlaceBlockObjectiveListener(final Block blockToPlace, final UUID assignedPlayer, final IQuestInstance colonyQuest)
     {
-        placeBlockObjectives.getOrDefault(blockToPlace, new HashMap<>()).remove(assignedPlayer);
+        PLACED.remove(blockToPlace, assignedPlayer, colonyQuest);
     }
 
     /**
@@ -183,9 +174,7 @@ public class QuestObjectiveEventHandler
      */
     public static void addKillQuestObjectiveListener(final EntityType<?> entityToKill, final UUID assignedPlayer, final IQuestInstance colonyQuest)
     {
-        final Map<UUID, IQuestInstance> currentMap = entityKillObjectives.getOrDefault(entityToKill, new HashMap<>());
-        currentMap.put(assignedPlayer, colonyQuest);
-        entityKillObjectives.put(entityToKill, currentMap);
+        KILLED.add(entityToKill, assignedPlayer, colonyQuest);
     }
 
     /**
@@ -197,6 +186,6 @@ public class QuestObjectiveEventHandler
      */
     public static void removeKillQuestObjectiveListener(final EntityType<?> entityToKill, final UUID assignedPlayer, final IQuestInstance colonyQuest)
     {
-        entityKillObjectives.getOrDefault(entityToKill, new HashMap<>()).remove(assignedPlayer);
+        KILLED.remove(entityToKill, assignedPlayer, colonyQuest);
     }
 }

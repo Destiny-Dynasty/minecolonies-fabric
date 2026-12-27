@@ -1775,7 +1775,7 @@ public class CitizenData implements ICitizenData
     public void openDialogue(final IQuestInstance quest, final int index)
     {
         final Component comp = Component.literal(quest.getId().toString());
-        if (IQuestManager.GLOBAL_SERVER_QUESTS.get(quest.getId()).getObjective(index) instanceof IQuestDeliveryObjective)
+        if (IQuestManager.getObjective(quest.getId(), index) instanceof IQuestDeliveryObjective)
         {
             citizenChatOptions.put(comp, new QuestDeliveryInteraction(comp, ChatPriority.CHITCHAT, quest.getId(), index, this));
         }
@@ -1795,6 +1795,8 @@ public class CitizenData implements ICitizenData
     @Override
     public void onQuestDeletion(final ResourceLocation questId)
     {
+        citizenChatOptions.remove(Component.literal(questId.toString()));
+        markDirty(0);
         this.availableQuests.remove(questId);
         this.participatingQuests.remove(questId);
     }
@@ -1808,6 +1810,8 @@ public class CitizenData implements ICitizenData
     @Override
     public void onQuestCompletion(final ResourceLocation questId)
     {
+        citizenChatOptions.remove(Component.literal(questId.toString()));
+        markDirty(0);
         if (this.availableQuests.contains(questId))
         {
             this.availableQuests.remove(questId);

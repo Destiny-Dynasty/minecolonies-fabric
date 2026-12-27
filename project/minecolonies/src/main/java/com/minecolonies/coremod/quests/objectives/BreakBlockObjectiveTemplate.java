@@ -142,7 +142,9 @@ public class BreakBlockObjectiveTemplate extends DialogueObjectiveTemplateTempla
             return;
         }
 
-        ((BlockMiningProgressInstance) blockMiningProgressData).currentProgress++;
+        if (!(blockMiningProgressData instanceof BlockMiningProgressInstance progress) || progress.template != this) return;
+        progress.currentProgress++;
+        colonyQuest.getColony().markDirty();
         if (blockMiningProgressData.isFulfilled())
         {
             cleanupListener(colonyQuest);

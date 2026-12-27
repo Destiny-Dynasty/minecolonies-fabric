@@ -141,7 +141,9 @@ public class KillEntityObjectiveTemplateTemplate extends DialogueObjectiveTempla
             return;
         }
 
-        ((EntityKillProgressInstance) killProgressData).currentProgress++;
+        if (!(killProgressData instanceof EntityKillProgressInstance progress) || progress.template != this) return;
+        progress.currentProgress++;
+        colonyQuest.getColony().markDirty();
         if (killProgressData.isFulfilled())
         {
             cleanupListener(colonyQuest);
