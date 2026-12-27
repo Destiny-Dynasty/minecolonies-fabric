@@ -123,16 +123,8 @@ public class CitizenColonyHandler implements ICitizenColonyHandler
     {
         if (needsClientUpdate)
         {
-            if (colonyId == 0)
-            {
-                colonyId = citizen.getEntityData().get(DATA_COLONY_ID);
-            }
-
-            if (citizen.getCivilianID() == 0)
-            {
-                citizen.setCitizenId(citizen.getEntityData().get(DATA_CITIZEN_ID));
-            }
-
+            colonyId = citizen.getEntityData().get(DATA_COLONY_ID);
+            citizen.setCitizenId(citizen.getEntityData().get(DATA_CITIZEN_ID));
             citizen.setFemale(citizen.getEntityData().get(DATA_IS_FEMALE) != 0);
             citizen.setIsChild(citizen.getEntityData().get(DATA_IS_CHILD));
             final ResourceLocation model = ResourceLocation.tryParse(citizen.getEntityData().get(DATA_MODEL));
@@ -164,8 +156,9 @@ public class CitizenColonyHandler implements ICitizenColonyHandler
     @Override
     public double getPerBuildingFoodCost()
     {
-        return getWorkBuilding() == null || getWorkBuilding().getBuildingLevel() == 0 ? 1
-                 : (SATURATION_DECREASE_FACTOR * Math.pow(2, getWorkBuilding().getBuildingLevel()));
+        final IBuilding workplace = getWorkBuilding();
+        final int level = workplace == null ? 0 : workplace.getBuildingLevel();
+        return level == 0 ? 1 : Math.scalb(SATURATION_DECREASE_FACTOR, level);
     }
 
     /**

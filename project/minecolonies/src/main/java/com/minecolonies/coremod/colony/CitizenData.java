@@ -1629,7 +1629,9 @@ public class CitizenData implements ICitizenData
             return;
         }
 
-        if (job != null && job.getWorkBuilding() != null && !job.getWorkBuilding().isGuardBuildingNear() && !WorldUtil.isPeaceful(colony.getWorld()))
+        // A worker may fall asleep after its hut was removed but before job reconciliation.
+        final IBuilding workplace = getWorkBuilding();
+        if (workplace != null && !workplace.isGuardBuildingNear() && !WorldUtil.isPeaceful(colony.getWorld()))
         {
             triggerInteraction(new StandardInteraction(Component.translatable(CITIZEN_NOT_GUARD_NEAR_WORK),
               Component.translatable(CITIZEN_NOT_GUARD_NEAR_WORK),
@@ -1643,8 +1645,8 @@ public class CitizenData implements ICitizenData
               ChatPriority.CHITCHAT));
         }
 
-        decreaseSaturation(
-          job == null || job.getWorkBuilding().getBuildingLevel() == 0 ? 1 : (SATURATION_DECREASE_FACTOR * Math.pow(2, job.getWorkBuilding().getBuildingLevel())) * 2);
+        final int level = workplace == null ? 0 : workplace.getBuildingLevel();
+        decreaseSaturation(level == 0 ? 1 : Math.scalb(SATURATION_DECREASE_FACTOR, level + 1));
     }
 
     @Override
