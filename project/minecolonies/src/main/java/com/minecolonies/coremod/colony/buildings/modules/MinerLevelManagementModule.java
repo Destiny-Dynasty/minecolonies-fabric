@@ -52,12 +52,16 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
     /**
      * The first y level to start the shaft at.
      */
-    private int startingLevelShaft = 0;
+    private int startingLevelShaft;
+    // Older saves always wrote zero before the first excavation. Y=0 can also be a real target.
+    private static final String TAG_SHAFT_AT_ZERO = "shaftStartsAtZero";
+    private boolean hasShaftStart;
 
     @Override
     public void deserializeNBT(final CompoundTag compound)
     {
         startingLevelShaft = compound.getInt(TAG_STARTING_LEVEL);
+        hasShaftStart = startingLevelShaft != 0 || compound.getBoolean(TAG_SHAFT_AT_ZERO);
         currentLevel = compound.getInt(TAG_CURRENT_LEVEL);
         levels.clear();
         activeNode = null;
@@ -88,6 +92,8 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
     public void serializeNBT(final CompoundTag compound)
     {
         compound.putInt(TAG_STARTING_LEVEL, startingLevelShaft);
+        if (hasShaftStart && startingLevelShaft == 0) compound.putBoolean(TAG_SHAFT_AT_ZERO, true);
+        else compound.remove(TAG_SHAFT_AT_ZERO);
         compound.putInt(TAG_CURRENT_LEVEL, currentLevel);
         @NotNull final ListTag levelTagList = new ListTag();
         for (@NotNull final MinerLevel level : levels)
@@ -248,14 +254,17 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
         this.oldNode = oldNode;
     }
 
-    /**
-     * Resets the starting level of the shaft to 0.
-     *
-     * @param level the level o set it to.
-     */
+    public boolean hasStartingLevelShaft()
+    {
+        return hasShaftStart || !levels.isEmpty();
+    }
+
     public void setStartingLevelShaft(final int level)
     {
-        this.startingLevelShaft = level;
+        if (hasShaftStart && startingLevelShaft == level) return;
+        startingLevelShaft = level;
+        hasShaftStart = true;
+        if (building != null) markDirty();
     }
 
     /**

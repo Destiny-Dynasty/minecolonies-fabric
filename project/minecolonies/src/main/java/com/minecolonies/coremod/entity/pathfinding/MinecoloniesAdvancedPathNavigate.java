@@ -1019,6 +1019,14 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         }
     }
 
+    /** Worker paths are managed by asynchronous jobs. Vanilla's recalculation is already a no-op here. */
+    @Override
+    public boolean shouldRecomputePath(final BlockPos changed)
+    {
+        return false;
+    }
+
+    @Override
     public void recomputePath() {}
 
     /**

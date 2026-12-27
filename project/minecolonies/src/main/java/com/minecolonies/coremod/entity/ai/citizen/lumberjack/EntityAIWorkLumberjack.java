@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.entity.ai.citizen.lumberjack;
 
+import com.google.common.annotations.VisibleForTesting;
+import net.minecraft.util.RandomSource;
 import com.minecolonies.api.compatibility.Compatibility;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
@@ -576,34 +578,37 @@ public class EntityAIWorkLumberjack extends AbstractEntityAICrafting<JobLumberja
     }
 
     /**
-     * Drop fungus instead of wart block
+     * A fungus can replace one wart block. Other loot from the same harvest is unaffected.
      *
      * @param drops the drops.
-     * @return the list of additional drops.
+     * @return the resulting harvest.
      */
     @Override
     protected List<ItemStack> increaseBlockDrops(final List<ItemStack> drops)
     {
-        final List<ItemStack> newDrops = new ArrayList<>();
-        for (final ItemStack stack : drops)
+        return replaceWartDrops(drops, world.getRandom());
+    }
+
+    @VisibleForTesting
+    public static List<ItemStack> replaceWartDrops(final List<ItemStack> drops, final RandomSource random)
+    {
+        List<ItemStack> result = drops;
+        for (int i = 0; i < drops.size(); ++i)
         {
-            if (world.getRandom().nextInt(100) > 95)
+            final ItemStack stack = drops.get(i);
+            if ((stack.is(Items.NETHER_WART_BLOCK) || stack.is(Items.WARPED_WART_BLOCK)) && random.nextInt(100) > 95)
             {
-                if (stack.getItem() == Items.NETHER_WART_BLOCK)
+                if (result == drops) result = new ArrayList<>(drops);
+                final ItemStack fungus = new ItemStack(stack.is(Items.NETHER_WART_BLOCK) ? Items.CRIMSON_FUNGUS : Items.WARPED_FUNGUS);
+                if (stack.getCount() == 1) result.set(i, fungus);
+                else
                 {
-                    newDrops.add(new ItemStack(Items.CRIMSON_FUNGUS, 1));
-                }
-                else if (stack.getItem() == Items.WARPED_WART_BLOCK)
-                {
-                    newDrops.add(new ItemStack(Items.WARPED_FUNGUS, 1));
+                    result.set(i, stack.copyWithCount(stack.getCount() - 1));
+                    result.add(fungus);
                 }
             }
         }
-        if (newDrops.isEmpty())
-        {
-            return drops;
-        }
-        return newDrops;
+        return result;
     }
 
     /**

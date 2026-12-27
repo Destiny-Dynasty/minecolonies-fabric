@@ -525,7 +525,7 @@ public final class BlockPosUtil
         return world.getBlockState(coords).getDrops(new LootParams.Builder((ServerLevel) world)
                                                       .withLuck(fortune)
                                                       .withOptionalParameter(LootContextParams.BLOCK_ENTITY, world.getBlockEntity(coords))
-                                                      .withParameter(LootContextParams.ORIGIN, entity.position())
+                                                      .withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(coords))
                                                       .withParameter(LootContextParams.TOOL, stack));
     }
 

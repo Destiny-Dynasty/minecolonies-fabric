@@ -381,6 +381,46 @@ public final class WorkerUtil
     }
 
     /**
+     * Reserve a single real inventory item before notifying neighbors. Restore it on rejection.
+     * An already completed placement is safe to replay after loading a mine.
+     */
+    public static boolean placeBlockFromInventory(final AbstractEntityCitizen worker, final BlockPos pos, final BlockState state)
+    {
+        final Level world = worker.level();
+        if (world.isClientSide || world.isOutsideBuildHeight(pos) || !WorldUtil.isBlockLoaded(world, pos)) return false;
+        final BlockState previous = world.getBlockState(pos);
+        if (previous == state) return true;
+        if (previous.hasBlockEntity() || !previous.canBeReplaced() || !state.canSurvive(world, pos)) return false;
+
+        final var item = state.getBlock().asItem();
+        if (item == Items.AIR) return false;
+        final InventoryCitizen inventory = worker.getInventoryCitizen();
+        for (int slot = 0; slot < inventory.getSlots(); ++slot)
+        {
+            if (!inventory.getStackInSlot(slot).is(item)) continue;
+            final ItemStack payment = inventory.extractItem(slot, 1, false);
+            if (payment.isEmpty()) continue;
+            boolean placed = false;
+            try
+            {
+                // Updates may retain the position past this call. Never hand them a scan cursor.
+                placed = WorldUtil.setBlockState(world, pos.immutable(), state);
+                if (placed) worker.swing(worker.getUsedItemHand());
+                return placed;
+            }
+            finally
+            {
+                if (!placed)
+                {
+                    final ItemStack remainder = inventory.insertItem(slot, payment, false);
+                    if (!remainder.isEmpty()) worker.getCitizenItemHandler().entityDropItem(remainder);
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Find the last ladder by iterating over the y pos in the world.
      *
      * @param pos   the starting pos.

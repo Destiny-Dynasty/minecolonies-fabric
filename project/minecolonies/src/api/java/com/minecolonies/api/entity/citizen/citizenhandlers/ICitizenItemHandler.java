@@ -1,5 +1,6 @@
 package com.minecolonies.api.entity.citizen.citizenhandlers;
 
+import net.minecraft.world.level.Level;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.InteractionHand;
@@ -76,6 +77,17 @@ public interface ICitizenItemHandler
      * @param blockPos Block position.
      */
     void breakBlockWithToolInHand(@Nullable BlockPos blockPos);
+
+    /**
+     * Break a block and report success before the caller awards drops or experience.
+     * Older item handlers can keep the original callback.
+     */
+    default boolean tryBreakBlockWithToolInHand(@NotNull final Level level, @NotNull final BlockPos pos, final boolean damageTool)
+    {
+        final var previous = level.getBlockState(pos);
+        breakBlockWithToolInHand(pos);
+        return level.getBlockState(pos) != previous;
+    }
 
     /**
      * Handles the dropping of items from the entity.

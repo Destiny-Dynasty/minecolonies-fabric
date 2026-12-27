@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.util.RandomSource;
+import com.minecolonies.coremod.entity.ai.citizen.lumberjack.EntityAIWorkLumberjack;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -86,6 +88,29 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         final CompoundTag tag = new CompoundTag();
         tag.put("Pos", pos);
         return tag;
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void fungusReplacesOnlyOneWartAndPreservesOtherLoot(final GameTestHelper helper)
+    {
+        final var random = RandomSource.create(38281L);
+        for (final var wart : List.of(Items.WARPED_WART_BLOCK, Items.NETHER_WART_BLOCK))
+        {
+            final List<ItemStack> drops = List.of(new ItemStack(Items.CRIMSON_STEM, 2), new ItemStack(wart, 4));
+            final var fungus = wart == Items.WARPED_WART_BLOCK ? Items.WARPED_FUNGUS : Items.CRIMSON_FUNGUS;
+            int converted = 0;
+            for (int roll = 0; roll < 256; ++roll)
+            {
+                final List<ItemStack> result = EntityAIWorkLumberjack.replaceWartDrops(drops, random);
+                helper.assertTrue(result.get(0) == drops.get(0) && drops.get(1).getCount() == 4, "A fungus roll changed the original loot");
+                if (result == drops) continue;
+                ++converted;
+                helper.assertTrue(result.size() == 3 && result.get(1).is(wart) && result.get(1).getCount() == 3
+                  && result.get(2).is(fungus) && result.get(2).getCount() == 1, "A fungus removed an unrelated drop or consumed a whole stack");
+            }
+            helper.assertTrue(converted > 0 && converted < 256, "Seed did not exercise both outcomes");
+        }
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
@@ -207,6 +232,15 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         saved.put(BuildingConstants.TAG_OLD, nodes.getCompound(2).copy());
 
         final var module = new MinerLevelManagementModule();
+        final CompoundTag legacy = new CompoundTag();
+        legacy.putInt(BuildingConstants.TAG_STARTING_LEVEL, 0);
+        module.deserializeNBT(legacy);
+        helper.assertTrue(!module.hasStartingLevelShaft(), "An old unstarted mine acquired a shaft target");
+        module.setStartingLevelShaft(0);
+        final CompoundTag atZero = new CompoundTag();
+        module.serializeNBT(atZero);
+        module.deserializeNBT(atZero);
+        helper.assertTrue(module.hasStartingLevelShaft() && module.getStartingLevelShaft() == 0, "A shaft at Y=0 lost its target on restart");
         module.deserializeNBT(saved);
         module.deserializeNBT(saved);
         final MinerLevel mine = module.getCurrentLevel();
@@ -231,6 +265,7 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         brokenB.setStatus(Node.NodeStatus.COMPLETED);
         for (final Node broken : List.of(brokenA, brokenB))
         {
+            broken.setStyle(Node.NodeType.TUNNEL);
             final CompoundTag record = new CompoundTag();
             broken.write(record);
             nodes.add(record);

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.miner;
 
+import com.minecolonies.api.util.WorldUtil;
 import com.ldtteam.structurize.placement.BlockPlacementResult;
 import com.ldtteam.structurize.placement.StructurePhasePlacementResult;
 import com.ldtteam.structurize.placement.StructurePlacer;
@@ -13,7 +14,6 @@ import com.minecolonies.api.entity.ai.citizen.builder.IBuilderUndestroyable;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
-import com.minecolonies.api.entity.pathfinding.SurfaceType;
 import com.minecolonies.api.tileentities.AbstractTileEntityColonyBuilding;
 import com.minecolonies.api.util.*;
 import com.minecolonies.coremod.MineColonies;
@@ -23,23 +23,17 @@ import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner;
 import com.minecolonies.coremod.colony.interactionhandling.StandardInteraction;
 import com.minecolonies.coremod.colony.jobs.JobQuarrier;
 import com.minecolonies.coremod.colony.workorders.WorkOrderMiner;
-import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIStructureWithWorkOrder;
 import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
 import com.minecolonies.coremod.entity.ai.util.WorkerLoadOnlyStructureHandler;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.level.material.Fluids;
-import com.minecolonies.fabric.common.ToolActions;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Collections;
@@ -53,20 +47,15 @@ import static com.minecolonies.api.util.constant.StatisticsConstants.BLOCKS_MINE
 import static com.minecolonies.api.util.constant.StatisticsConstants.ORES_MINED;
 import static com.minecolonies.api.util.constant.TranslationConstants.QUARRY_MINER_FINISHED_QUARRY;
 import static com.minecolonies.api.util.constant.TranslationConstants.QUARRY_MINER_NO_QUARRY;
-import static com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner.FILL_BLOCK;
 import static com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIStructure.ItemCheckResult.RECALC;
-import static com.minecolonies.coremod.entity.ai.citizen.miner.EntityAIStructureMiner.RENDER_META_PICKAXE;
-import static com.minecolonies.coremod.entity.ai.citizen.miner.EntityAIStructureMiner.RENDER_META_SHOVEL;
 import static com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler.Stage.*;
 
 /**
  * Class which handles the quarrier behaviour.
  * The quarrier digs out a large hole and builds infrastructure around it.
  */
-public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<JobQuarrier, BuildingMiner>
+public class EntityAIQuarrier extends AbstractEntityAIExcavation<JobQuarrier>
 {
-    private static final String RENDER_META_TORCH = "torch";
-    private static final String RENDER_META_STONE = "stone";
 
     /**
      * Return to chest after 2x building level stacks.
@@ -573,36 +562,6 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
     }
 
     @Override
-    protected void updateRenderMetaData()
-    {
-        StringBuilder renderData = new StringBuilder(getState() == MINER_MINING_SHAFT || getState() == MINE_BLOCK || getState() == BUILDING_STEP ? RENDER_META_WORKING : "");
-        final ItemStack block = new ItemStack(getMainFillBlock());
-
-        for (int slot = 0; slot < worker.getInventoryCitizen().getSlots(); slot++)
-        {
-            final ItemStack stack = worker.getInventoryCitizen().getStackInSlot(slot);
-            if (stack.getItem() == Items.TORCH && renderData.indexOf(RENDER_META_TORCH) == -1)
-            {
-                renderData.append(RENDER_META_TORCH);
-            }
-            else if (stack.getItem() == block.getItem() && renderData.indexOf(RENDER_META_STONE) == -1)
-            {
-                renderData.append(RENDER_META_STONE);
-            }
-            else if (ToolActions.canPerformAction(stack, ToolActions.PICKAXE_DIG) && renderData.indexOf(RENDER_META_PICKAXE) == -1)
-            {
-                renderData.append(RENDER_META_PICKAXE);
-            }
-            else if (ToolActions.canPerformAction(stack, ToolActions.SHOVEL_DIG) && renderData.indexOf(RENDER_META_SHOVEL) == -1)
-            {
-                renderData.append(RENDER_META_SHOVEL);
-            }
-        }
-
-        worker.setRenderMetadata(renderData.toString());
-    }
-
-    @Override
     public IAIState doMining()
     {
         if (blockToMine == null)
@@ -610,24 +569,14 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
             return BUILDING_STEP;
         }
 
-        for (final Direction direction : Direction.values())
-        {
-            final BlockPos pos = blockToMine.relative(direction);
-            final BlockState surroundingState = world.getBlockState(pos);
-
-            final FluidState fluid = world.getFluidState(pos);
-            if (surroundingState.getBlock() == Blocks.LAVA || (fluid != null && !fluid.isEmpty() && (fluid.getType() == Fluids.LAVA || fluid.getType() == Fluids.FLOWING_LAVA)) || SurfaceType.isWater(world, pos, surroundingState, fluid))
-            {
-                setBlockFromInventory(pos, getMainFillBlock());
-            }
-        }
-
-        if (world.getBlockState(blockToMine).getBlock() instanceof AirBlock)
+        if (!WorldUtil.isBlockLoaded(world, blockToMine)) return getState();
+        if (world.getBlockState(blockToMine).isAir())
         {
             blockToMine = null;
             return BUILDING_STEP;
         }
 
+        if (!containAdjacentFluids(blockToMine)) return getState();
         if (!mineBlock(blockToMine, getCurrentWorkingPosition()))
         {
             worker.swing(InteractionHand.MAIN_HAND);
@@ -639,51 +588,10 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
         return BUILDING_STEP;
     }
 
-    /**
-     * Get the main fill block. Based on the settings.
-     *
-     * @return the main fill block.
-     */
-    private Block getMainFillBlock()
-    {
-        return building.getSetting(FILL_BLOCK).getValue().getBlock();
-    }
-
-    @Override
-    public ItemStack getTotalAmount(final ItemStack stack)
-    {
-        if (ItemStackUtils.isEmpty(stack))
-        {
-            return null;
-        }
-
-        final ItemStack copy = stack.copy();
-        copy.setCount(Math.max(super.getTotalAmount(stack).getCount(), copy.getMaxStackSize() / 2));
-        return copy;
-    }
-
     @Override
     public IAIState afterStructureLoading()
     {
         return BUILDING_STEP;
-    }
-
-    /**
-     * Handles the placement and reduction of a block from the inventory.
-     * @param location the place to place the block at.
-     * @param block the block.
-     */
-    private void setBlockFromInventory(@NotNull final BlockPos location, final Block block)
-    {
-        worker.swing(worker.getUsedItemHand());
-
-        final int slot = worker.getCitizenInventoryHandler().findFirstSlotInInventoryWith(block);
-        if (slot != -1)
-        {
-            getInventory().extractItem(slot, 1, false);
-            //Flag 1+2 is needed for updates
-            WorldUtil.setBlockState(world, location, block.defaultBlockState());
-        }
     }
 
     @Override

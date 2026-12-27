@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.basic;
 
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.entity.ai.citizen.builder.IBuilderUndestroyable;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.BlockPosUtil;
@@ -15,9 +16,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
-import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.NotNull;
@@ -159,77 +158,70 @@ public abstract class AbstractEntityAIInteract<J extends AbstractJob<?, J>, B ex
       final boolean getDrops,
       final Runnable blockBreakAction)
     {
+        if (world.isOutsideBuildHeight(blockToMine) || !WorldUtil.isBlockLoaded(world, blockToMine)) return false;
         final BlockState curBlockState = world.getBlockState(blockToMine);
-        @Nullable final Block curBlock = curBlockState.getBlock();
-        if (curBlock instanceof AirBlock
-              || curBlock instanceof IBuilderUndestroyable
-              || curBlock == Blocks.BEDROCK)
+        if (curBlockState.isAir() || curBlockState.getBlock() instanceof IBuilderUndestroyable
+              || curBlockState.getDestroySpeed(world, blockToMine) < 0)
         {
-            if (curBlockState.liquid())
-            {
-                world.removeBlock(blockToMine, false);
-            }
-            //no need to mine block...
             return true;
         }
 
-        if (checkMiningLocation(blockToMine, safeStand))
+        if (checkMiningLocation(blockToMine, safeStand, curBlockState))
         {
             //we have to wait for delay
             return false;
         }
 
+        // Reading loot needs the old state and block entity. Award it only after a successful break.
         final ItemStack tool = worker.getMainHandItem();
-
+        final List<ItemStack> drops;
         if (getDrops)
         {
-            //calculate fortune enchantment
-            final int fortune = ItemStackUtils.getFortuneOf(tool);
-
-            //create list for all item drops to be stored in
-            List<ItemStack> localItems = new ArrayList<>();
-
-            //Checks to see if the equipped tool has Silk Touch AND if the blocktoMine has a viable Item SilkTouch can get.
+            final ItemStack lootTool;
             if (!tool.isEmpty() && shouldSilkTouchBlock(curBlockState))
             {
-                final ItemStack fakeTool = tool.copy();
-                fakeTool.enchant(Enchantments.SILK_TOUCH, 1);
-                localItems.addAll(BlockPosUtil.getBlockDrops(world, blockToMine, fortune, fakeTool, worker));
+                lootTool = tool.copy();
+                lootTool.enchant(Enchantments.SILK_TOUCH, 1);
             }
-            //If Silk Touch doesn't work, get blocks with Fortune value as normal.
             else
             {
-                localItems.addAll(BlockPosUtil.getBlockDrops(world, blockToMine, fortune, tool, worker));
+                lootTool = tool;
             }
-
-            localItems = increaseBlockDrops(localItems);
-
-            //add the drops to the citizen
-            for (final ItemStack item : localItems)
-            {
-                InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(item, worker.getInventoryCitizen());
-            }
+            drops = BlockPosUtil.getBlockDrops(world, blockToMine, ItemStackUtils.getFortuneOf(tool), lootTool, worker);
         }
-
-        triggerMinedBlock(curBlockState);
+        else
+        {
+            drops = List.of();
+        }
 
         if (blockBreakAction == null)
         {
-            //Break the block
-            worker.getCitizenItemHandler().breakBlockWithToolInHand(blockToMine);
+            if (!worker.getCitizenItemHandler().tryBreakBlockWithToolInHand(world, blockToMine, damageTool)) return false;
         }
         else
         {
             blockBreakAction.run();
+            if (world.getBlockState(blockToMine) == curBlockState) return false;
         }
-
-        if (tool != ItemStack.EMPTY && damageTool)
+        if (getDrops)
         {
-            tool.getItem().inventoryTick(tool, world, worker, worker.getCitizenInventoryHandler().findFirstSlotInInventoryWith(tool.getItem()), true);
+            for (final ItemStack item : increaseBlockDrops(drops))
+            {
+                collectDrop(item);
+            }
         }
+        triggerMinedBlock(curBlockState);
+
         worker.getCitizenExperienceHandler().addExperience(XP_PER_BLOCK);
         this.incrementActionsDone();
         return true;
+    }
+
+    /** Leave only the uncollected remainder on the ground when the inventory fills mid-harvest. */
+    protected final void collectDrop(final ItemStack stack)
+    {
+        final ItemStack remainder = InventoryUtils.transferItemStackIntoNextBestSlotInItemHandlerWithResult(stack, worker.getInventoryCitizen());
+        if (!remainder.isEmpty()) worker.getCitizenItemHandler().entityDropItem(remainder);
     }
 
     /**
@@ -270,9 +262,8 @@ public abstract class AbstractEntityAIInteract<J extends AbstractJob<?, J>, B ex
      * @param safeStand   a safe stand to mine from (empty Block!)
      * @return true if you should wait
      */
-    private boolean checkMiningLocation(@NotNull final BlockPos blockToMine, @NotNull final BlockPos safeStand)
+    private boolean checkMiningLocation(@NotNull final BlockPos blockToMine, @NotNull final BlockPos safeStand, final BlockState curBlock)
     {
-        final BlockState curBlock = world.getBlockState(blockToMine);
 
         if (!holdEfficientTool(curBlock, blockToMine))
         {

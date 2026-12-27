@@ -1,8 +1,8 @@
 package com.minecolonies.api.util;
 
+import net.minecraft.world.level.block.Block;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -31,7 +31,6 @@ import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Predicate;
 
 import static com.minecolonies.api.util.constant.CitizenConstants.NIGHT;
@@ -265,72 +264,15 @@ public class WorldUtil
         return !world.getLevelData().getGameRules().getBoolean(GameRules.RULE_DOMOBSPAWNING) || world.getDifficulty().equals(Difficulty.PEACEFUL);
     }
 
-    /**
-     * Custom set block state, with 1 instead of default flag 3, to skip vanilla's path notify upon block change, making setBlockState expensive. The state change still affects
-     * neighbours and is synced
-     *
-     * @param world world to use
-     * @param pos   position to set
-     * @param state state to set
-     */
+    /** Notify clients and neighbors, including unrelated mobs affected by collision changes. */
     public static boolean setBlockState(final LevelAccessor world, final BlockPos pos, final BlockState state)
     {
-        if (world.isClientSide())
-        {
-            return world.setBlock(pos, state, 3);
-        }
-
-        return setBlockState(world, pos, state, 3);
+        return world.setBlock(pos, state, Block.UPDATE_ALL);
     }
 
-    /**
-     * Custom set block state, skips vanilla's path notify upon block change, making setBlockState expensive.
-     *
-     * @param world world to use
-     * @param pos   position to set
-     * @param state state to set
-     * @param flags flags to use
-     */
-    public static boolean setBlockState(final LevelAccessor world, final BlockPos pos, final BlockState state, int flags)
+    public static boolean setBlockState(final LevelAccessor world, final BlockPos pos, final BlockState state, final int flags)
     {
-        if (world.isClientSide() || !(world instanceof ServerLevel))
-        {
-            return world.setBlock(pos, state, flags);
-        }
-
-        if ((flags & 2) != 0)
-        {
-            final Set<Mob> activeNavigators = com.minecolonies.fabric.compat.FabricVanillaCompat.navigatingMobs((ServerLevel) world);
-            if (activeNavigators == null)
-            {
-                return world.setBlock(pos, state, flags);
-            }
-
-            final Set<Mob> navigators = new java.util.HashSet<>(activeNavigators);
-            try
-            {
-                activeNavigators.clear();
-            }
-            catch (final UnsupportedOperationException ignored)
-            {
-                // Some Fabric/mapping combinations do not expose this private vanilla set.
-                // Keep placement functional even when the pathfinding optimization is unavailable.
-                return world.setBlock(pos, state, flags);
-            }
-
-            try
-            {
-                return world.setBlock(pos, state, flags);
-            }
-            finally
-            {
-                activeNavigators.addAll(navigators);
-            }
-        }
-        else
-        {
-            return world.setBlock(pos, state, flags);
-        }
+        return world.setBlock(pos, state, flags);
     }
 
     /**

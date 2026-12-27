@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.entity.ai.citizen.miner;
 
+import com.minecolonies.api.entity.ai.citizen.builder.IBuilderUndestroyable;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.advancements.AdvancementTriggers;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
@@ -7,14 +9,12 @@ import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
-import com.minecolonies.api.entity.pathfinding.SurfaceType;
 import com.minecolonies.api.util.*;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.colony.buildings.modules.MinerLevelManagementModule;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner;
 import com.minecolonies.coremod.colony.interactionhandling.StandardInteraction;
 import com.minecolonies.coremod.colony.jobs.JobMiner;
-import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIStructureWithWorkOrder;
 import com.minecolonies.coremod.util.AdvancementUtils;
 import com.minecolonies.coremod.util.WorkerUtil;
 import net.minecraft.core.BlockPos;
@@ -23,12 +23,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.level.material.Fluids;
-import com.minecolonies.fabric.common.ToolActions;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -40,24 +36,20 @@ import static com.minecolonies.api.util.constant.StatisticsConstants.BLOCKS_MINE
 import static com.minecolonies.api.util.constant.StatisticsConstants.ORES_MINED;
 import static com.minecolonies.api.util.constant.TranslationConstants.INVALID_MINESHAFT;
 import static com.minecolonies.api.util.constant.TranslationConstants.NEEDS_BETTER_HUT;
-import static com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner.FILL_BLOCK;
 import static com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner.initStructure;
 import static com.minecolonies.coremod.util.WorkerUtil.getLastLadder;
 
 /**
  * Class which handles the miner behaviour.
  */
-public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrder<JobMiner, BuildingMiner>
+public class EntityAIStructureMiner extends AbstractEntityAIExcavation<JobMiner>
 {
     /**
      * Lead the miner to the other side of the shaft.
      */
     private static final int OTHER_SIDE_OF_SHAFT = 6;
 
-    /**
-     * Batchsizes of fill blocks to request.
-     */
-    private static final int COBBLE_REQUEST_BATCHES = 32;
+    private static final Direction[] ORE_SIDES = Direction.values();
 
     /**
      * Batch sizes of ladders to request.
@@ -69,7 +61,6 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     public static final String RENDER_META_SHOVEL = "shovel";
     public static final String RENDER_META_PICKAXE = "pickaxe";
 
-    private static final int NODE_DISTANCE       = 7;
     /**
      * Return to chest after building level stacks.
      */
@@ -88,12 +79,6 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     private static final int ROTATE_ONCE        = 1;
     private static final int ROTATE_TWICE       = 2;
     private static final int ROTATE_THREE_TIMES = 3;
-    private static final int ROTATE_FOUR_TIMES  = 4;
-
-    /**
-     * Check for liquids in the following range.
-     */
-    private static final int LIQUID_CHECK_RANGE = 5;
 
     /**
      * Mining icon
@@ -186,36 +171,6 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     }
 
     @Override
-    protected void updateRenderMetaData()
-    {
-        StringBuilder renderData = new StringBuilder(getState() == MINER_MINING_SHAFT || getState() == MINE_BLOCK || getState() == BUILDING_STEP ? RENDER_META_WORKING : "");
-        final ItemStack block = new ItemStack(getMainFillBlock());
-
-        for (int slot = 0; slot < worker.getInventoryCitizen().getSlots(); slot++)
-        {
-            final ItemStack stack = worker.getInventoryCitizen().getStackInSlot(slot);
-            if (stack.getItem() == Items.TORCH && renderData.indexOf(RENDER_META_TORCH) == -1)
-            {
-                renderData.append(RENDER_META_TORCH);
-            }
-            else if (stack.getItem() == block.getItem() && renderData.indexOf(RENDER_META_STONE) == -1)
-            {
-                renderData.append(RENDER_META_STONE);
-            }
-            else if (ToolActions.canPerformAction(stack, ToolActions.PICKAXE_DIG) && renderData.indexOf(RENDER_META_PICKAXE) == -1)
-            {
-                renderData.append(RENDER_META_PICKAXE);
-            }
-            else if (ToolActions.canPerformAction(stack, ToolActions.SHOVEL_DIG) && renderData.indexOf(RENDER_META_SHOVEL) == -1)
-            {
-                renderData.append(RENDER_META_SHOVEL);
-            }
-        }
-
-        worker.setRenderMetadata(renderData.toString());
-    }
-
-    @Override
     public IAIState doMining()
     {
         if (blockToMine == null)
@@ -223,29 +178,19 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
             return BUILDING_STEP;
         }
 
-        for (final Direction direction : Direction.values())
-        {
-            final BlockPos pos = blockToMine.relative(direction);
-            final BlockState surroundingState = world.getBlockState(pos);
-
-            final FluidState fluid = world.getFluidState(pos);
-            if (surroundingState.getBlock() == Blocks.LAVA || (fluid != null && !fluid.isEmpty() && (fluid.getType() == Fluids.LAVA || fluid.getType() == Fluids.FLOWING_LAVA)) || SurfaceType.isWater(world, pos, surroundingState, fluid))
-            {
-                setBlockFromInventory(pos, getMainFillBlock());
-            }
-        }
-
+        if (!WorldUtil.isBlockLoaded(world, blockToMine)) return getState();
         final BlockState blockState = world.getBlockState(blockToMine);
         if (!IColonyManager.getInstance().getCompatibilityManager().isOre(blockState))
         {
             blockToMine = getSurroundingOreOrDefault(blockToMine);
         }
 
-        if (world.getBlockState(blockToMine).getBlock() instanceof AirBlock)
+        if (world.getBlockState(blockToMine).isAir())
         {
             return BUILDING_STEP;
         }
 
+        if (!containAdjacentFluids(blockToMine)) return getState();
         if (!mineBlock(blockToMine, getCurrentWorkingPosition()))
         {
             worker.swing(InteractionHand.MAIN_HAND);
@@ -270,13 +215,12 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
 
     private BlockPos getSurroundingOreOrDefault(final BlockPos pos)
     {
-        for (Direction direction : Direction.values())
+        final var compatibility = IColonyManager.getInstance().getCompatibilityManager();
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (final Direction direction : ORE_SIDES)
         {
-            final BlockPos offset = pos.relative(direction);
-            if (IColonyManager.getInstance().getCompatibilityManager().isOre(world.getBlockState(offset)))
-            {
-                return offset;
-            }
+            cursor.setWithOffset(pos, direction);
+            if (WorldUtil.isBlockLoaded(world, cursor) && compatibility.isOre(world.getBlockState(cursor))) return cursor.immutable();
         }
         return pos;
     }
@@ -304,56 +248,36 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     @NotNull
     private IAIState repairLadder()
     {
-        final int lastLadder = getLastLadder(building.getLadderLocation(), world);
-        @NotNull final BlockPos nextCobble =
-          new BlockPos(building.getCobbleLocation().getX(), lastLadder - 1, building.getCobbleLocation().getZ());
-        @NotNull final BlockPos nextLadder =
-          new BlockPos(building.getLadderLocation().getX(), lastLadder - 1, building.getLadderLocation().getZ());
-        @NotNull final BlockPos safeStand =
-          new BlockPos(building.getLadderLocation().getX(), lastLadder, building.getLadderLocation().getZ());
-
-        if (!world.getBlockState(nextCobble).canOcclude())
-        {
-            if (!checkIfRequestForItemExistOrCreate(new ItemStack(getSolidSubstitution(nextCobble).getBlock()), COBBLE_REQUEST_BATCHES, 1))
-            {
-                return getState();
-            }
-            if (!world.getBlockState(nextCobble).isAir() && !mineBlock(nextCobble, safeStand))
-            {
-                return getState();
-            }
-            setBlockFromInventory(nextCobble, getLadderBackFillBlock());
-            return getState();
-        }
-
-        if (!com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(world.getBlockState(nextLadder), world, nextLadder, worker) && !world.getBlockState(nextLadder).canOcclude())
-        {
-            if (!checkIfRequestForItemExistOrCreate(new ItemStack(Blocks.LADDER), LADDER_REQUEST_BATCHES, 1))
-            {
-                return getState();
-            }
-            if (!world.getBlockState(nextLadder).isAir() && !mineBlock(nextLadder, safeStand))
-            {
-                return getState();
-            }
-            //Get ladder orientation
-            final BlockState metadata = Blocks.LADDER.defaultBlockState()
-                                          .setValue(HorizontalDirectionalBlock.FACING,
-                                            Direction.getNearest(nextLadder.getX() - nextCobble.getX(), 0, nextLadder.getZ() - nextCobble.getZ()));
-            setBlockFromInventory(nextLadder, Blocks.LADDER, metadata);
-            return getState();
-        }
-        return MINER_CHECK_MINESHAFT;
+        final BlockPos ladder = building.getLadderLocation();
+        final BlockPos backing = building.getCobbleLocation();
+        if (ladder == null || backing == null) return START_WORKING;
+        if (!WorldUtil.isBlockLoaded(world, ladder) || !WorldUtil.isBlockLoaded(world, backing)) return getState();
+        final int bottom = getLastLadder(ladder, world);
+        if (bottom <= world.getMinBuildHeight()) return MINER_CHECK_MINESHAFT;
+        final BlockPos next = ladder.atY(bottom - 1);
+        if (world.getBlockState(next).canOcclude()) return MINER_CHECK_MINESHAFT;
+        return placeLadderStep(next, backing.atY(bottom - 1), ladder.atY(bottom), true) ? MINER_CHECK_MINESHAFT : getState();
     }
 
-    /**
-     * Get the main fill block. Based on the settings.
-     *
-     * @return the main fill block.
-     */
-    private Block getMainFillBlock()
+    /** Cover the support and ladder separately so interruptions can resume either half exactly once. */
+    private boolean placeLadderStep(final BlockPos ladder, final BlockPos support, final BlockPos stand, final boolean repair)
     {
-        return building.getSetting(FILL_BLOCK).getValue().getBlock();
+        final Direction direction = Direction.getNearest(ladder.getX() - support.getX(), 0, ladder.getZ() - support.getZ());
+        if (direction.getAxis().isVertical() || !ladder.relative(direction.getOpposite()).equals(support)) return false;
+        final BlockState ladderState = Blocks.LADDER.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, direction);
+        final BlockState back = getLadderBackFillBlock().defaultBlockState();
+        final BlockState previous = world.getBlockState(support);
+        if (previous != back && !(repair && ladderState.canSurvive(world, ladder)))
+        {
+            if (!checkIfRequestForItemExistOrCreate(new ItemStack(back.getBlock()), COBBLE_REQUEST_BATCHES, 1)
+                  || (!previous.canBeReplaced() && !mineBlock(support, stand))
+                  || !WorkerUtil.placeBlockFromInventory(worker, support, back)) return false;
+        }
+        final BlockState current = world.getBlockState(ladder);
+        if (current == ladderState) return true;
+        return checkIfRequestForItemExistOrCreate(new ItemStack(Blocks.LADDER), LADDER_REQUEST_BATCHES, 1)
+                 && (current.canBeReplaced() || mineBlock(ladder, stand))
+                 && WorkerUtil.placeBlockFromInventory(worker, ladder, ladderState);
     }
 
     /**
@@ -375,7 +299,10 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     {
         final BuildingMiner buildingMiner = building;
         // Check if we reached the bottom of the shaft
-        final int lastLadder = getLastLadder(buildingMiner.getLadderLocation(), world);
+        final BlockPos top = buildingMiner.getLadderLocation();
+        if (top == null || buildingMiner.getCobbleLocation() == null) return START_WORKING;
+        if (!WorldUtil.isBlockLoaded(world, top)) return getState();
+        final int lastLadder = getLastLadder(top, world);
         if (lastLadder < world.getMinBuildHeight() + SHAFT_BASE_DEPTH)
         {
             AdvancementUtils.TriggerAdvancementPlayersForColony(job.getColony(), AdvancementTriggers.DEEP_MINE::trigger);
@@ -397,218 +324,126 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
         return MINER_MINING_SHAFT;
     }
 
-    @Override
-    public ItemStack getTotalAmount(final ItemStack stack)
-    {
-        if (ItemStackUtils.isEmpty(stack))
-        {
-            return null;
-        }
-
-        final ItemStack copy = stack.copy();
-        copy.setCount(Math.max(super.getTotalAmount(stack).getCount(), copy.getMaxStackSize() / 2));
-        return copy;
-    }
-
     private IAIState doShaftMining()
     {
-
-        minerWorkingLocation = getNextBlockInShaftToMine();
-        if (minerWorkingLocation == null)
+        final BlockPos top = building.getLadderLocation();
+        final BlockPos backing = building.getCobbleLocation();
+        if (top == null || backing == null) return START_WORKING;
+        final int dx = top.getX() - backing.getX();
+        final int dz = top.getZ() - backing.getZ();
+        if (Math.abs(dx) + Math.abs(dz) != 1)
         {
-            return advanceLadder(MINER_MINING_SHAFT);
+            worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(INVALID_MINESHAFT), ChatPriority.BLOCKING));
+            return IDLE;
         }
 
-        //Note for future me:
-        //we have to return; on false of this method
-        //but omitted because end of method.
-        if (mineBlock(minerWorkingLocation, currentStandingPosition))
+        final int centerX = top.getX() + SHAFT_RADIUS * dx;
+        final int centerZ = top.getZ() + SHAFT_RADIUS * dz;
+        if (!WorldUtil.areChunksLoaded(world, centerX - SAFE_CHECK_RANGE, centerZ - SAFE_CHECK_RANGE, centerX + SAFE_CHECK_RANGE, centerZ + SAFE_CHECK_RANGE))
         {
-            worker.decreaseSaturationForContinuousAction();
+            walkToBlock(top);
+            return MINER_MINING_SHAFT;
         }
-
+        final int bottom = getLastLadder(top, world);
+        if (bottom < building.getDepthLimit(world)) return MINER_CHECK_MINESHAFT;
+        if (!selectShaftBlock(top, bottom, centerX, centerZ)) return MINER_MINING_SHAFT;
+        if (minerWorkingLocation == null) return advanceLadder(top, backing, bottom, centerX, centerZ);
+        if (mineBlock(minerWorkingLocation, currentStandingPosition)) worker.decreaseSaturationForContinuousAction();
         return MINER_MINING_SHAFT;
     }
 
-    private IAIState advanceLadder(final IAIState state)
+    private IAIState advanceLadder(final BlockPos top, final BlockPos backing, final int bottom, final int centerX, final int centerZ)
     {
-        if (!checkIfRequestForItemExistOrCreate(new ItemStack(getLadderBackFillBlock()), COBBLE_REQUEST_BATCHES, 1) ||
-              !checkIfRequestForItemExistOrCreate(new ItemStack(Blocks.LADDER), LADDER_REQUEST_BATCHES, 1))
+        final BlockPos nextLadder = top.atY(bottom - 1);
+        final BlockPos nextCobble = backing.atY(bottom - 1);
+        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
+        if (!module.hasStartingLevelShaft()) module.setStartingLevelShaft(nextCobble.getY() - 4);
+        if (nextCobble.getY() < module.getStartingLevelShaft()) return MINER_BUILDING_SHAFT;
+        if (!world.getBlockState(nextLadder).canOcclude()) return MINER_REPAIRING_LADDER;
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int x = centerX - SAFE_CHECK_RANGE; x <= centerX + SAFE_CHECK_RANGE; ++x)
         {
-            return state;
-        }
-
-        final int lastLadder = getLastLadder(building.getLadderLocation(), world);
-        if (ladderDamaged(lastLadder))
-        {
-            return MINER_REPAIRING_LADDER;
-        }
-
-        final BlockPos vector = building.getLadderLocation().subtract(building.getCobbleLocation());
-        final int xOffset = SHAFT_RADIUS * vector.getX();
-        final int zOffset = SHAFT_RADIUS * vector.getZ();
-
-        @NotNull final BlockPos nextLadder =
-          new BlockPos(building.getLadderLocation().getX(), lastLadder - 1, building.getLadderLocation().getZ());
-        @NotNull final BlockPos safeCobble =
-          new BlockPos(building.getLadderLocation().getX(), lastLadder - 2, building.getLadderLocation().getZ());
-
-        //Check for safe floor
-        for (int x = -SAFE_CHECK_RANGE; x <= SAFE_CHECK_RANGE; x++)
-        {
-            for (int z = -SAFE_CHECK_RANGE; z <= SAFE_CHECK_RANGE; z++)
+            for (int z = centerZ - SAFE_CHECK_RANGE; z <= centerZ + SAFE_CHECK_RANGE; ++z)
             {
-                @NotNull final BlockPos curBlock = new BlockPos(safeCobble.getX() + x + xOffset, safeCobble.getY(), safeCobble.getZ() + z + zOffset);
-                if (!secureBlock(curBlock, currentStandingPosition))
-                {
-                    return state;
-                }
+                if (!secureBlock(cursor.set(x, bottom - 2, z), currentStandingPosition)) return MINER_MINING_SHAFT;
             }
         }
 
-        @NotNull final BlockPos safeStand =
-          new BlockPos(building.getLadderLocation().getX(), lastLadder, building.getLadderLocation().getZ());
-        @NotNull final BlockPos nextCobble =
-          new BlockPos(building.getCobbleLocation().getX(), lastLadder - 1, building.getCobbleLocation().getZ());
-
-        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
-        if (module.getStartingLevelShaft() == 0)
-        {
-            module.setStartingLevelShaft(nextCobble.getY() - 4);
-        }
-
-        if (nextCobble.getY() < module.getStartingLevelShaft())
-        {
-            return MINER_BUILDING_SHAFT;
-        }
-
-        if ((!mineBlock(nextCobble, safeStand) && !world.getBlockState(nextCobble).canBeReplaced())
-              || (!mineBlock(nextLadder, safeStand) && !world.getBlockState(nextLadder).canBeReplaced()))
-        {
-            //waiting until blocks are mined
-            return state;
-        }
-
-
-        //Get ladder orientation
-        final BlockState metadata = getBlockState(safeStand);
-
-        //set solid block
-        setBlockFromInventory(nextCobble, getLadderBackFillBlock());
-        //set ladder
-        setBlockFromInventory(nextLadder, Blocks.LADDER, metadata);
-        this.incrementActionsDoneAndDecSaturation();
+        if (!placeLadderStep(nextLadder, nextCobble, top.atY(bottom), false)) return MINER_MINING_SHAFT;
+        incrementActionsDoneAndDecSaturation();
         return MINER_CHECK_MINESHAFT;
     }
 
-    private BlockState getBlockState(@NotNull final BlockPos pos)
-    {
-        return world.getBlockState(pos);
-    }
-
     /**
-     * Calculates the next non-air block to mine. Will take the nearest block it finds.
-     *
-     * @return the next block to mine.
+     * Scan the safety perimeter and interior in one pass, retaining the original search order and scoring.
+     * False means a fluid still needs material, while a null target on success means a cleared layer.
      */
-    @Nullable
-    private BlockPos getNextBlockInShaftToMine()
+    private boolean selectShaftBlock(final BlockPos top, final int bottom, final int centerX, final int centerZ)
     {
-        final BlockPos ladderPos = building.getLadderLocation();
-        final int lastLadder = getLastLadder(ladderPos, world);
-        if (minerWorkingLocation == null)
+        final BlockPos origin = minerWorkingLocation == null ? top.atY(bottom + 1) : minerWorkingLocation;
+        if (minerWorkingLocation == null || origin.getY() == bottom || origin.getY() == bottom + 1)
         {
-            minerWorkingLocation = new BlockPos(ladderPos.getX(), lastLadder + 1, ladderPos.getZ());
-        }
-        Block block = getBlock(minerWorkingLocation);
-        if (!(block instanceof AirBlock)
-              && block != Blocks.LADDER
-              && !(block.equals(Blocks.WATER)
-                     || block.equals(Blocks.LAVA)))
-        {
-            if (currentStandingPosition == null)
+            final BlockState target = world.getBlockState(origin);
+            if (!target.isAir() && !target.is(Blocks.LADDER) && !target.liquid()
+                  && !(target.getBlock() instanceof IBuilderUndestroyable) && target.getDestroySpeed(world, origin) >= 0)
             {
-                currentStandingPosition = minerWorkingLocation;
+                if (minerWorkingLocation == null || currentStandingPosition == null) currentStandingPosition = origin;
+                minerWorkingLocation = origin;
+                return true;
             }
-            return minerWorkingLocation;
         }
-        currentStandingPosition = minerWorkingLocation;
-        @Nullable BlockPos nextBlockToMine = null;
-        double bestDistance = Double.MAX_VALUE;
-
-        final BlockPos vector = building.getLadderLocation().subtract(building.getCobbleLocation());
-        final int xOffset = SHAFT_RADIUS * vector.getX();
-        final int zOffset = SHAFT_RADIUS * vector.getZ();
-
-        //remove water for safety
-        for (int x = SHAFT_RADIUS + xOffset + 2; x >= -SHAFT_RADIUS + xOffset - 2; x--)
+        currentStandingPosition = origin;
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        int bestX = 0, bestZ = 0;
+        double best = Double.POSITIVE_INFINITY;
+        for (int x = centerX + SAFE_CHECK_RANGE; x >= centerX - SAFE_CHECK_RANGE; --x)
         {
-            for (int z = -SHAFT_RADIUS + zOffset - 2; z <= SHAFT_RADIUS + zOffset + 2; z++)
+            for (int z = centerZ - SAFE_CHECK_RANGE; z <= centerZ + SAFE_CHECK_RANGE; ++z)
             {
-                if (x == 0 && 0 == z)
+                if (x == top.getX() && z == top.getZ()) continue;
+                cursor.set(x, bottom, z);
+                BlockState state = world.getBlockState(cursor);
+                if (state.isAir()) continue;
+                if (state.is(Blocks.WATER) || state.is(Blocks.LAVA))
                 {
-                    continue;
+                    if (!containFluid(cursor, state)) return false;
+                    state = world.getBlockState(cursor);
                 }
-                @NotNull final BlockPos curBlock = new BlockPos(ladderPos.getX() + x, lastLadder, ladderPos.getZ() + z);
-                block = getBlock(curBlock);
-                if (block.equals(Blocks.WATER)
-                      || block.equals(Blocks.LAVA))
+                if (Math.abs(x - centerX) > SHAFT_RADIUS || Math.abs(z - centerZ) > SHAFT_RADIUS
+                      || state.isAir() || state.getDestroySpeed(world, cursor) < 0 || state.getBlock() instanceof IBuilderUndestroyable) continue;
+                final double local = cursor.distSqr(origin);
+                final double distance = cursor.distSqr(top) + local * local;
+                if (distance < best)
                 {
-                    setBlockFromInventory(curBlock, getMainFillBlock());
+                    bestX = x;
+                    bestZ = z;
+                    best = distance;
                 }
             }
         }
-
-
-        //7x7 shaft find nearest block
-        //Beware from positive to negative! to draw the miner to a wall to go down
-        for (int x = SHAFT_RADIUS + xOffset; x >= -SHAFT_RADIUS + xOffset; x--)
+        if (best == Double.POSITIVE_INFINITY)
         {
-            for (int z = -SHAFT_RADIUS + zOffset; z <= SHAFT_RADIUS + zOffset; z++)
+            minerWorkingLocation = null;
+            return true;
+        }
+
+        minerWorkingLocation = new BlockPos(bestX, bottom, bestZ);
+        best = Double.POSITIVE_INFINITY;
+        for (int x = bestX + 1; x >= bestX - 1; --x)
+        {
+            for (int z = bestZ - 1; z <= bestZ + 1; ++z)
             {
-                if (x == 0 && 0 == z)
+                if (x == bestX && z == bestZ) continue;
+                cursor.set(x, bottom, z);
+                final double distance = cursor.distSqr(top);
+                if (distance < best && world.isEmptyBlock(cursor))
                 {
-                    continue;
-                }
-                @NotNull final BlockPos curBlock = new BlockPos(ladderPos.getX() + x, lastLadder, ladderPos.getZ() + z);
-                final double distance = curBlock.distSqr(ladderPos) + Math.pow(curBlock.distSqr(minerWorkingLocation), 2);
-                block = getBlock(curBlock);
-                if (distance < bestDistance
-                      && !world.isEmptyBlock(curBlock))
-                {
-                    if (block.equals(Blocks.WATER)
-                          || block.equals(Blocks.LAVA))
-                    {
-                        setBlockFromInventory(curBlock, getMainFillBlock());
-                    }
-                    nextBlockToMine = curBlock;
-                    bestDistance = distance;
+                    currentStandingPosition = cursor.immutable();
+                    best = distance;
                 }
             }
         }
-        //find good looking standing position
-        bestDistance = Double.MAX_VALUE;
-        if (nextBlockToMine != null)
-        {
-            for (int x = 1; x >= -1; x--)
-            {
-                for (int z = -1; z <= 1; z++)
-                {
-                    if (x == 0 && 0 == z)
-                    {
-                        continue;
-                    }
-                    @NotNull final BlockPos curBlock = new BlockPos(nextBlockToMine.getX() + x, lastLadder, nextBlockToMine.getZ() + z);
-                    final double distance = curBlock.distSqr(ladderPos);
-                    if (distance < bestDistance && world.isEmptyBlock(curBlock))
-                    {
-                        currentStandingPosition = curBlock;
-                        bestDistance = distance;
-                    }
-                }
-            }
-        }
-        return nextBlockToMine;
+        return true;
     }
 
     @NotNull
@@ -724,109 +559,44 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
 
     private boolean secureBlock(@NotNull final BlockPos curBlock, @NotNull final BlockPos safeStand)
     {
-        if ((!getBlockState(curBlock).blocksMotion() && getBlock(curBlock) != Blocks.TORCH)
-              || IColonyManager.getInstance().getCompatibilityManager().isOre(world.getBlockState(curBlock)))
+        final BlockState state = world.getBlockState(curBlock);
+        if ((state.blocksMotion() || state.is(Blocks.TORCH)) && !IColonyManager.getInstance().getCompatibilityManager().isOre(state))
         {
-            if (!mineBlock(curBlock, safeStand))
-            {
-                //make securing go fast to not confuse the player
-                setDelay(1);
-                return false;
-            }
-            if (!checkIfRequestForItemExistOrCreate(new ItemStack(getMainFillBlock()), COBBLE_REQUEST_BATCHES, 1))
-            {
-                return false;
-            }
-
-            setBlockFromInventory(curBlock, getMainFillBlock());
-            //To set it to clean stone... would be cheating
+            return true;
+        }
+        final Block fill = getMainFillBlock();
+        if (!checkIfRequestForItemExistOrCreate(new ItemStack(fill), COBBLE_REQUEST_BATCHES, 1)) return false;
+        final BlockPos site = curBlock.immutable();
+        if (!state.canBeReplaced() && !mineBlock(site, safeStand))
+        {
+            setDelay(1);
             return false;
         }
-        return true;
+        // Keep the original limit of a single repaired floor block per action.
+        WorkerUtil.placeBlockFromInventory(worker, site, fill.defaultBlockState());
+        return false;
     }
 
     private IAIState executeStructurePlacement(@NotNull final Node mineNode, @NotNull final BlockPos standingPosition, final int rotation)
     {
-        mineNode.setStatus(Node.NodeStatus.IN_PROGRESS);
-        building.markDirty();
-        //Preload structures
-        if (job.getBlueprint() == null)
+        if (mineNode.getStatus() != Node.NodeStatus.IN_PROGRESS)
         {
-            initStructure(mineNode, rotation, new BlockPos(mineNode.getX(), building.getFirstModuleOccurance(MinerLevelManagementModule.class).getCurrentLevel().getDepth(), mineNode.getZ()), building, world, job);
-            return LOAD_STRUCTURE;
+            mineNode.setStatus(Node.NodeStatus.IN_PROGRESS);
+            building.markDirty();
         }
-
-        //Check for liquids
-        for (int x = -NODE_DISTANCE / 2 - 1; x <= NODE_DISTANCE / 2 + 1; x++)
+        if (!job.hasWorkOrder())
         {
-            for (int z = -NODE_DISTANCE / 2 - 1; z <= NODE_DISTANCE / 2 + 1; z++)
-            {
-                for (int y = -1; y <= LIQUID_CHECK_RANGE; y++)
-                {
-                    @NotNull final BlockPos curBlock = new BlockPos(mineNode.getX() + x, standingPosition.getY() + y, mineNode.getZ() + z);
-                    final Block block = getBlock(curBlock);
-                    if (block.equals(Blocks.WATER)
-                          || block.equals(Blocks.LAVA))
-                    {
-                        setBlockFromInventory(curBlock, getMainFillBlock());
-                    }
-                }
-            }
+            initStructure(mineNode, rotation, new BlockPos(mineNode.getX(), standingPosition.getY(), mineNode.getZ()), building, world, job);
         }
-
+        // Contain water and lava beside each actual target in doMining, also for resumed orders.
         workingNode = null;
-
-        if (job.getBlueprint() != null)
-        {
-            return LOAD_STRUCTURE;
-        }
-
-        return MINER_MINING_NODE;
+        return LOAD_STRUCTURE;
     }
 
     @Override
     public IAIState afterStructureLoading()
     {
         return BUILDING_STEP;
-    }
-
-    private void setBlockFromInventory(@NotNull final BlockPos location, @NotNull final Block block)
-    {
-        worker.swing(worker.getUsedItemHand());
-        setBlockFromInventory(location, block, block.defaultBlockState());
-    }
-
-    private void setBlockFromInventory(@NotNull final BlockPos location, final Block block, final BlockState metadata)
-    {
-        final int slot;
-        if (block instanceof LadderBlock)
-        {
-            slot = worker.getCitizenInventoryHandler().findFirstSlotInInventoryWith(block);
-        }
-        else
-        {
-            slot = worker.getCitizenInventoryHandler().findFirstSlotInInventoryWith(block);
-        }
-        if (slot != -1)
-        {
-            getInventory().extractItem(slot, 1, false);
-            //Flag 1+2 is needed for updates
-            WorldUtil.setBlockState(world, location, metadata);
-        }
-    }
-
-    private Block getBlock(@NotNull final BlockPos loc)
-    {
-        return world.getBlockState(loc).getBlock();
-    }
-
-    private int getFirstLadder(@NotNull BlockPos pos)
-    {
-        while (com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(world.getBlockState(pos), world, pos, worker))
-        {
-            pos = pos.above();
-        }
-        return pos.getY() - 1;
     }
 
     @Override
@@ -935,13 +705,10 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     {
         super.triggerMinedBlock(blockToMine);
 
-        final double chance = 1 + worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(MORE_ORES);
-
         if (IColonyManager.getInstance().getCompatibilityManager().isLuckyBlock(blockToMine.getBlock()))
         {
-            final int level = building.getBuildingLevel();
-            InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(IColonyManager.getInstance().getCompatibilityManager().getRandomLuckyOre(chance, level),
-              worker.getInventoryCitizen());
+            final double chance = 1 + job.getColony().getResearchManager().getResearchEffects().getEffectStrength(MORE_ORES);
+            collectDrop(IColonyManager.getInstance().getCompatibilityManager().getRandomLuckyOre(chance, building.getBuildingLevel()));
         }
 
         if (IColonyManager.getInstance().getCompatibilityManager().isOre(blockToMine))
@@ -972,13 +739,5 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
         }
         if (!isThereAStructureToBuild()) return getState() == BUILDING_STEP;
         return order != null && getState() != PICK_UP_RESIDUALS && !WorldUtil.isBlockLoaded(world, order.getLocation());
-    }
-
-    private boolean ladderDamaged(final int lastLadder)
-    {
-        @NotNull final BlockPos nextLadder =
-          new BlockPos(building.getLadderLocation().getX(), lastLadder - 1, building.getLadderLocation().getZ());
-
-        return !com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(world.getBlockState(nextLadder), world, nextLadder, worker) && !world.getBlockState(nextLadder).canOcclude();
     }
 }

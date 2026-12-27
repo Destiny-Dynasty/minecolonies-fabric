@@ -1,5 +1,9 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.entity.ai.navigation.PathNavigation;
+import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
+import net.minecraft.world.entity.animal.Cow;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.GameType;
 import com.minecolonies.api.colony.requestsystem.requestable.StackList;
 import com.minecolonies.coremod.colony.requestsystem.requests.StandardRequests;
@@ -539,6 +543,52 @@ public final class MineColoniesGameTests implements FabricGameTest
           "A nearer request should score better when priorities match");
         helper.assertTrue(groupedDeliveries < singleDelivery,
           "A destination serving multiple requests should score better than an isolated request");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 200)
+    public void placingBlocksKeepsUnrelatedMobNavigationActive(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BlockPos target = helper.absolutePos(new BlockPos(1, 1, 1));
+        level.setBlock(target, Blocks.AIR.defaultBlockState(), 3);
+        final int[] requests = {0};
+        final Cow cow = new Cow(EntityType.COW, level)
+        {
+            @Override
+            protected PathNavigation createNavigation(final Level world)
+            {
+                return new GroundPathNavigation(this, world)
+                {
+                    @Override
+                    public boolean shouldRecomputePath(final BlockPos changed)
+                    {
+                        return target.equals(changed);
+                    }
+
+                    @Override
+                    public void recomputePath()
+                    {
+                        ++requests[0];
+                    }
+                };
+            }
+        };
+        cow.moveTo(target.getX() + 2.5, target.getY(), target.getZ() + 0.5);
+        helper.assertTrue(level.addFreshEntity(cow), "Could not add a navigation observer");
+        try
+        {
+            helper.assertTrue(WorldUtil.setBlockState(level, target, Blocks.STONE.defaultBlockState(), 2)
+              && requests[0] == 1, "A collision change bypassed another mob's path update");
+            helper.assertTrue(WorldUtil.setBlockState(level, target, Blocks.DIRT.defaultBlockState())
+              && requests[0] == 1, "Changing only the material recomputed an unaffected path");
+            helper.assertTrue(WorldUtil.removeBlock(level, target, false) && requests[0] == 2,
+              "Block removal lost the navigation observer");
+        }
+        finally
+        {
+            cow.discard();
+        }
         helper.succeed();
     }
 
@@ -3577,6 +3627,43 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Miner mining cycle did not remove the target block");
         helper.assertTrue(countItem(minerCitizen, Items.COBBLESTONE) > cobblestoneBefore,
           "Miner mining cycle did not transfer the block drop into the citizen inventory");
+        final var inventory = minerCitizen.getInventoryCitizen();
+        final int afterMining = countItem(minerCitizen, Items.COBBLESTONE);
+        final var payment = Blocks.COBBLESTONE.defaultBlockState();
+        level.setBlock(blockToMine, Blocks.STONE.defaultBlockState(), 3);
+        final int damage = inventory.getStackInSlot(0).getDamageValue();
+        final AtomicBoolean attempted = new AtomicBoolean();
+        for (int i = 0; i < 3 && !attempted.get(); ++i)
+        {
+            helper.assertTrue(!miningAI.refusedBreak(blockToMine, minerCitizen.blockPosition(), attempted),
+              "A refused block break was counted as a completed harvest");
+        }
+        helper.assertTrue(attempted.get() && countItem(minerCitizen, Items.COBBLESTONE) == afterMining
+            && inventory.getStackInSlot(0).getDamageValue() == damage && level.getBlockState(blockToMine).is(Blocks.STONE),
+          "A refused break paid loot or wore out the tool");
+        level.setBlock(blockToMine, Blocks.BEDROCK.defaultBlockState(), 3);
+        helper.assertTrue(!minerCitizen.getCitizenItemHandler().tryBreakBlockWithToolInHand(level, blockToMine, true)
+            && inventory.getStackInSlot(0).getDamageValue() == damage, "An unbreakable block damaged the tool");
+        level.setBlock(blockToMine, Blocks.OAK_SLAB.defaultBlockState().setValue(BlockStateProperties.WATERLOGGED, true), 3);
+        helper.assertTrue(!WorkerUtil.placeBlockFromInventory(minerCitizen, blockToMine, payment)
+            && level.getBlockState(blockToMine).is(Blocks.OAK_SLAB) && countItem(minerCitizen, Items.COBBLESTONE) == afterMining,
+          "Filling water destroyed a waterlogged block or lost a building item");
+        level.setBlock(blockToMine, Blocks.WATER.defaultBlockState(), 3);
+        helper.assertTrue(WorkerUtil.placeBlockFromInventory(minerCitizen, blockToMine, payment)
+            && WorkerUtil.placeBlockFromInventory(minerCitizen, blockToMine, payment)
+            && level.getBlockState(blockToMine).is(Blocks.COBBLESTONE) && countItem(minerCitizen, Items.COBBLESTONE) == afterMining - 1,
+          "Resuming a successful placement charged the miner twice");
+        final BlockPos unloaded = blockToMine.offset(1000000, 0, 0);
+        helper.assertTrue(!WorldUtil.isBlockLoaded(level, unloaded) && !WorkerUtil.placeBlockFromInventory(minerCitizen, unloaded, payment)
+            && !WorldUtil.isBlockLoaded(level, unloaded), "A miner loaded a distant chunk to place a block");
+
+        for (int slot = 1; slot < inventory.getSlots(); ++slot) inventory.setStackInSlot(slot, new ItemStack(Items.DIRT, 64));
+        inventory.setStackInSlot(1, new ItemStack(Items.EMERALD, 63));
+        miningAI.collect(new ItemStack(Items.EMERALD, 3));
+        final List<ItemEntity> dropped = level.getEntitiesOfClass(ItemEntity.class, minerCitizen.getBoundingBox().inflate(2), e -> e.getItem().is(Items.EMERALD));
+        helper.assertTrue(inventory.getStackInSlot(1).getCount() == 64 && dropped.size() == 1 && dropped.get(0).getItem().getCount() == 2,
+          "Partially inserted loot disappeared or the accepted share dropped twice");
+        dropped.get(0).discard();
         helper.succeed();
     }
 
@@ -3841,6 +3928,10 @@ public final class MineColoniesGameTests implements FabricGameTest
                   && level.getBlockState(secondLadder).getBlock() == Blocks.LADDER
                   && level.getBlockState(secondCobble).is(Blocks.COBBLESTONE))
             {
+                helper.assertTrue(level.getBlockState(nextLadder).getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST
+                    && level.getBlockState(secondLadder).getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST
+                    && countItem(minerCitizen, Items.LADDER) == 62,
+                  "A shaft copied the wrong ladder facing or consumed extra ladders");
                 helper.succeed();
                 return;
             }
@@ -13222,6 +13313,16 @@ public final class MineColoniesGameTests implements FabricGameTest
         private TestMinerAI(final JobMiner job)
         {
             super(job);
+        }
+
+        private boolean refusedBreak(final BlockPos target, final BlockPos stand, final AtomicBoolean attempted)
+        {
+            return mineBlock(target, stand, true, true, () -> attempted.set(true));
+        }
+
+        private void collect(final ItemStack drop)
+        {
+            collectDrop(drop);
         }
 
         private void mine(final BlockPos target, final BlockPos stand)

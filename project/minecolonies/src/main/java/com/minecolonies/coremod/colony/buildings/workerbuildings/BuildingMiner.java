@@ -26,7 +26,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -238,8 +237,8 @@ public class BuildingMiner extends AbstractBuildingStructureBuilder
         }
 
         final Map<String, Set<BlockPos>> map = currentTileEntity.getWorldTagNamePosMap();
-        final Set<BlockPos> cobblePos = map.getOrDefault("cobble", new HashSet<>());
-        final Set<BlockPos> ladderPos = map.getOrDefault("ladder", new HashSet<>());
+        final Set<BlockPos> cobblePos = map.getOrDefault("cobble", Set.of());
+        final Set<BlockPos> ladderPos = map.getOrDefault("ladder", Set.of());
         if (cobblePos.isEmpty() || ladderPos.isEmpty())
         {
             return;

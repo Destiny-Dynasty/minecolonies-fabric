@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.citizen.citizenhandlers;
 
+import net.minecraft.world.level.Level;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.citizenhandlers.ICitizenItemHandler;
 import com.minecolonies.api.util.CompatibilityUtils;
@@ -16,7 +17,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
@@ -177,55 +177,54 @@ public class CitizenItemHandler implements ICitizenItemHandler
     @Override
     public void hitBlockWithToolInHand(@Nullable final BlockPos blockPos, final boolean breakBlock)
     {
-        if (blockPos == null)
+        if (blockPos != null)
         {
-            return;
+            strikeBlock(citizen.level(), blockPos, breakBlock, true);
+        }
+    }
+
+    @Override
+    public boolean tryBreakBlockWithToolInHand(@NotNull final Level level, @NotNull final BlockPos pos, final boolean damageTool)
+    {
+        return level == citizen.level() && strikeBlock(level, pos, true, damageTool);
+    }
+
+    private boolean strikeBlock(final Level level, final BlockPos pos, final boolean destroy, final boolean damageTool)
+    {
+        if (level.isOutsideBuildHeight(pos) || !WorldUtil.isBlockLoaded(level, pos)) return false;
+        final BlockState state = level.getBlockState(pos);
+        if (destroy && (level.isClientSide || state.isAir() || state.getDestroySpeed(level, pos) < 0
+              || !WorldUtil.removeBlock(level, pos, false)))
+        {
+            return false;
         }
 
-        citizen.getLookControl().setLookAt(blockPos.getX(), blockPos.getY(), blockPos.getZ(), FACING_DELTA_YAW, citizen.getMaxHeadXRot());
-
+        citizen.getLookControl().setLookAt(pos.getX(), pos.getY(), pos.getZ(), FACING_DELTA_YAW, citizen.getMaxHeadXRot());
         citizen.swing(citizen.getUsedItemHand());
-
-        final BlockState blockState = CompatibilityUtils.getWorldFromCitizen(citizen).getBlockState(blockPos);
-        final Block block = blockState.getBlock();
-        if (breakBlock)
+        if (!level.isClientSide)
         {
-            if (!CompatibilityUtils.getWorldFromCitizen(citizen).isClientSide)
+            final int effect;
+            if (destroy)
             {
-                Network.getNetwork().sendToPosition(
-                  new BlockParticleEffectMessage(blockPos, CompatibilityUtils.getWorldFromCitizen(citizen).getBlockState(blockPos), BlockParticleEffectMessage.BREAK_BLOCK),
-                  new PacketDistributor.TargetPoint(
-                    blockPos.getX(), blockPos.getY(), blockPos.getZ(), BLOCK_BREAK_SOUND_RANGE, citizen.level().dimension()));
+                effect = BlockParticleEffectMessage.BREAK_BLOCK;
             }
-            CompatibilityUtils.getWorldFromCitizen(citizen).playSound(null,
-              blockPos,
-              blockState.getSoundType().getBreakSound(),
-              SoundSource.BLOCKS,
-              blockState.getSoundType().getVolume(),
-              blockState.getSoundType().getPitch());
-            WorldUtil.removeBlock(CompatibilityUtils.getWorldFromCitizen(citizen), blockPos, false);
-
+            else
+            {
+                final BlockPos origin = citizen.blockPosition();
+                effect = Direction.getNearest(pos.getX() - origin.getX(), pos.getY() - origin.getY(), pos.getZ() - origin.getZ()).getOpposite().ordinal();
+            }
+            Network.getNetwork().sendToPosition(new BlockParticleEffectMessage(pos, state, effect),
+              new PacketDistributor.TargetPoint(pos.getX(), pos.getY(), pos.getZ(),
+                destroy ? BLOCK_BREAK_SOUND_RANGE : BLOCK_BREAK_PARTICLE_RANGE, level.dimension()));
+        }
+        final var sound = state.getSoundType();
+        level.playSound(null, pos, destroy ? sound.getBreakSound() : sound.getHitSound(),
+          SoundSource.BLOCKS, sound.getVolume(), sound.getPitch());
+        if (destroy && damageTool)
+        {
             damageItemInHand(citizen.getUsedItemHand(), 1);
         }
-        else
-        {
-            if (!CompatibilityUtils.getWorldFromCitizen(citizen).isClientSide)
-            {
-                final BlockPos vector = blockPos.subtract(citizen.blockPosition());
-                final Direction facing = Direction.getNearest(vector.getX(), vector.getY(), vector.getZ()).getOpposite();
-
-                Network.getNetwork().sendToPosition(
-                  new BlockParticleEffectMessage(blockPos, CompatibilityUtils.getWorldFromCitizen(citizen).getBlockState(blockPos), facing.ordinal()),
-                  new PacketDistributor.TargetPoint(blockPos.getX(),
-                    blockPos.getY(), blockPos.getZ(), BLOCK_BREAK_PARTICLE_RANGE, citizen.level().dimension()));
-            }
-            CompatibilityUtils.getWorldFromCitizen(citizen).playSound(null,
-              blockPos,
-              blockState.getSoundType().getBreakSound(),
-              SoundSource.BLOCKS,
-              blockState.getSoundType().getVolume(),
-              blockState.getSoundType().getPitch());
-        }
+        return true;
     }
 
     /**
