@@ -1,5 +1,9 @@
 # Known limitations
 
+## 2026-12-27 · Fabric 1.0.23-port
+
+See [save and migration considerations](performance/1.0.23/REVISION.md) before upgrading existing colonies. This includes scoreboard keys, citizen identities adopted from legacy saves and family links with incomplete grave data. [Local performance measurements](PERFORMANCE_1.0.23.md) cover controlled scenes. Hosted workloads, third-party inventories and other mod combinations still need their own checks. The historical entries below describe earlier builds.
+
 ## 2026-10-22 courier pickups (1.0.20)
 
 Routine pickups now require collectible surplus and share a fixed 400-tick

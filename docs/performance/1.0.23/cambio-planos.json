@@ -1,0 +1,33 @@
+{
+  "beforeSHA256": "127ac822218750493c57773c9063474a3cdb6fca0ec28792f2d265e3d3e3036d",
+  "afterSHA256": "0cb2be4453070fc94855f207b8af950114595af52e277a47ed4f94fc4e39c011",
+  "entriesBefore": 19055,
+  "entriesAfter": 19055,
+  "sameFiles": 19049,
+  "changed": {
+    "com/minecolonies/api/blocks/AbstractBlockHut.class": {
+      "before": "c81419986c02a50a33a757c7d17327d0b12d19fcaa9f2c7f91ba14ff82ced6bf",
+      "after": "57a0ca8c1988021f2d8b991af9124898f86d9732a20bb90a70c06f0785bd7a94"
+    },
+    "com/minecolonies/api/compatibility/newstruct/BlueprintMapping.class": {
+      "before": "f51b06d91d9dd8b65e20df2c7f5f03493a468e09dec9496ecea32a5ba5ed19a4",
+      "after": "37df33e73ff946701e6f878423eed3169701d97f74c677d9738b4d0cf3b1e30f"
+    },
+    "com/minecolonies/api/tileentities/TileEntityColonyBuilding.class": {
+      "before": "02deb7464eec5907c96c7d72612008a9549c6a60ddcea648db8944cf21c8be36",
+      "after": "ca7e8dccb26f3d0cc1c57a09c5ae2844b32ad558c5e637872d7726821222ea9b"
+    },
+    "com/minecolonies/coremod/colony/buildings/AbstractSchematicProvider.class": {
+      "before": "151d2eb8bc2f7b3516d3e47d2615bfa43c3174a38c6ce9a265bb301f8ca50939",
+      "after": "dacfb015381a60a0f900d22ac4cc620934b41722668d72f822d829f71d443d55"
+    },
+    "com/minecolonies/fabric/gametest/MineColoniesCreativePlacementGameTests.class": {
+      "before": "91e09dc7309251fea90f5ae633e315667f140c88d6e9d48f21e31a40afaaac22",
+      "after": "49dd54afadfdffdcec0dc70eedbb8da09faaa217ecf7bbf30e28fa7e95fd227d"
+    },
+    "com/minecolonies/fabric/gametest/MineColoniesStructureGameTests.class": {
+      "before": "c749dcf326f1ec4896ea39d6780da275c59ebb9213f3ba189d8b76d2da153361",
+      "after": "96450c836358159e442270fe28006a78f47ca78bcd2140475d2709ba7321f859"
+    }
+  }
+}

@@ -1,0 +1,286 @@
+{
+  "jar": "127ac822218750493c57773c9063474a3cdb6fca0ec28792f2d265e3d3e3036d",
+  "observerProbe": "5fb410262ddfbf1dd7dc036ecac654881acc471a6fb5d121b0a10f8a37cf0105",
+  "codes": [
+    0,
+    0
+  ],
+  "serverExit": 0,
+  "cycles": 10,
+  "identicalClientConfig": true,
+  "samePersonalPack": true,
+  "inventoryCorrect": true,
+  "inventorySameView": [
+    true,
+    true
+  ],
+  "inventoryReuse": [
+    true,
+    true
+  ],
+  "initial": {
+    "tick": 905,
+    "name": "Probe",
+    "citizens": 2,
+    "buildings": 4,
+    "workOrders": 1,
+    "observers": 2,
+    "renames": 0,
+    "blocks": 0,
+    "hits": 0
+  },
+  "after": {
+    "tick": 2110,
+    "name": "Verified",
+    "citizens": 3,
+    "buildings": 5,
+    "workOrders": 0,
+    "observers": 2,
+    "renames": 1,
+    "blocks": 17,
+    "hits": 2
+  },
+  "split": {
+    "tick": 3210,
+    "name": "Verified",
+    "citizens": 3,
+    "buildings": 5,
+    "workOrders": 0,
+    "observers": 1,
+    "renames": 1,
+    "blocks": 17,
+    "hits": 3
+  },
+  "empty": {
+    "tick": 3840,
+    "name": "Verified",
+    "citizens": 3,
+    "buildings": 5,
+    "workOrders": 0,
+    "observers": 0,
+    "renames": 1,
+    "blocks": 17,
+    "hits": 3
+  },
+  "restored": {
+    "tick": 85,
+    "name": "Verified",
+    "citizens": 3,
+    "buildings": 5,
+    "workOrders": 0,
+    "observers": 2,
+    "renames": 0,
+    "blocks": 17,
+    "hits": 0
+  },
+  "audit": [
+    {
+      "run": "pair11",
+      "errors": 0,
+      "fabric": {
+        "serverStart": 4916,
+        "serverEnd": 4916,
+        "worldStart": 4916,
+        "worldEnd": 4916,
+        "netherStart": 4916,
+        "netherEnd": 4916,
+        "endStart": 4916,
+        "endEnd": 4916,
+        "players": 6910,
+        "entities": 77,
+        "joins": 13,
+        "leaves": 13
+      },
+      "port": {
+        "serverStart": 4916,
+        "serverEnd": 4916,
+        "worldStart": 4916,
+        "worldEnd": 4916,
+        "netherStart": 4916,
+        "netherEnd": 4916,
+        "endStart": 4916,
+        "endEnd": 4916,
+        "players": 6910,
+        "entities": 77,
+        "joins": 13,
+        "leaves": 13
+      }
+    },
+    {
+      "run": "pair11-restart",
+      "errors": 0,
+      "fabric": {
+        "serverStart": 184,
+        "serverEnd": 184,
+        "worldStart": 184,
+        "worldEnd": 184,
+        "netherStart": 184,
+        "netherEnd": 184,
+        "endStart": 184,
+        "endEnd": 184,
+        "players": 139,
+        "entities": 22,
+        "joins": 2,
+        "leaves": 2
+      },
+      "port": {
+        "serverStart": 184,
+        "serverEnd": 184,
+        "worldStart": 184,
+        "worldEnd": 184,
+        "netherStart": 184,
+        "netherEnd": 184,
+        "endStart": 184,
+        "endEnd": 184,
+        "players": 139,
+        "entities": 22,
+        "joins": 2,
+        "leaves": 2
+      }
+    }
+  ],
+  "inventory": [
+    {
+      "action": "sample-begin",
+      "citizen": 3,
+      "slot": 6,
+      "amount": 7,
+      "tick": 2610,
+      "seen": [
+        true,
+        true
+      ],
+      "seconds": 3.332
+    },
+    {
+      "action": "sample-partial",
+      "citizen": 3,
+      "slot": 6,
+      "amount": 3,
+      "tick": 2675,
+      "seen": [
+        true,
+        true
+      ],
+      "seconds": 2.235
+    },
+    {
+      "action": "sample-end",
+      "citizen": 3,
+      "slot": 6,
+      "amount": 0,
+      "tick": 2720,
+      "seen": [
+        true,
+        true
+      ],
+      "seconds": 2.703
+    }
+  ],
+  "map": {
+    "changes": 48,
+    "replaced": 0,
+    "broken": 0,
+    "medianNs": 55600,
+    "p95Ns": 106000,
+    "medianB": 9800,
+    "p95B": 9952,
+    "glErrors": 0
+  },
+  "workTicks": 1064,
+  "deliveryTicks": 279,
+  "shelves": [
+    "2",
+    "2"
+  ],
+  "change": [
+    "2",
+    "2"
+  ],
+  "gear": [
+    [
+      "1",
+      "0",
+      "true",
+      "1",
+      "9"
+    ],
+    [
+      "1",
+      "0",
+      "false",
+      "0",
+      "9"
+    ]
+  ],
+  "restoredClaims": [
+    [
+      "1",
+      "1",
+      "false",
+      "0",
+      "9"
+    ],
+    [
+      "1",
+      "1",
+      "false",
+      "0",
+      "9"
+    ]
+  ],
+  "views": [
+    {
+      "frames": 96,
+      "firstNs": 4746600,
+      "firstB": 1880688,
+      "medianNs": 189700,
+      "p95Ns": 250600,
+      "medianB": 119280,
+      "p95B": 119280,
+      "faces": {
+        "blockrackfullsingle": 104,
+        "blockrackemptysingle": 32,
+        "blockrackfull": 194,
+        "blockrackempty": 50
+      },
+      "pixels": {
+        "changed": 27487,
+        "total": 256000,
+        "glErrors": 0
+      },
+      "turned": {
+        "changed": 47073,
+        "total": 256000,
+        "glErrors": 0
+      }
+    },
+    {
+      "frames": 96,
+      "firstNs": 19012600,
+      "firstB": 3240704,
+      "medianNs": 184500,
+      "p95Ns": 322000,
+      "medianB": 125072,
+      "p95B": 125112,
+      "faces": {
+        "blockrackfullsingle": 104,
+        "blockrackemptysingle": 32,
+        "blockrackfull": 194,
+        "blockrackempty": 50
+      },
+      "pixels": {
+        "changed": 27157,
+        "total": 256000,
+        "glErrors": 0
+      },
+      "turned": {
+        "changed": 46399,
+        "total": 256000,
+        "glErrors": 0
+      }
+    }
+  ],
+  "sameBlueprint": true,
+  "released": true
+}

@@ -4,6 +4,10 @@ Port comunitario de MineColonies para Minecraft 1.20.1 y Fabric. El repositorio
 conserva el espacio de trabajo completo de desarrollo, referencias y pruebas;
 por eso el código fuente no está en la raíz.
 
+## Rendimiento y revisión de IA en 1.0.23-port
+
+El [informe de la rama](docs/PERFORMANCE_1.0.23.md) compara las pruebas locales con 1.0.22, detalla las correcciones de IA y explica cómo actualizar y revertir el conjunto de JAR. Para explorar los resultados sin conexión, abre [informe.html](docs/performance/1.0.23/informe.html) desde una copia local del repositorio.
+
 ## Estructura
 
 - `project/minecolonies`: mod principal MineColonies Fabric.

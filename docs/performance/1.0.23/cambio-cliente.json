@@ -1,0 +1,13 @@
+{
+  "beforeSHA256": "295720f62f80bbc35e6a30ee9010340ed1cc750af0da6c3c039063ae7d0c94a0",
+  "afterSHA256": "127ac822218750493c57773c9063474a3cdb6fca0ec28792f2d265e3d3e3036d",
+  "entriesBefore": 19055,
+  "entriesAfter": 19055,
+  "sameFiles": 19054,
+  "changed": {
+    "com/minecolonies/fabric/client/RackBakedModel.class": {
+      "before": "0fd3f0059b47ba77101eeb1c50af7f9fcea4e4169b21d658f252c0b7530f0933",
+      "after": "505aa63f337d69c849e74d666c379aef1f359c36f94214f96330b4a77764c0d7"
+    }
+  }
+}

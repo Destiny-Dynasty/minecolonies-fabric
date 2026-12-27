@@ -1,0 +1,47 @@
+{
+  "jarSHA256": "0cb2be4453070fc94855f207b8af950114595af52e277a47ed4f94fc4e39c011",
+  "stages": [
+    {
+      "phase": "prepare",
+      "saved": true,
+      "exit": 0,
+      "count": 1,
+      "assertions": [
+        "Persistence phase claims_prepare"
+      ]
+    },
+    {
+      "phase": "verify",
+      "saved": true,
+      "exit": 0,
+      "count": 1,
+      "assertions": [
+        "Persistence phase claims_verify",
+        "Persistence phase claims_mixed_roundtrip"
+      ]
+    },
+    {
+      "phase": "remove",
+      "saved": true,
+      "exit": 0,
+      "count": 1,
+      "assertions": [
+        "Persistence phase claims_remove"
+      ]
+    },
+    {
+      "phase": "verify-removed",
+      "saved": true,
+      "exit": 0,
+      "count": 5,
+      "assertions": [
+        "Persistence phase claims_verify_removed",
+        "Citizen right-click dispatch",
+        "Creative placement creative_miner_pretty",
+        "Creative placement creative_miner_complete",
+        "Creative placement creative_miner_pretty_2"
+      ],
+      "renamedAndBound": 1
+    }
+  ]
+}

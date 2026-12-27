@@ -1,0 +1,18 @@
+{
+  "jarSHA256": "0cb2be4453070fc94855f207b8af950114595af52e277a47ed4f94fc4e39c011",
+  "counts": {
+    "inferred": 0,
+    "nestedOnly": 40,
+    "plans": 8315,
+    "withHuts": 5822,
+    "primaryHuts": 5782,
+    "aliases": 350,
+    "withExtension": 5,
+    "aboveOne": 4602
+  },
+  "levelZero": [
+    "fortress/fundamentals/mineguard0.blueprint",
+    "shire/craftsmanship/storage/warehousecourier0.blueprint",
+    "shire/fundamentals/tavernrestaurant0.blueprint"
+  ]
+}

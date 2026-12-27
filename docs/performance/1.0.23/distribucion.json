@@ -1,0 +1,93 @@
+{
+  "minecolonies": {
+    "file": "minecolonies-fabric-1.20.1-1.0.23-port.jar",
+    "sha256": "0cb2be4453070fc94855f207b8af950114595af52e277a47ed4f94fc4e39c011",
+    "version": "1.0.23-port",
+    "depends": {
+      "fabricloader": ">=0.15.11",
+      "fabric-api": "*",
+      "minecraft": "1.20.1",
+      "java": ">=17",
+      "blockui": "0.0.3-port",
+      "domum_ornamentum": "*",
+      "structurize": "1.0.5-port",
+      "multipiston": "0.0.6-port"
+    },
+    "size": 72895070
+  },
+  "blockui": {
+    "file": "blockui-fabric-1.20.1-0.0.3-port.jar",
+    "sha256": "eb0dd57f56b5f638433a8c2613aec36905b25d03ccac265f2867585f2303f54a",
+    "version": "0.0.3-port",
+    "depends": {
+      "fabricloader": ">=0.15.11",
+      "fabric-api": "*",
+      "minecraft": "1.20.1",
+      "java": ">=17"
+    },
+    "size": 408623
+  },
+  "domum_ornamentum": {
+    "file": "domum-ornamentum-fabric-1.20.1-1.0.2-port.jar",
+    "sha256": "a4eec2b5f9c69c9245298cefed310769b9aef78cfd73d46cf2a211a31e3275db",
+    "version": "1.0.2-port",
+    "depends": {
+      "fabricloader": ">=0.15.11",
+      "fabric-api": "*",
+      "minecraft": "1.20.1",
+      "java": ">=17"
+    },
+    "size": 926019
+  },
+  "structurize": {
+    "file": "structurize-fabric-1.20.1-1.0.5-port.jar",
+    "sha256": "d45dca4f24ab7d66a0c0bed68569bd49ed57a854f632323f6f0d33ffbf44f030",
+    "version": "1.0.5-port",
+    "depends": {
+      "fabricloader": ">=0.15.11",
+      "minecraft": "~1.20.1",
+      "fabric-api": ">=0.92.2+1.20.1",
+      "blockui": ">=0.0.2-port <0.1.0",
+      "domum_ornamentum": ">=1.0.1-port <1.1.0"
+    },
+    "size": 1440944
+  },
+  "multipiston": {
+    "file": "multipiston-fabric-1.20.1-0.0.6-port.jar",
+    "sha256": "d12ba88fe265144026bcce5ea9ef30711e8b2d92fbba232cde61bc7ac09a5f9e",
+    "version": "0.0.6-port",
+    "depends": {
+      "fabricloader": ">=0.15.11",
+      "minecraft": "~1.20.1",
+      "fabric-api": ">=0.92.2+1.20.1",
+      "java": ">=17",
+      "blockui": ">=0.0.2-port <0.1.0",
+      "structurize": [
+        "1.0.0-port",
+        "1.0.1-port",
+        "1.0.2-port",
+        "1.0.3-port",
+        "1.0.4-port",
+        "1.0.5-port"
+      ],
+      "domum_ornamentum": ">=1.0.1-port <1.1.0"
+    },
+    "size": 51323
+  },
+  "fabric-api": {
+    "file": "fabric-api-0.92.2+1.20.1.jar",
+    "sha256": "4500f844c45573d039d68d3963c9885aa9de7712670216e0ad3e5df16c6770fc",
+    "version": "0.92.2+1.20.1",
+    "depends": {
+      "fabricloader": ">=0.15.6",
+      "java": ">=17",
+      "minecraft": ">=1.20 <1.20.2-"
+    },
+    "size": 2107289
+  },
+  "zip": {
+    "file": "minecolonies-fabric-1.20.1-1.0.23-port-server-mods.zip",
+    "sha256": "e51aebf19aa10843957367b01af09f24ac34864edb16a9fee6558bf8215c3848",
+    "size": 72567067
+  }
+}

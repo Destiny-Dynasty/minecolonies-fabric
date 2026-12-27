@@ -225,14 +225,14 @@ def check_session(data, release):
             require(sample["changed"] > 0 and sample["glErrors"] == 0, stage)
 
 
-def check_migration(data, release):
+def check_migration(data, release, *, legacy=True):
     require(data["jarSHA256"] == release and len(data["reloads"]) == 2, "migration setup")
-    require(data["initialUUIDs"] == data["initialTeamMatches"] == 0, "expected a legacy world")
+    require(data["initialUUIDs"] == data["initialTeamMatches"] == (0 if legacy else 100), "world identity format")
     for key in ("initialEntityCount", "uniqueInitialEntities", "initialBindings", "initialRoster"):
         require(data[key] == 100, key)
     for cycle, result in enumerate(data["reloads"], 1):
         require(result["cycle"] == cycle and result["exact"] and result["sameCitizensAndBuildings"], ("migration", cycle))
-        require(result["retainedBindings"] == (0 if cycle == 1 else 100), ("retained identities", cycle))
+        require(result["retainedBindings"] == (0 if legacy and cycle == 1 else 100), ("retained identities", cycle))
         require(result["exit"] == result["teamWarnings"] == result["errors"] == 0, ("shutdown", cycle))
         for key in ("observed", "uniqueLive", "bound", "uniqueBindings", "matchingLive", "roster", "matchingTeam",
                     "sameBindingsAsBase", "matchingDiskBindings", "savedEntities", "matchingDisk", "sameUUIDsAsBase",
@@ -249,17 +249,27 @@ def check_clients(folder, manifest):
     for row in starts:
         require(row["jarSHA256"] == release, row["profile"])
         check_progress("arranques", row)
-        full = row["profile"] == "destiny"
-        ticks, frames = (400, 660) if full else (264, 480)
+        require(row["blockuiSHA256"] == manifest["blockui"]["sha256"], (row["run"], "BlockUI"))
+        ticks, frames = 264, 480
         require(int(row["samples"]) == (ticks if row["side"] == "server" else frames), (row["run"], "samples"))
-        require(row["scene"] == ("0i" if full else "empty"), (row["run"], "scene"))
+        require(row["scene"] == "empty", (row["run"], "scene"))
         require(row["fabric-api"] == PACK_API["version"], (row["run"], "Fabric API"))
         for mod in ("minecolonies", "blockui", "structurize", "multipiston", "domum_ornamentum"):
             require(row[mod] == manifest[mod]["version"], (row["profile"], mod))
         require(row["create"] == "6.0.8.1+build.1744-mc1.20.1" and row["forgeconfigapiport"] == "8.0.3",
                 (row["profile"], "compatibility"))
     hooks = {r["run"]: r for r in records(folder, "consulta-mundo") if r["jarSHA256"] == release}
-    tested = {r["run"] for r in starts} | {r["run"] for r in records(folder, "nombres")}
+    names = records(folder, "nombres")
+    ui = json.loads((folder / "cambio-blockui.json").read_text(encoding="utf-8-sig"))
+    require(ui["currentBundleSHA256"] == manifest["zip"]["sha256"] and
+            ui["afterSHA256"] == manifest["blockui"]["sha256"] and ui["afterSHA256"] != ui["beforeSHA256"],
+            "BlockUI release")
+    require(ui["entriesBefore"] == ui["entriesAfter"] == ui["sameFiles"] + 1 and
+            set(ui["changed"]) == {"com/ldtteam/blockui/controls/TextField.class"}, "BlockUI changes")
+    require({r["blockuiSHA256"] for r in names} == {ui["beforeSHA256"]}, "BlockUI changed during name tag comparison")
+    require(len({r["probeSHA256"] for r in starts + names}) == 1, "different client probes")
+    release_runs = {r["run"] for r in starts}
+    tested = release_runs | {r["run"] for r in names}
     require(tested <= hooks.keys(), "missing in-world/menu comparison")
     for run, row in hooks.items():
         for prefix, absent in (("world", "false"), ("menu", "true")):
@@ -272,6 +282,9 @@ def check_clients(folder, manifest):
     for row in details:
         for key in ("emiErrors", "mineAtlasWarnings", "sectionRemovalWarnings", "duringMeasure"):
             require(int(row[key]) == 0, (row["run"], key))
+        if row["run"] in release_runs:
+            require(row["emptyClipWarnings"] == "0" and row["fixedErrors"] == "0",
+                    (row["run"], "empty input or list"))
         if row["fixedErrors"]:
             for key in ("fixedErrors", "variableErrors", "xmlBindings"):
                 require(int(row[key]) == 0, (row["run"], key))
@@ -437,6 +450,11 @@ def main():
         require(data["source"] == source and {row["jarSHA256"] for row in records(folder, table)
                                               if row["run"] == source} == {data["base"]}, (filename, "source"))
         require(data["mods"] == {k: v["version"] for k, v in manifest.items() if k != "zip"}, (filename, "mods"))
+    restarts = json.loads((folder / "reinicios.json").read_text(encoding="utf-8-sig"))
+    check_migration(restarts, release, legacy=False)
+    require(restarts["source"] == "check-b1" and restarts["base"] == release, "restart world")
+    require(restarts["zipSHA256"] == manifest["zip"]["sha256"] and
+            restarts["modSHA256"] == {m: manifest[m]["sha256"] for m in MODS}, "restart mod files")
     plans = json.loads((folder / "planos.json").read_text(encoding="utf-8-sig"))
     counts = plans["counts"]
     require(plans["jarSHA256"] == release and counts["plans"] == 8315 and counts["primaryHuts"] == 5782,
@@ -447,11 +465,11 @@ def main():
     check_saves(saved, measured)
     tests = records(folder, "pruebas")
     require(Counter((r["suite"], r["module"]) for r in tests) ==
-            {("GameTest", "minecolonies"): 285, ("JUnit", "blockui"): 8, ("JUnit", "minecolonies"): 56},
+            {("GameTest", "minecolonies"): 285, ("JUnit", "blockui"): 9, ("JUnit", "minecolonies"): 56},
             "incomplete test inventory")
     require(all(row["result"] == "pass" for row in tests), "failed test")
     require(len({tuple(row.values()) for row in tests}) == len(tests), "duplicate test")
-    print(f"Verified {total} pairs, {len(saved)} saves, {len(tests)} tests, four upgrade starts and both two-client sessions.")
+    print(f"Verified {total} pairs, {len(saved)} saves, {len(tests)} tests, four upgrade starts, two release restarts and both two-client sessions.")
 
 
 if __name__ == "__main__":

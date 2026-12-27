@@ -1,0 +1,113 @@
+{
+  "counts": {
+    "baseline_files": 14734,
+    "port_files": 14962,
+    "identical": 13894,
+    "changed": 825,
+    "missing": 15,
+    "added": 243,
+    "adapters": 166
+  },
+  "missing": [
+    "src/main/resources/META-INF/accesstransformer.cfg",
+    "src/main/resources/META-INF/mods.toml",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BaseBlazeF.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BaseBlazeM.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BaseMagmaF.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BaseMagmaM.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BasePigmanF.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BasePigmanM.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BaseSkelF.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/BaseSkelM.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/Beekeeperfemale1_a.png",
+    "src/main/resources/assets/minecolonies/textures/entity/citizen/nether/citizenfemale1_b - Copy.png",
+    "src/main/resources/data/forge/loot_modifiers/global_loot_modifiers.json",
+    "src/main/resources/data/minecolonies/loot_modifiers/supplycamp_loot.json",
+    "src/main/resources/data/minecolonies/loot_modifiers/supplyship_loot.json"
+  ],
+  "relocated_source_candidates": {},
+  "events_without_constructor_site": [
+    {
+      "file": "src/main/java/com/minecolonies/coremod/MineColonies.java",
+      "method": "onConfigReload",
+      "event": "ModConfigEvent.Reloading",
+      "constructor_sites": 0,
+      "line": 198
+    },
+    {
+      "file": "src/main/java/com/minecolonies/coremod/colony/permissions/ColonyPermissionEventHandler.java",
+      "method": "on",
+      "event": "PlayerInteractEvent",
+      "constructor_sites": 0,
+      "line": 189
+    },
+    {
+      "file": "src/main/java/com/minecolonies/coremod/compatibility/journeymap/EventListener.java",
+      "method": "onUpdateEntityRadar",
+      "event": "EntityRadarUpdateEvent",
+      "constructor_sites": 0,
+      "line": 96
+    }
+  ],
+  "constant_adapter_methods": [
+    {
+      "file": "src/main/java/com/minecolonies/fabric/capability/RegisterCapabilitiesEvent.java",
+      "method": "register",
+      "constant": null,
+      "line": 6
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/client/RackBakedModel.java",
+      "method": "isVanillaAdapter",
+      "constant": "false",
+      "line": 73
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/event/Event.java",
+      "method": "isCancelable",
+      "constant": "true",
+      "line": 16
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/event/ForgeEventFactory.java",
+      "method": "canLivingConvert",
+      "constant": "true",
+      "line": 76
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/inventory/ItemStackHandler.java",
+      "method": "isItemValid",
+      "constant": "true",
+      "line": 85
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/inventory/ItemStackHandler.java",
+      "method": "onContentsChanged",
+      "constant": null,
+      "line": 87
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/inventory/SlotItemHandler.java",
+      "method": "mayPickup",
+      "constant": "true",
+      "line": 78
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/network/DataSyncMessage.java",
+      "method": "DataSyncMessage",
+      "constant": null,
+      "line": 16
+    },
+    {
+      "file": "src/main/java/com/minecolonies/fabric/registry/FabricDeferredRegister.java",
+      "method": "register",
+      "constant": null,
+      "line": 63
+    }
+  ],
+  "limits": [
+    "Inventory excludes generated resource roots, which require a separate semantic comparison.",
+    "Event constructor and constant-method scans are conservative review candidates, not proof of missing behavior.",
+    "Identical source does not prove equivalent loader lifecycle, network, rendering or persistence."
+  ]
+}

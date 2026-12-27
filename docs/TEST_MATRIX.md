@@ -1,5 +1,9 @@
 # Test matrix
 
+## 2026-12-27 · Fabric 1.0.23-port
+
+The [test list](performance/1.0.23/pruebas.csv) records 285 passing Fabric GameTests, 56 passing MineColonies JUnit tests and nine passing BlockUI JUnit tests. The [release report](PERFORMANCE_1.0.23.md) distinguishes development GameTests from checks on remapped JARs, isolated measurements of dispatch and complete client and server workloads. Earlier entries below refer to their respective release builds.
+
 ## 2026-10-20 complete configuration and adapter parity
 
 AUTOMATED_PASS: final complete suite **149/149 required GameTests**, final build

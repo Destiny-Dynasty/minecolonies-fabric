@@ -210,7 +210,7 @@ Para comprobar una copia del ZIP original de 1.0.23 sin extraerla ni instalar na
 python -B tools/perf/verify_results.py --bundle .\build\distributions\minecolonies-fabric-1.20.1-1.0.23-port-server-mods.zip
 ```
 
-Para comprobar una instalación existente en modo de solo lectura, pasa `--mods` seguido de la ruta del directorio de mods. Puedes combinarlo con `--bundle`. Por ejemplo, desde `project/minecolonies` para una instalación local de pruebas,
+Para comprobar una instalación existente en modo de solo lectura, pasa `--mods` seguido de la ruta del directorio de mods. Puedes combinarlo con `--bundle`. El siguiente comando usa una ruta de ejemplo desde `project/minecolonies`.
 
 ```powershell
 python -B tools/perf/verify_results.py --mods 'C:\Minecraft\Instancia de prueba\mods'

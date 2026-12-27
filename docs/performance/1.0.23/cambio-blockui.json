@@ -1,0 +1,15 @@
+{
+  "beforeSHA256": "48ecf968b1a1021dd3e93cdf828c4216b6fb9d9df65351b4ef07fe591c769c63",
+  "afterSHA256": "eb0dd57f56b5f638433a8c2613aec36905b25d03ccac265f2867585f2303f54a",
+  "entriesBefore": 146,
+  "entriesAfter": 146,
+  "sameFiles": 145,
+  "changed": {
+    "com/ldtteam/blockui/controls/TextField.class": {
+      "before": "0d55ea728f1a1d338f5164aaee21d479f637b3378f6e504e2bfeab220c5bd9e6",
+      "after": "b52a15c8f0b80b3cebbb522a2c145552ac3560f95c99bc003704f5888cb597d7"
+    }
+  },
+  "earlierBundleSHA256": "790431e7ba90ba93ae892c0e5610664854fabc5119a5f1a181212dd80e8e6858",
+  "currentBundleSHA256": "e51aebf19aa10843957367b01af09f24ac34864edb16a9fee6558bf8215c3848"
+}

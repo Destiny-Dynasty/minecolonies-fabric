@@ -1,0 +1,342 @@
+[
+  {
+    "run": "night-a1",
+    "jarSHA256": "076191467be3371e49cc174d91e76974b00afe97ef54dd82dc07dd9ed1ba48ce",
+    "probeSHA256": "5fb410262ddfbf1dd7dc036ecac654881acc471a6fb5d121b0a10f8a37cf0105",
+    "exit": 0,
+    "errors": 0,
+    "fabric": {
+      "serverStart": 803,
+      "serverEnd": 803,
+      "worldStart": 803,
+      "worldEnd": 803,
+      "netherStart": 803,
+      "netherEnd": 803,
+      "endStart": 803,
+      "endEnd": 803,
+      "players": 734,
+      "entities": 26,
+      "joins": 1,
+      "leaves": 0
+    },
+    "port": {
+      "serverStart": 803,
+      "serverEnd": 803,
+      "worldStart": 803,
+      "worldEnd": 803,
+      "netherStart": 803,
+      "netherEnd": 803,
+      "endStart": 803,
+      "endEnd": 803,
+      "players": 734,
+      "entities": 26,
+      "joins": 1,
+      "leaves": 0
+    },
+    "ticks": 240,
+    "events": {
+      "TickEvent$ServerTickEvent": 480,
+      "TickEvent$PlayerTickEvent": 240,
+      "TickEvent$LevelTickEvent": 1440
+    },
+    "sameProperties": true,
+    "initialSpawn": "default",
+    "spawns": "no-checks",
+    "entitiesOnPlatform": {
+      "nonPlayerOnPlatform": 0,
+      "zombie": 0,
+      "skeleton": 0,
+      "spider": 0,
+      "creeper": 0
+    },
+    "eventCosts": {
+      "TickEvent$ServerTickEvent": {
+        "inclusiveB": 67123496,
+        "inclusiveNs": 37927800,
+        "bytesPerPost": 139840.62
+      },
+      "TickEvent$PlayerTickEvent": {
+        "inclusiveB": 33472320,
+        "inclusiveNs": 9113900,
+        "bytesPerPost": 139468.0
+      },
+      "TickEvent$LevelTickEvent": {
+        "inclusiveB": 200985376,
+        "inclusiveNs": 64838800,
+        "bytesPerPost": 139573.18
+      }
+    },
+    "obstacle": {
+      "before": 10,
+      "after": 10,
+      "compared": 10,
+      "occupied": 10,
+      "uniqueSlots": 10,
+      "minimumEast": 7.961,
+      "maximumEast": 19.489,
+      "medianEast": 14.64,
+      "advanced": 10,
+      "onFloor": 10,
+      "beforeOutcomes": {
+        "NO_PROGRESS": 10,
+        "REACHABLE": 9,
+        "WANDER": 10
+      },
+      "afterOutcomes": {
+        "REACHABLE": 10
+      },
+      "elapsed": 190,
+      "issued": 10
+    }
+  },
+  {
+    "run": "night-b1",
+    "jarSHA256": "127ac822218750493c57773c9063474a3cdb6fca0ec28792f2d265e3d3e3036d",
+    "probeSHA256": "5fb410262ddfbf1dd7dc036ecac654881acc471a6fb5d121b0a10f8a37cf0105",
+    "exit": 0,
+    "errors": 0,
+    "fabric": {
+      "serverStart": 803,
+      "serverEnd": 803,
+      "worldStart": 803,
+      "worldEnd": 803,
+      "netherStart": 803,
+      "netherEnd": 803,
+      "endStart": 803,
+      "endEnd": 803,
+      "players": 734,
+      "entities": 26,
+      "joins": 1,
+      "leaves": 0
+    },
+    "port": {
+      "serverStart": 803,
+      "serverEnd": 803,
+      "worldStart": 803,
+      "worldEnd": 803,
+      "netherStart": 803,
+      "netherEnd": 803,
+      "endStart": 803,
+      "endEnd": 803,
+      "players": 734,
+      "entities": 26,
+      "joins": 1,
+      "leaves": 0
+    },
+    "ticks": 240,
+    "events": {
+      "TickEvent$ServerTickEvent": 480,
+      "TickEvent$PlayerTickEvent": 240,
+      "TickEvent$LevelTickEvent": 1440
+    },
+    "sameProperties": true,
+    "initialSpawn": "default",
+    "spawns": "no-checks",
+    "entitiesOnPlatform": {
+      "nonPlayerOnPlatform": 0,
+      "zombie": 0,
+      "skeleton": 0,
+      "spider": 0,
+      "creeper": 0
+    },
+    "eventCosts": {
+      "TickEvent$ServerTickEvent": {
+        "inclusiveB": 7768,
+        "inclusiveNs": 3440300,
+        "bytesPerPost": 16.18
+      },
+      "TickEvent$PlayerTickEvent": {
+        "inclusiveB": 48,
+        "inclusiveNs": 2700600,
+        "bytesPerPost": 0.2
+      },
+      "TickEvent$LevelTickEvent": {
+        "inclusiveB": 1280,
+        "inclusiveNs": 5318400,
+        "bytesPerPost": 0.89
+      }
+    },
+    "obstacle": {
+      "before": 10,
+      "after": 10,
+      "compared": 10,
+      "occupied": 10,
+      "uniqueSlots": 10,
+      "minimumEast": 7.252,
+      "maximumEast": 17.993,
+      "medianEast": 11.497,
+      "advanced": 10,
+      "onFloor": 10,
+      "beforeOutcomes": {
+        "NO_PROGRESS": 10,
+        "REACHABLE": 8,
+        "WANDER": 10
+      },
+      "afterOutcomes": {
+        "REACHABLE": 10
+      },
+      "elapsed": 190,
+      "issued": 10
+    }
+  },
+  {
+    "run": "night-a2",
+    "jarSHA256": "076191467be3371e49cc174d91e76974b00afe97ef54dd82dc07dd9ed1ba48ce",
+    "probeSHA256": "5fb410262ddfbf1dd7dc036ecac654881acc471a6fb5d121b0a10f8a37cf0105",
+    "exit": 0,
+    "errors": 0,
+    "fabric": {
+      "serverStart": 464,
+      "serverEnd": 464,
+      "worldStart": 464,
+      "worldEnd": 464,
+      "netherStart": 464,
+      "netherEnd": 464,
+      "endStart": 464,
+      "endEnd": 464,
+      "players": 395,
+      "entities": 139,
+      "joins": 1,
+      "leaves": 0
+    },
+    "port": {
+      "serverStart": 464,
+      "serverEnd": 464,
+      "worldStart": 464,
+      "worldEnd": 464,
+      "netherStart": 464,
+      "netherEnd": 464,
+      "endStart": 464,
+      "endEnd": 464,
+      "players": 395,
+      "entities": 139,
+      "joins": 1,
+      "leaves": 0
+    },
+    "ticks": 240,
+    "events": {
+      "TickEvent$LevelTickEvent": 1440,
+      "EntityJoinLevelEvent": 106,
+      "MobSpawnEvent$PositionCheck": 111,
+      "TickEvent$ServerTickEvent": 480,
+      "TickEvent$PlayerTickEvent": 240
+    },
+    "sameProperties": true,
+    "initialSpawn": "field",
+    "spawns": "observed",
+    "entitiesOnPlatform": {
+      "nonPlayerOnPlatform": 46,
+      "zombie": 9,
+      "skeleton": 6,
+      "spider": 16,
+      "creeper": 15
+    },
+    "eventCosts": {
+      "TickEvent$LevelTickEvent": {
+        "inclusiveB": 201027208,
+        "inclusiveNs": 72520200,
+        "bytesPerPost": 139602.23
+      },
+      "EntityJoinLevelEvent": {
+        "inclusiveB": 14846864,
+        "inclusiveNs": 6547500,
+        "bytesPerPost": 140064.75
+      },
+      "MobSpawnEvent$PositionCheck": {
+        "inclusiveB": 15519864,
+        "inclusiveNs": 7574500,
+        "bytesPerPost": 139818.59
+      },
+      "TickEvent$ServerTickEvent": {
+        "inclusiveB": 67131592,
+        "inclusiveNs": 40510300,
+        "bytesPerPost": 139857.48
+      },
+      "TickEvent$PlayerTickEvent": {
+        "inclusiveB": 33480672,
+        "inclusiveNs": 9712400,
+        "bytesPerPost": 139502.8
+      }
+    }
+  },
+  {
+    "run": "night-b2",
+    "jarSHA256": "127ac822218750493c57773c9063474a3cdb6fca0ec28792f2d265e3d3e3036d",
+    "probeSHA256": "5fb410262ddfbf1dd7dc036ecac654881acc471a6fb5d121b0a10f8a37cf0105",
+    "exit": 0,
+    "errors": 0,
+    "fabric": {
+      "serverStart": 464,
+      "serverEnd": 464,
+      "worldStart": 464,
+      "worldEnd": 464,
+      "netherStart": 464,
+      "netherEnd": 464,
+      "endStart": 464,
+      "endEnd": 464,
+      "players": 395,
+      "entities": 144,
+      "joins": 1,
+      "leaves": 0
+    },
+    "port": {
+      "serverStart": 464,
+      "serverEnd": 464,
+      "worldStart": 464,
+      "worldEnd": 464,
+      "netherStart": 464,
+      "netherEnd": 464,
+      "endStart": 464,
+      "endEnd": 464,
+      "players": 395,
+      "entities": 144,
+      "joins": 1,
+      "leaves": 0
+    },
+    "ticks": 240,
+    "events": {
+      "MobSpawnEvent$PositionCheck": 115,
+      "TickEvent$ServerTickEvent": 480,
+      "TickEvent$LevelTickEvent": 1440,
+      "EntityJoinLevelEvent": 111,
+      "TickEvent$PlayerTickEvent": 240
+    },
+    "sameProperties": true,
+    "initialSpawn": "field",
+    "spawns": "observed",
+    "entitiesOnPlatform": {
+      "nonPlayerOnPlatform": 40,
+      "zombie": 8,
+      "skeleton": 10,
+      "spider": 7,
+      "creeper": 13
+    },
+    "eventCosts": {
+      "MobSpawnEvent$PositionCheck": {
+        "inclusiveB": 5368,
+        "inclusiveNs": 1369400,
+        "bytesPerPost": 46.68
+      },
+      "TickEvent$ServerTickEvent": {
+        "inclusiveB": 7680,
+        "inclusiveNs": 3522400,
+        "bytesPerPost": 16.0
+      },
+      "TickEvent$LevelTickEvent": {
+        "inclusiveB": 1368,
+        "inclusiveNs": 4791400,
+        "bytesPerPost": 0.95
+      },
+      "EntityJoinLevelEvent": {
+        "inclusiveB": 80584,
+        "inclusiveNs": 1779000,
+        "bytesPerPost": 725.98
+      },
+      "TickEvent$PlayerTickEvent": {
+        "inclusiveB": 64,
+        "inclusiveNs": 2471500,
+        "bytesPerPost": 0.27
+      }
+    }
+  }
+]
