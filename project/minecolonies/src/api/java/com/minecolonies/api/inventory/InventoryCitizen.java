@@ -1,5 +1,7 @@
 package com.minecolonies.api.inventory;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.util.InventoryUtils;
@@ -190,6 +192,14 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
         return freeSlots == 0;
     }
 
+    /** Isolated menu mirror. The persisted slot index uses a single unsigned byte. */
+    public static InventoryCitizen menuMirror(final int size)
+    {
+        final InventoryCitizen mirror = new InventoryCitizen("", false);
+        mirror.resizeInventory(DEFAULT_INV_SIZE, Math.min(size, 256));
+        return mirror;
+    }
+
     /**
      * Resize this inventory.
      *
@@ -249,6 +259,32 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     }
 
     /**
+     * Drain both stores before serializing a resurrection snapshot. A grave, a dropped item
+     * and the revived citizen must never share ownership of the same stack.
+     */
+    public void transferOnDeath(@Nullable final IItemHandler grave, final Level world, final BlockPos pos)
+    {
+        for (int i = 0; i < mainInventory.size(); ++i)
+        {
+            if (!mainInventory.get(i).isEmpty()) buryOrDrop(extractItem(i, Integer.MAX_VALUE, false), grave, world, pos);
+        }
+        for (final EquipmentSlot slot : EquipmentSlot.values())
+        {
+            if (!slot.isArmor()) continue;
+            final ItemStack stack = getArmorInSlot(slot);
+            if (stack.isEmpty()) continue;
+            forceClearArmorInSlot(slot, stack);
+            buryOrDrop(stack, grave, world, pos);
+        }
+    }
+
+    private static void buryOrDrop(final ItemStack stack, @Nullable final IItemHandler grave, final Level world, final BlockPos pos)
+    {
+        final ItemStack remaining = grave == null ? stack : InventoryUtils.transferItemStackIntoNextBestSlotInItemHandlerWithResult(stack, grave);
+        if (!remaining.isEmpty()) InventoryUtils.spawnItemStack(world, pos.getX(), pos.getY(), pos.getZ(), remaining);
+    }
+
+    /**
      * Get the armor from a specific equipment slot.
      * @param equipmentSlot the slot to get it from.
      * @return the stack.
@@ -269,10 +305,16 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public void forceArmorStackToSlot(final EquipmentSlot equipmentSlot, final ItemStack stack)
     {
-        armorInventory.set(equipmentSlot.getIndex(), stack);
+        if (!equipmentSlot.isArmor()) return;
+        final ItemStack previous = armorInventory.set(equipmentSlot.getIndex(), stack);
         if (citizen != null)
         {
-            citizen.getEntity().ifPresent(citizen -> citizen.onArmorAdd(stack, equipmentSlot));
+            final var entity = citizen.getEntity().orElse(null);
+            if (entity != null)
+            {
+                if (!previous.isEmpty()) entity.onArmorRemove(previous, equipmentSlot);
+                if (!stack.isEmpty()) entity.onArmorAdd(stack, equipmentSlot);
+            }
             markDirty();
         }
     }
@@ -284,14 +326,9 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public void forceClearArmorInSlot(final EquipmentSlot equipmentSlot, final ItemStack stack)
     {
-        if (equipmentSlot.isArmor())
+        if (equipmentSlot.isArmor() && getArmorInSlot(equipmentSlot) == stack)
         {
-            armorInventory.set(equipmentSlot.getIndex(), ItemStack.EMPTY);
-            if (citizen != null)
-            {
-                citizen.getEntity().ifPresent(citizen -> citizen.onArmorRemove(stack, equipmentSlot));
-                markDirty();
-            }
+            forceArmorStackToSlot(equipmentSlot, ItemStack.EMPTY);
         }
     }
 
@@ -302,21 +339,12 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public void transferArmorToSlot(final EquipmentSlot equipmentSlot, final int slot)
     {
-        if (equipmentSlot.isArmor())
-        {
-            markDirty();
-            final ItemStack oldArmorStack = armorInventory.get(equipmentSlot.getIndex());
-            final ItemStack newArmorStack = getStackInSlot(slot);
-
-            if (!oldArmorStack.isEmpty())
-            {
-                citizen.getEntity().ifPresent(citizen -> citizen.onArmorRemove(oldArmorStack, equipmentSlot));
-            }
-
-            armorInventory.set(equipmentSlot.getIndex(), newArmorStack);
-            citizen.getEntity().ifPresent(citizen -> citizen.onArmorAdd(newArmorStack, equipmentSlot));
-            setStackInSlot(slot, oldArmorStack);
-        }
+        if (!equipmentSlot.isArmor() || slot < 0 || slot >= mainInventory.size()) return;
+        final ItemStack previous = getArmorInSlot(equipmentSlot);
+        final ItemStack replacement = getStackInSlot(slot);
+        if (replacement.isEmpty()) return;
+        forceArmorStackToSlot(equipmentSlot, replacement);
+        setStackInSlot(slot, previous);
     }
 
     /**
@@ -325,15 +353,11 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public void moveArmorToInventory(final EquipmentSlot equipmentSlot)
     {
-        if (equipmentSlot.isArmor())
+        if (!equipmentSlot.isArmor()) return;
+        final ItemStack armorStack = getArmorInSlot(equipmentSlot);
+        if (!armorStack.isEmpty() && InventoryUtils.addItemStackToItemHandler(this, armorStack))
         {
-            final ItemStack armorStack = armorInventory.get(equipmentSlot.getIndex());
-            if (InventoryUtils.addItemStackToItemHandler(this, armorStack))
-            {
-                markDirty();
-                armorInventory.set(equipmentSlot.getIndex(), ItemStack.EMPTY);
-                citizen.getEntity().ifPresent(citizen -> citizen.onArmorRemove(armorStack, equipmentSlot));
-            }
+            forceClearArmorInSlot(equipmentSlot, armorStack);
         }
     }
 
@@ -509,7 +533,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     @Override
     public Component getDisplayName()
     {
-        return this.hasCustomName() ? Component.literal(customName) : Component.literal(citizen.getName());
+        return this.hasCustomName() ? Component.literal(customName) : citizen == null ? getName() : Component.literal(citizen.getName());
     }
 
     /**
@@ -524,7 +548,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             final double researchEffect = citizen.getColony().getResearchManager().getResearchEffects().getEffectStrength(CITIZEN_INV_SLOTS);
             if (researchEffect > 0 && this.mainInventory.size() < DEFAULT_INV_SIZE + researchEffect)
             {
-                resizeInventory(this.mainInventory.size(), (int) (DEFAULT_INV_SIZE + researchEffect));
+                resizeInventory(this.mainInventory.size(), Math.min(256, (int) (DEFAULT_INV_SIZE + researchEffect)));
             }
         }
 

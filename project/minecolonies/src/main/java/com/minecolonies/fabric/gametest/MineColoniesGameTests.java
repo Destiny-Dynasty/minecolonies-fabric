@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.api.inventory.InventoryCitizen;
+import com.minecolonies.api.tileentities.TileEntityGrave;
+import net.minecraft.world.entity.EquipmentSlot;
 import com.minecolonies.coremod.placementhandlers.main.SuppliesHandler;
 import com.minecolonies.coremod.placementhandlers.main.SupplyBlueprint;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
@@ -6643,7 +6646,46 @@ public final class MineColoniesGameTests implements FabricGameTest
                     helper.assertTrue(swordRequest.getState() == RequestState.COMPLETED || swordRequest.getState() == RequestState.RECEIVED,
                       "Knight sword request did not complete after pickup: " + swordRequest.getState());
                     helper.assertTrue(knightAI.hasTool(), "Knight request pickup did not provide a usable sword");
+                    final var gear = citizen.getInventory();
+                    gear.setStackInSlot(5, new ItemStack(Items.LEATHER_HELMET));
+                    gear.setStackInSlot(6, new ItemStack(Items.GOLDEN_HELMET));
+                    gear.setStackInSlot(7, new ItemStack(Items.DIAMOND_HELMET));
+                    gear.setStackInSlot(8, new ItemStack(Items.SHIELD));
                     knightAI.equipInventoryArmor();
+                    final var helmet = gear.getArmorInSlot(EquipmentSlot.HEAD);
+                    helper.assertTrue(helmet.is(Items.GOLDEN_HELMET) && gear.getStackInSlot(7).is(Items.DIAMOND_HELMET)
+                      && !guardCitizen.getItemBySlot(EquipmentSlot.OFFHAND).is(Items.SHIELD), "Knight ignored tower or shield research limits");
+                    gear.setStackInSlot(9, new ItemStack(Items.GOLDEN_HELMET));
+                    knightAI.equipInventoryArmor();
+                    helper.assertTrue(gear.getArmorInSlot(EquipmentSlot.HEAD) == helmet, "Equal-level gear kept swapping");
+                    // The starter boots have already been equipped from inventory. Test a missing slot and an upgrade together.
+                    helper.assertTrue(gear.getArmorInSlot(EquipmentSlot.FEET).is(Items.LEATHER_BOOTS), "Knight did not put on starter boots");
+                    gear.forceArmorStackToSlot(EquipmentSlot.FEET, ItemStack.EMPTY);
+                    gear.forceArmorStackToSlot(EquipmentSlot.CHEST, new ItemStack(Items.LEATHER_CHESTPLATE));
+                    equipmentChest.setItem(3, new ItemStack(Items.GOLDEN_CHESTPLATE));
+                    equipmentChest.setItem(4, new ItemStack(Items.LEATHER_BOOTS));
+                    try
+                    {
+                        final var prepareGuard = com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIFight.class
+                          .getDeclaredMethod("atBuildingActions");
+                        prepareGuard.setAccessible(true);
+                        prepareGuard.invoke(knightAI);
+                    }
+                    catch (final ReflectiveOperationException exception)
+                    {
+                        throw new IllegalStateException("Guard did not inspect registered storage", exception);
+                    }
+                    helper.assertTrue(gear.getArmorInSlot(EquipmentSlot.CHEST).is(Items.GOLDEN_CHESTPLATE)
+                      && gear.getArmorInSlot(EquipmentSlot.FEET).is(Items.LEATHER_BOOTS)
+                      && InventoryUtils.getCountFromBuilding(guardTower, s -> s.is(Items.LEATHER_CHESTPLATE)) == 1
+                      && InventoryUtils.getCountFromBuilding(guardTower, s -> s.is(Items.GOLDEN_CHESTPLATE) || s.is(Items.LEATHER_BOOTS)) == 0,
+                      "Knight gear exchange failed: worn=" + gear.getArmorInSlot(EquipmentSlot.CHEST)
+                      + ", feet=" + gear.getArmorInSlot(EquipmentSlot.FEET)
+                      + ", storedLeather=" + InventoryUtils.getCountFromBuilding(guardTower, s -> s.is(Items.LEATHER_CHESTPLATE))
+                      + ", storedGold=" + InventoryUtils.getCountFromBuilding(guardTower, s -> s.is(Items.GOLDEN_CHESTPLATE))
+                      + ", storedBoots=" + InventoryUtils.getCountFromBuilding(guardTower, s -> s.is(Items.LEATHER_BOOTS))
+                      + ", carriedLeather=" + countItem(guardCitizen, Items.LEATHER_CHESTPLATE)
+                      + ", chest=" + equipmentChest.getItem(3) + "/" + equipmentChest.getItem(4));
                     knightAI.resetAI();
                     // Enter the real target-selection state so searchNearbyTarget discovers
                     // the nearby hostile instead of consuming a pre-seeded threat entry.
@@ -10867,6 +10909,31 @@ public final class MineColoniesGameTests implements FabricGameTest
               "OpenInventory message did not open the citizen inventory menu");
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "OpenInventory envelope remained in the split-packet cache");
+            final ContainerCitizenInventory openedCitizen = (ContainerCitizenInventory) owner.containerMenu;
+            final var inventory = citizen.getInventory();
+            final int slots = inventory.getSlots();
+            final int firstPlayer = slots + 4;
+            helper.assertTrue(openedCitizen.stillValid(owner) && openedCitizen.slots.size() == firstPlayer + 36
+              && openedCitizen.quickMoveStack(owner, -1).isEmpty() && openedCitizen.quickMoveStack(owner, firstPlayer + 36).isEmpty(),
+              "Citizen menu shape or stale indices");
+            final int initialArmor = citizenEntity.getArmorValue();
+            inventory.forceArmorStackToSlot(EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+            helper.assertTrue(openedCitizen.getSlot(slots).getItem().is(Items.IRON_HELMET)
+              && citizenEntity.getItemBySlot(EquipmentSlot.HEAD).is(Items.IRON_HELMET) && citizenEntity.getArmorValue() > initialArmor,
+              "Live armor was not visible to the open menu and tracking clients");
+            helper.assertTrue(openedCitizen.quickMoveStack(owner, slots).is(Items.IRON_HELMET)
+              && owner.getInventory().getItem(8).is(Items.IRON_HELMET) && inventory.getArmorInSlot(EquipmentSlot.HEAD).isEmpty()
+              && openedCitizen.getSlot(slots).getItem().isEmpty() && openedCitizen.quickMoveStack(owner, slots).isEmpty()
+              && citizenEntity.getArmorValue() == initialArmor, "Shift-click duplicated armor, kept modifiers or missed the player");
+            inventory.setStackInSlot(0, new ItemStack(Items.STONE, 62));
+            for (int i = 1; i < slots; ++i) inventory.setStackInSlot(i, new ItemStack(Items.DIRT, 64));
+            owner.getInventory().setItem(9, new ItemStack(Items.STONE, 5));
+            helper.assertTrue(openedCitizen.quickMoveStack(owner, firstPlayer).getCount() == 5
+              && owner.getInventory().getItem(9).getCount() == 3 && inventory.getStackInSlot(0).getCount() == 64
+              && openedCitizen.quickMoveStack(owner, firstPlayer).isEmpty(), "Partial citizen inventory transfer lost items");
+            final var mirror = InventoryCitizen.menuMirror(54);
+            mirror.setStackInSlot(53, new ItemStack(Items.BRICK, 2));
+            helper.assertTrue(mirror.getSlots() == 54 && mirror.getStackInSlot(53).getCount() == 2, "Menu mirror lost research slots");
             owner.closeContainer();
             // A delayed citizen packet may refer to another kind of entity.
             final var cow = helper.spawn(EntityType.COW, new BlockPos(1, 1, 1));
@@ -10879,6 +10946,45 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.runAfterDelay(2, () ->
             {
                 helper.assertTrue(owner.containerMenu == owner.inventoryMenu, "Unregistered rack opened as a remote hut");
+                for (int i = 0; i < slots; ++i) inventory.setStackInSlot(i, ItemStack.EMPTY);
+                inventory.setStackInSlot(2, new ItemStack(Items.BRICK, 7));
+                inventory.forceArmorStackToSlot(EquipmentSlot.CHEST, new ItemStack(Items.CHAINMAIL_CHESTPLATE));
+                final BlockPos burial = townHall.south();
+                level.setBlockAndUpdate(burial.below(), Blocks.STONE.defaultBlockState());
+                colony.getGraveManager().createCitizenGrave(level, burial, citizen);
+                helper.assertTrue(colony.getGraveManager().getGraves().size() == 1, "Missing grave fixture");
+                final BlockPos markerPos = colony.getGraveManager().getGraves().keySet().iterator().next();
+                final TileEntityGrave marker = (TileEntityGrave) level.getBlockEntity(markerPos);
+                final TileEntityGrave reloaded = new TileEntityGrave(markerPos, marker.getBlockState());
+                reloaded.load(marker.saveWithFullMetadata());
+                final InventoryCitizen resurrected = InventoryCitizen.menuMirror(slots);
+                resurrected.read(reloaded.getGraveData().getCitizenDataNBT());
+                helper.assertTrue(inventory.isEmpty() && inventory.getArmorInSlot(EquipmentSlot.CHEST).isEmpty()
+                  && resurrected.isEmpty() && resurrected.getArmorInSlot(EquipmentSlot.CHEST).isEmpty(),
+                  "Resurrection duplicated buried equipment");
+                int bricks = 0;
+                int armor = 0;
+                for (int i = 0; i < reloaded.getInventory().getSlots(); ++i)
+                {
+                    final ItemStack stored = reloaded.getInventory().getStackInSlot(i);
+                    if (stored.is(Items.BRICK)) bricks += stored.getCount();
+                    if (stored.is(Items.CHAINMAIL_CHESTPLATE)) armor += stored.getCount();
+                }
+                helper.assertTrue(bricks == 7 && armor == 1, "Missing or duplicated buried items");
+                final TileEntityGrave summary = new TileEntityGrave(markerPos, marker.getBlockState());
+                summary.load(marker.getUpdateTag());
+                helper.assertTrue(summary.getGraveData().getCitizenDataNBT() == null && summary.isEmpty()
+                  && citizen.getName().equals(summary.getGraveData().getCitizenName()), "Grave leaked server-only data or lost its label");
+                inventory.forceArmorStackToSlot(EquipmentSlot.FEET, new ItemStack(Items.GOLDEN_BOOTS));
+                inventory.transferOnDeath(null, level, burial);
+                helper.assertTrue(inventory.getArmorInSlot(EquipmentSlot.FEET).isEmpty()
+                  && level.getEntitiesOfClass(ItemEntity.class, new AABB(burial).inflate(1), e -> e.getItem().is(Items.GOLDEN_BOOTS)).size() == 1,
+                  "Death without a grave lost or duplicated equipped armor");
+                colony.getGraveManager().removeGrave(markerPos);
+                level.removeBlock(markerPos, false);
+                citizenEntity.discard();
+                helper.assertTrue(!openedCitizen.stillValid(owner) && openedCitizen.quickMoveStack(owner, 0).isEmpty(),
+                  "A stale menu modified a discarded citizen");
                 owner.setPos(townHall.getX() + 25.5, townHall.getY(), townHall.getZ() + 0.5);
                 dispatchServerMessage(channel, server, owner, messageId, communicationId + 3,
                   new OpenInventoryMessage(colony.getDimension(), colony.getID(), townHall));

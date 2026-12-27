@@ -1885,7 +1885,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
                 }
                 else
                 {
-                    InventoryUtils.dropItemHandler(citizenData.getInventory(), level(), (int) getX(), (int) getY(), (int) getZ());
+                    citizenData.getInventory().transferOnDeath(null, level(), blockPosition());
                 }
             }
 
@@ -1896,7 +1896,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             citizenColonyHandler.getColony().getCitizenManager().removeCivilian(getCitizenData());
 
             final String deathCause =
-              Component.literal(damageSource.getLocalizedDeathMessage(this).getString()).getString().replaceFirst(this.getDisplayName().getString(), "Citizen");
+              damageSource.getLocalizedDeathMessage(this).getString().replaceFirst(java.util.regex.Pattern.quote(this.getDisplayName().getString()), "Citizen");
             citizenColonyHandler.getColony().getEventDescriptionManager().addEventDescription(new CitizenDiedEvent(blockPosition(), citizenData.getName(), deathCause));
 
             MinecraftForge.EVENT_BUS.post(new CitizenRemovedEvent(citizenData, damageSource));

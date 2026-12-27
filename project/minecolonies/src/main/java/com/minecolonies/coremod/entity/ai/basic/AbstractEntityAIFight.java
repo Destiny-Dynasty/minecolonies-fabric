@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.entity.ai.basic;
 
+import com.minecolonies.api.inventory.InventoryCitizen;
+import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.InteractionHand;
 import com.minecolonies.api.entity.ai.citizen.guards.GuardGear;
 import com.minecolonies.api.entity.ai.citizen.guards.GuardGearBuilder;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
@@ -143,120 +146,121 @@ public abstract class AbstractEntityAIFight<J extends AbstractJobGuard<J>, B ext
      */
     protected void atBuildingActions()
     {
-        for (final List<GuardGear> itemList : itemsNeeded)
+        final int level = building.getBuildingLevel();
+        final boolean shields = canUseShields();
+        final Upgrade[] upgrades = new Upgrade[GEAR.length];
+        for (final IItemHandler storage : InventoryUtils.getItemHandlersFromProvider(building))
         {
-            for (final GuardGear item : itemList)
+            findUpgrades(storage, upgrades, level, shields);
+        }
+
+        // The building ranges overlap and knights used to add the same shield rule five times.
+        // Issue at most one equipment request for each genuinely missing piece.
+        int checked = 0;
+        for (final List<GuardGear> rules : itemsNeeded)
+        {
+            for (final GuardGear rule : rules)
             {
-                if (!(building.getBuildingLevel() >= item.getMinBuildingLevelRequired() && building.getBuildingLevel() <= item.getMaxBuildingLevelRequired()))
+                final EquipmentSlot type = rule.getType();
+                final int bit = 1 << type.ordinal();
+                if ((checked & bit) != 0 || !applies(rule, level, shields)) continue;
+                checked |= bit;
+                final Upgrade upgrade = upgrades[type.ordinal()];
+                if (upgrade != null)
                 {
-                    continue;
+                    takeUpgrade(type, upgrade);
                 }
-                if (item.getItemNeeded() == ToolType.SHIELD && worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(SHIELD_USAGE) <= 0)
+                else if (worker.getItemBySlot(type).isEmpty())
                 {
-                    continue;
-                }
-
-                int bestSlot = -1;
-                int bestLevel = -1;
-                IItemHandler bestHandler = null;
-
-                if (item.getType().isArmor())
-                {
-                    if (!ItemStackUtils.isEmpty(worker.getInventoryCitizen().getArmorInSlot(item.getType())))
-                    {
-                        bestLevel = ItemStackUtils.getMiningLevel(worker.getInventoryCitizen().getArmorInSlot(item.getType()), item.getItemNeeded());
-                    }
-                }
-                else
-                {
-                    if (!ItemStackUtils.isEmpty(worker.getItemBySlot(item.getType())))
-                    {
-                        bestLevel = ItemStackUtils.getMiningLevel(worker.getItemBySlot(item.getType()), item.getItemNeeded());
-                    }
-                }
-
-
-                final Map<IItemHandler, List<Integer>> items = InventoryUtils.findAllSlotsInProviderWith(building, item);
-                if (items.isEmpty())
-                {
-                        // None found, check for equipped
-                    if ((item.getType().isArmor() && ItemStackUtils.isEmpty(worker.getInventoryCitizen().getArmorInSlot(item.getType()))) || (!item.getType().isArmor() && ItemStackUtils.isEmpty(worker.getItemBySlot(item.getType()))))
-                    {
-                        // create request
-                        checkForToolorWeaponASync(item.getItemNeeded(), item.getMinArmorLevel(), item.getMaxArmorLevel());
-                    }
-                }
-                else
-                {
-                    // Compare levels
-                    for (Map.Entry<IItemHandler, List<Integer>> entry : items.entrySet())
-                    {
-                        for (final Integer slot : entry.getValue())
-                        {
-                            final ItemStack stack = entry.getKey().getStackInSlot(slot);
-                            if (ItemStackUtils.isEmpty(stack))
-                            {
-                                continue;
-                            }
-
-                            int currentLevel = ItemStackUtils.getMiningLevel(stack, item.getItemNeeded());
-
-                            if (currentLevel > bestLevel)
-                            {
-                                bestLevel = currentLevel;
-                                bestSlot = slot;
-                                bestHandler = entry.getKey();
-                            }
-                        }
-                    }
-                }
-
-                // Transfer if needed
-                if (bestHandler != null)
-                {
-                    if (item.getType().isArmor())
-                    {
-                        if (!ItemStackUtils.isEmpty(worker.getInventoryCitizen().getArmorInSlot(item.getType())))
-                        {
-                            final ItemStack armorStack = worker.getInventoryCitizen().getArmorInSlot(item.getType());
-                            worker.getInventoryCitizen().moveArmorToInventory(item.getType());
-                            final int slot =
-                              InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getInventoryCitizen(), stack -> stack == armorStack);
-                            if (slot > -1)
-                            {
-                                InventoryUtils.transferItemStackIntoNextFreeSlotInProvider(worker.getInventoryCitizen(), slot, building);
-                            }
-                        }
-
-                        final ItemStack newStack = bestHandler.getStackInSlot(bestSlot);
-                        InventoryUtils.transferItemStackIntoNextFreeSlotInItemHandler(bestHandler, bestSlot, worker.getInventoryCitizen());
-                        final int slot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getInventoryCitizen(), stack -> stack == newStack);
-                        if (slot > -1)
-                        {
-                            worker.getInventoryCitizen().transferArmorToSlot(item.getType(), slot);
-                        }
-                    }
-                    else
-                    {
-                        if (!ItemStackUtils.isEmpty(worker.getItemBySlot(item.getType())))
-                        {
-                            final int slot =
-                              InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getInventoryCitizen(), stack -> stack == worker.getItemBySlot(item.getType()));
-                            if (slot > -1)
-                            {
-                                InventoryUtils.transferItemStackIntoNextFreeSlotInProvider(worker.getInventoryCitizen(), slot, building);
-                            }
-                        }
-
-                        // Used for further comparisons, set to the right inventory slot afterwards
-                        worker.setItemSlot(item.getType(), bestHandler.getStackInSlot(bestSlot));
-                        InventoryUtils.transferItemStackIntoNextFreeSlotInItemHandler(bestHandler, bestSlot, worker.getInventoryCitizen());
-                    }
+                    checkForToolorWeaponASync(rule.getItemNeeded(), rule.getMinArmorLevel(), rule.getMaxArmorLevel());
                 }
             }
         }
-
         equipInventoryArmor();
+    }
+
+    private static final EquipmentSlot[] GEAR = EquipmentSlot.values();
+
+    private record Upgrade(IItemHandler source, int index, int quality) {}
+
+    private boolean canUseShields()
+    {
+        return worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(SHIELD_USAGE) > 0;
+    }
+
+    private static boolean applies(final GuardGear rule, final int level, final boolean shields)
+    {
+        return level >= rule.getMinBuildingLevelRequired() && level <= rule.getMaxBuildingLevelRequired()
+          && (rule.getItemNeeded() != ToolType.SHIELD || shields);
+    }
+
+    private GuardGear matchingRule(final ItemStack stack, final EquipmentSlot type, final int level, final boolean shields)
+    {
+        for (int group = 0; group < itemsNeeded.size(); ++group)
+        {
+            final List<GuardGear> rules = itemsNeeded.get(group);
+            for (int i = 0; i < rules.size(); ++i)
+            {
+                final GuardGear rule = rules.get(i);
+                if (rule.getType() == type && applies(rule, level, shields) && rule.test(stack)) return rule;
+            }
+        }
+        return null;
+    }
+
+    /** Scan a chest or backpack once. Equal-tier pieces must not keep swapping on idle checks. */
+    private void findUpgrades(final IItemHandler storage, final Upgrade[] upgrades, final int level, final boolean shields)
+    {
+        for (int i = 0, slots = storage.getSlots(); i < slots; ++i)
+        {
+            final ItemStack stack = storage.getStackInSlot(i);
+            if (stack.isEmpty()) continue;
+            final EquipmentSlot type;
+            if (stack.getItem() instanceof ArmorItem armor) type = armor.getEquipmentSlot();
+            else if (shields && stack.getItem() instanceof ShieldItem) type = EquipmentSlot.OFFHAND;
+            else continue;
+            final GuardGear rule = matchingRule(stack, type, level, shields);
+            if (rule == null) continue;
+
+            final Upgrade previous = upgrades[type.ordinal()];
+            final ItemStack equipped = worker.getItemBySlot(type);
+            final int best = previous != null ? previous.quality() : equipped.isEmpty() ? -1
+              : ItemStackUtils.getMiningLevel(equipped, rule.getItemNeeded());
+            final int quality = ItemStackUtils.getMiningLevel(stack, rule.getItemNeeded());
+            if (quality > best) upgrades[type.ordinal()] = new Upgrade(storage, i, quality);
+        }
+    }
+
+    private void takeUpgrade(final EquipmentSlot type, final Upgrade upgrade)
+    {
+        final InventoryCitizen inventory = worker.getInventoryCitizen();
+        // The handler may copy on insert. Keep the destination index instead of searching for
+        // a stack by object identity after transfer, and never equip a stack still in storage.
+        int free = -1;
+        for (int i = 0; i < inventory.getSlots(); ++i)
+        {
+            if (inventory.getStackInSlot(i).isEmpty())
+            {
+                free = i;
+                break;
+            }
+        }
+        if (free < 0) return;
+        final ItemStack taken = upgrade.source().extractItem(upgrade.index(), 1, false);
+        if (taken.isEmpty()) return;
+        inventory.setStackInSlot(free, taken);
+        if (type.isArmor())
+        {
+            inventory.transferArmorToSlot(type, free);
+            if (!inventory.getStackInSlot(free).isEmpty())
+            {
+                InventoryUtils.transferItemStackIntoNextFreeSlotInProvider(inventory, free, building);
+            }
+        }
+        else
+        {
+            worker.getCitizenItemHandler().setHeldItem(InteractionHand.OFF_HAND, free);
+        }
     }
 
     @Override
@@ -271,52 +275,16 @@ public abstract class AbstractEntityAIFight<J extends AbstractJobGuard<J>, B ext
     public void equipInventoryArmor()
     {
         cleanVisibleSlots();
-        final Set<EquipmentSlot> equipment = new HashSet<>();
-        for (final List<GuardGear> itemList : itemsNeeded)
+        final InventoryCitizen inventory = worker.getInventoryCitizen();
+        if (inventory.isEmpty()) return;
+        final Upgrade[] upgrades = new Upgrade[GEAR.length];
+        findUpgrades(inventory, upgrades, building.getBuildingLevel(), canUseShields());
+        for (final EquipmentSlot type : GEAR)
         {
-            for (final GuardGear item : itemList)
-            {
-                if (equipment.contains(item.getType()))
-                {
-                    continue;
-                }
-                if (item.getType().isArmor())
-                {
-                    if (building.getBuildingLevel() >= item.getMinBuildingLevelRequired() && building.getBuildingLevel() <= item.getMaxBuildingLevelRequired())
-                    {
-                        int slot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getInventoryCitizen(), item);
-                        if (slot <= -1)
-                        {
-                            continue;
-                        }
-
-                        equipment.add(item.getType());
-                        final ItemStack current = worker.getInventoryCitizen().getArmorInSlot(item.getType());
-                        if (!current.isEmpty() && current.getItem() instanceof ArmorItem)
-                        {
-                            final int currentLevel = ItemStackUtils.getMiningLevel(current, item.getItemNeeded());
-                            final int newLevel =  ItemStackUtils.getMiningLevel(worker.getInventoryCitizen().getStackInSlot(slot), item.getItemNeeded());
-                            if (currentLevel > newLevel)
-                            {
-                                continue;
-                            }
-                        }
-                        worker.getInventoryCitizen().transferArmorToSlot(item.getType(), slot);
-                    }
-                }
-                else
-                {
-                    if (ItemStackUtils.isEmpty(worker.getItemBySlot(item.getType())) && building.getBuildingLevel() >= item.getMinBuildingLevelRequired() && building.getBuildingLevel() <= item.getMaxBuildingLevelRequired())
-                    {
-                        equipment.add(item.getType());
-                        int slot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(worker.getInventoryCitizen(), item);
-                        if (slot > -1)
-                        {
-                            worker.setItemSlot(item.getType(), worker.getInventoryCitizen().getStackInSlot(slot));
-                        }
-                    }
-                }
-            }
+            final Upgrade best = upgrades[type.ordinal()];
+            if (best == null) continue;
+            if (type.isArmor()) inventory.transferArmorToSlot(type, best.index());
+            else worker.getCitizenItemHandler().setHeldItem(InteractionHand.OFF_HAND, best.index());
         }
     }
 
@@ -326,13 +294,10 @@ public abstract class AbstractEntityAIFight<J extends AbstractJobGuard<J>, B ext
     public void cleanVisibleSlots()
     {
         final ItemStack stack = worker.getItemBySlot(EquipmentSlot.OFFHAND);
-        if (stack.isEmpty() || InventoryUtils.findFirstSlotInItemHandlerWith(getInventory(), itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack, false, true)) == -1)
+        if (!stack.isEmpty() && (stack != worker.getInventoryCitizen().getHeldItem(InteractionHand.OFF_HAND)
+          || (stack.getItem() instanceof ShieldItem && !canUseShields())))
         {
-            worker.setItemSlot(EquipmentSlot.OFFHAND, ItemStackUtils.EMPTY);
+            worker.getCitizenItemHandler().setHeldItem(InteractionHand.OFF_HAND, -1);
         }
-        worker.setItemSlot(EquipmentSlot.HEAD, ItemStackUtils.EMPTY);
-        worker.setItemSlot(EquipmentSlot.CHEST, ItemStackUtils.EMPTY);
-        worker.setItemSlot(EquipmentSlot.LEGS, ItemStackUtils.EMPTY);
-        worker.setItemSlot(EquipmentSlot.FEET, ItemStackUtils.EMPTY);
     }
 }

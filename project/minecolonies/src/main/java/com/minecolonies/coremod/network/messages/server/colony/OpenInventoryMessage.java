@@ -12,7 +12,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.StringUtil;
 import net.minecraft.world.level.Level;
 import com.minecolonies.fabric.network.NetworkEvent;
 import com.minecolonies.fabric.network.NetworkHooks;
@@ -171,8 +170,11 @@ public class OpenInventoryMessage extends AbstractColonyServerMessage
         if (!(player.level().getEntity(entityID) instanceof AbstractEntityCitizen citizen)
           || !citizen.isAlive() || citizen.getCitizenColonyHandler().getColony() != colony) return;
 
-        if (!StringUtil.isNullOrEmpty(name)) citizen.getInventoryCitizen().setCustomName(name);
-        NetworkHooks.openScreen(player, citizen, buf -> buf.writeVarInt(colony.getID()).writeVarInt(citizen.getCivilianID()));
+        final var data = citizen.getCitizenData();
+        if (data == null || data.getEntity().orElse(null) != citizen || data.getColony() != colony) return;
+        final var work = data.getWorkBuilding();
+        NetworkHooks.openScreen(player, citizen, buf -> buf.writeVarInt(colony.getID()).writeVarInt(citizen.getCivilianID())
+          .writeVarInt(data.getInventory().getSlots()).writeVarInt(work == null ? 0 : work.getBuildingLevel()).writeVarInt(citizen.getId()));
     }
 
     private void doHutInventory(final ServerPlayer player, final IColony colony)

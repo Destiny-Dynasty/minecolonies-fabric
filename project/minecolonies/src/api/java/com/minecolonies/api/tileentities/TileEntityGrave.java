@@ -94,7 +94,12 @@ public class TileEntityGrave extends AbstractTileEntityGrave
     @Override
     public CompoundTag getUpdateTag()
     {
-        return this.saveWithId();
+        // No resurrection data in chunk updates. The inventory has a separate menu mirror.
+        final CompoundTag tag = new CompoundTag();
+        tag.putInt(TAG_DECAY_TIMER, decay_timer);
+        tag.putBoolean(TAG_DECAYED, decayed);
+        if (graveData instanceof GraveData data) tag.put(TAG_GRAVE_DATA, data.writeSummary());
+        return tag;
     }
 
     @Override

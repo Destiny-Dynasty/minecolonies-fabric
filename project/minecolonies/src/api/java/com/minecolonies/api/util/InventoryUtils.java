@@ -2464,7 +2464,8 @@ public class InventoryUtils
      */
     public static void spawnItemStack(final Level worldIn, final double x, final double y, final double z, final ItemStack stack)
     {
-        final Random random = new Random();
+        if (stack.isEmpty()) return;
+        final Random random = java.util.concurrent.ThreadLocalRandom.current();
         final double spawnX = random.nextDouble() * SPAWN_MODIFIER + SPAWN_ADDITION;
         final double spawnY = random.nextDouble() * SPAWN_MODIFIER + SPAWN_ADDITION;
         final double spawnZ = random.nextDouble() * SPAWN_MODIFIER + SPAWN_ADDITION;

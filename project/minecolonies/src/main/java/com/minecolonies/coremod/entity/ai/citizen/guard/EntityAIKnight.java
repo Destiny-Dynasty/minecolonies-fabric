@@ -29,10 +29,7 @@ public class EntityAIKnight extends AbstractEntityAIGuard<JobKnight, AbstractBui
 
         toolsNeeded.add(ToolType.SWORD);
 
-        for (final List<GuardGear> list : itemsNeeded)
-        {
-            list.add(new GuardGear(ToolType.SHIELD, EquipmentSlot.OFFHAND, 0, 0, SHIELD_LEVEL_RANGE, SHIELD_BUILDING_LEVEL_RANGE));
-        }
+        itemsNeeded.get(0).add(new GuardGear(ToolType.SHIELD, EquipmentSlot.OFFHAND, 0, 0, SHIELD_LEVEL_RANGE, SHIELD_BUILDING_LEVEL_RANGE));
 
         new KnightCombatAI((EntityCitizen) worker, getStateAI(), this);
     }

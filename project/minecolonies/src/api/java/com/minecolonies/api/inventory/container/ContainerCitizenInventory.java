@@ -1,12 +1,13 @@
 package com.minecolonies.api.inventory.container;
 
+import com.minecolonies.api.colony.permissions.Action;
+import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.colony.*;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.entity.ai.citizen.guards.GuardGear;
 import com.minecolonies.api.entity.ai.citizen.guards.GuardGearBuilder;
 import com.minecolonies.api.inventory.InventoryCitizen;
 import com.minecolonies.api.inventory.ModContainers;
-import com.minecolonies.api.util.ItemStackUtils;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -17,7 +18,6 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.core.BlockPos;
 import com.minecolonies.fabric.inventory.SlotItemHandler;
 import org.jetbrains.annotations.NotNull;
 
@@ -31,125 +31,73 @@ import static com.minecolonies.api.util.constant.ToolLevelConstants.*;
 import static com.minecolonies.api.util.constant.ToolLevelConstants.ARMOR_LEVEL_GOLD;
 
 /**
- * Container for Mie
+ * The server owns both sets of citizen slots. The client gets an independent mirror even when
+ * tracking starts after the menu opens, the colony view is replaced or the entity unloads.
  */
 public class ContainerCitizenInventory extends AbstractContainerMenu
 {
-    /**
-     * Player inventory.
-     */
-    private final Inventory playerInventory;
+    private static final int ARMOR_SLOTS = 4;
+    private final Player owner;
+    private final IColony colony;
+    private final ICitizenData citizen;
+    private final InventoryCitizen inventory;
+    private final int mainSlots;
+    private final int workLevel;
+    private final String displayName;
+    private final Optional<AbstractEntityCitizen> entity;
+    private boolean shifting;
 
-    /**
-     * Amount of rows.
-     */
-    private final int              inventorySize;
-
-    /**
-     * Citizen related data.
-     */
-    private ICitizen citizenData;
-
-    /**
-     * Related entity.
-     */
-    private Optional<? extends Entity> entity = Optional.empty();
-    private       String           displayName;
-
-    /**
-     * Deserialize packet buffer to container instance.
-     *
-     * @param windowId     the id of the window.
-     * @param inv          the player inventory.
-     * @param packetBuffer network buffer
-     * @return new instance
-     */
-    public static ContainerCitizenInventory fromFriendlyByteBuf(final int windowId, final Inventory inv, final FriendlyByteBuf packetBuffer)
+    public static ContainerCitizenInventory fromFriendlyByteBuf(final int id, final Inventory inv, final FriendlyByteBuf buf)
     {
-        final int colonyId = packetBuffer.readVarInt();
-        final int citizenId = packetBuffer.readVarInt();
-        return new ContainerCitizenInventory(windowId, inv, colonyId, citizenId);
+        final int colonyId = buf.readVarInt();
+        final int citizenId = buf.readVarInt();
+        return buf.isReadable()
+          ? new ContainerCitizenInventory(id, inv, colonyId, citizenId, buf.readVarInt(), buf.readVarInt(), buf.readVarInt())
+          : new ContainerCitizenInventory(id, inv, colonyId, citizenId);
     }
 
-    /**
-     * Creating the citizen inventory container.
-     *
-     * @param windowId  the window id.
-     * @param inv       the inventory.
-     * @param colonyId  colony id
-     * @param citizenId citizen id
-     */
-    public ContainerCitizenInventory(final int windowId, final Inventory inv, final int colonyId, final int citizenId)
+    public ContainerCitizenInventory(final int id, final Inventory inv, final int colonyId, final int citizenId)
     {
-        super(ModContainers.citizenInv.get(), windowId);
-        this.playerInventory = inv;
+        this(id, inv, colonyId, citizenId, 0, 0, -1);
+    }
 
-        final IColony colony;
-        if (inv.player.level().isClientSide)
+    private ContainerCitizenInventory(final int id, final Inventory inv, final int colonyId, final int citizenId,
+      final int slots, final int level, final int entityId)
+    {
+        super(ModContainers.citizenInv.get(), id);
+        this.owner = inv.player;
+        if (owner.level().isClientSide)
         {
-            colony = IColonyManager.getInstance().getColonyView(colonyId, inv.player.level().dimension());
+            colony = null;
+            citizen = null;
+            final IColonyView view = IColonyManager.getInstance().getColonyView(colonyId, owner.level().dimension());
+            final ICitizenDataView data = view == null ? null : view.getCitizen(citizenId);
+            final int trackedId = slots > 0 ? entityId : data == null ? -1 : data.getEntityId();
+            entity = owner.level().getEntity(trackedId) instanceof AbstractEntityCitizen tracked
+              && tracked.getCivilianID() == citizenId && tracked.getCitizenColonyHandler().getColonyId() == colonyId
+              ? Optional.of(tracked) : Optional.empty();
+            displayName = data == null ? entity.map(e -> e.getName().getString()).orElse("") : data.getName();
+            final var work = slots > 0 || data == null || data.getWorkBuilding() == null ? null : view.getBuilding(data.getWorkBuilding());
+            workLevel = slots > 0 ? level : work == null ? 0 : work.getBuildingLevel();
+            inventory = InventoryCitizen.menuMirror(slots > 0 ? slots
+              : data != null && data.getInventory() != null ? data.getInventory().getSlots() : InventoryCitizen.DEFAULT_INV_SIZE);
         }
         else
         {
-            colony = IColonyManager.getInstance().getColonyByWorld(colonyId, inv.player.level());
+            colony = IColonyManager.getInstance().getColonyByWorld(colonyId, owner.level());
+            citizen = resolve(colony, citizenId);
+            entity = citizen == null ? Optional.empty() : citizen.getEntity();
+            inventory = citizen == null ? InventoryCitizen.menuMirror(InventoryCitizen.DEFAULT_INV_SIZE) : citizen.getInventory();
+            displayName = citizen == null ? "" : citizen.getName();
+            workLevel = buildingLevel(citizen);
         }
 
-        if (colony == null)
-        {
-            inventorySize = 0;
-            return;
-        }
-
-        final InventoryCitizen inventory;
-        final BlockPos workBuilding;
-
-        int workBuildingLevel = 0;
-        if (inv.player.level().isClientSide)
-        {
-            final ICitizenDataView data = ((IColonyView) colony).getCitizen(citizenId);
-            this.entity = Optional.of(inv.player.level().getEntity(data.getEntityId()));
-            this.citizenData = data;
-            inventory = data.getInventory();
-            this.displayName = data.getName();
-            workBuilding = data.getWorkBuilding();
-            if (workBuilding != null)
-            {
-                workBuildingLevel = ((IColonyView) colony).getBuilding(workBuilding).getBuildingLevel();
-            }
-        }
-        else
-        {
-            final ICitizenData data;
-            if (citizenId > 0)
-            {
-                data = colony.getCitizenManager().getCivilian(citizenId);
-            }
-            else
-            {
-                data = colony.getVisitorManager().getCivilian(citizenId);
-            }
-            this.entity = data.getEntity();
-            this.citizenData = data;
-
-            inventory = data.getInventory();
-            this.displayName = data.getName();
-            workBuilding = data.getWorkBuilding() == null ? null : data.getWorkBuilding().getID();
-            if (workBuilding != null)
-            {
-                workBuildingLevel = data.getWorkBuilding().getBuildingLevel();
-            }
-        }
-
-        this.inventorySize = inventory.getSlots() / INVENTORY_COLUMNS;
-        final int size = inventory.getSlots();
-
-        final int columns = inventorySize <= INVENTORY_BAR_SIZE ? INVENTORY_COLUMNS : ((size / INVENTORY_BAR_SIZE) + 1);
+        mainSlots = inventory.getSlots();
+        final int inventorySize = (mainSlots + INVENTORY_COLUMNS - 1) / INVENTORY_COLUMNS;
+        final int columns = inventorySize <= INVENTORY_BAR_SIZE ? INVENTORY_COLUMNS : (mainSlots + INVENTORY_BAR_SIZE - 1) / INVENTORY_BAR_SIZE;
         final int extraOffset = (inventorySize <= INVENTORY_BAR_SIZE ? 0 : 2) + 1;
         final int newOffset = 5;
-        int index = 0;
-
-
-        List<GuardGear> guardGear = switch (workBuildingLevel)
+        final List<GuardGear> guardGear = switch (workLevel)
         {
             case 5-> GuardGearBuilder.buildGearForLevel(ARMOR_LEVEL_IRON, ARMOR_LEVEL_MAX, LEATHER_BUILDING_LEVEL_RANGE, DIA_BUILDING_LEVEL_RANGE);
             case 4-> GuardGearBuilder.buildGearForLevel(ARMOR_LEVEL_CHAIN, ARMOR_LEVEL_DIAMOND, LEATHER_BUILDING_LEVEL_RANGE, DIA_BUILDING_LEVEL_RANGE);
@@ -159,98 +107,90 @@ public class ContainerCitizenInventory extends AbstractContainerMenu
             default-> Collections.emptyList();
         };
 
-        for (int j = 0; j < Math.min(this.inventorySize, INVENTORY_BAR_SIZE); ++j)
+        for (int i = 0; i < mainSlots; ++i)
         {
-            for (int k = 0; k < columns; ++k)
+            addSlot(new SlotItemHandler(inventory, i, INVENTORY_BAR_SIZE + i % columns * PLAYER_INVENTORY_OFFSET_EACH,
+              newOffset + (1 + i / columns) * PLAYER_INVENTORY_OFFSET_EACH)
             {
-                if (index < size)
+                @Override
+                public void setByPlayer(@NotNull final ItemStack stack)
                 {
-                    this.addSlot(
-                      new SlotItemHandler(inventory, index,
-                        INVENTORY_BAR_SIZE + k * PLAYER_INVENTORY_OFFSET_EACH,
-                        newOffset + PLAYER_INVENTORY_OFFSET_EACH + j * PLAYER_INVENTORY_OFFSET_EACH)
-                      {
-                          @Override
-                          public void set(@NotNull final ItemStack stack)
-                          {
-                              if (workBuilding != null && !playerInventory.player.level().isClientSide && !ItemStackUtils.isEmpty(stack))
-                              {
-                                  final IBuilding building = colony.getBuildingManager().getBuilding(workBuilding);
-                                  final ICitizenData citizenData = colony.getCitizenManager().getCivilian(citizenId);
-
-                                  building.overruleNextOpenRequestOfCitizenWithStack(citizenData, stack);
-                              }
-                              super.set(stack);
-                          }
-                      });
-                    index++;
+                    super.setByPlayer(stack);
+                    if (!shifting) notifyDelivery(stack);
                 }
-            }
+
+                @Override
+                public void setChanged()
+                {
+                    // Vanilla merges into an occupied slot by growing the existing stack in place.
+                    inventory.markDirty();
+                }
+            });
         }
 
-
-        index = 3;
-        for (int j = 0; j < 4; ++j)
+        final SimpleContainer armor = new SimpleContainer(ARMOR_SLOTS);
+        for (int j = 0; j < ARMOR_SLOTS; ++j)
         {
-                final EquipmentSlot equipmentSlot = EquipmentSlot.byTypeAndIndex(EquipmentSlot.Type.ARMOR, index);
-                    this.addSlot(
-                      new Slot(new SimpleContainer(inventory.getArmorInSlot(equipmentSlot)), 0,INVENTORY_BAR_SIZE + 215,
-                        23 + j * PLAYER_INVENTORY_OFFSET_EACH)
-                      {
-                          @Override
-                          public void set(@NotNull final ItemStack stack)
-                          {
-                              if (workBuilding != null && !playerInventory.player.level().isClientSide && !ItemStackUtils.isEmpty(stack))
-                              {
-                                  final IBuilding building = colony.getBuildingManager().getBuilding(workBuilding);
-                                  final ICitizenData citizenData = colony.getCitizenManager().getCivilian(citizenId);
+            final EquipmentSlot equipment = EquipmentSlot.byTypeAndIndex(EquipmentSlot.Type.ARMOR, ARMOR_SLOTS - 1 - j);
+            addSlot(new Slot(armor, j, INVENTORY_BAR_SIZE + 215, 23 + j * PLAYER_INVENTORY_OFFSET_EACH)
+            {
+                @Override
+                public ItemStack getItem()
+                {
+                    return inventory.getArmorInSlot(equipment);
+                }
 
-                                  building.overruleNextOpenRequestOfCitizenWithStack(citizenData, stack);
-                              }
-                              super.set(stack);
-                              inventory.forceArmorStackToSlot(equipmentSlot, stack);
-                          }
+                @Override
+                public int getMaxStackSize()
+                {
+                    return 1;
+                }
 
-                          @Override
-                          public ItemStack remove(final int slot)
-                          {
-                              final ItemStack stack = inventory.getArmorInSlot(equipmentSlot);
-                              inventory.forceClearArmorInSlot(equipmentSlot, stack);
-                              return stack;
-                          }
+                @Override
+                public void set(@NotNull final ItemStack stack)
+                {
+                    inventory.forceArmorStackToSlot(equipment, stack);
+                }
 
-                          @Override
-                          public boolean mayPlace(final ItemStack stack)
-                          {
-                              if (stack.getItem() instanceof ArmorItem armorItem && armorItem.getEquipmentSlot() == equipmentSlot)
-                              {
-                                  for (final GuardGear gear : guardGear)
-                                  {
-                                      if (gear.test(stack))
-                                      {
-                                        return true;
-                                      }
-                                  }
-                                  return false;
-                              }
-                              return false;
-                          }
-                      });
-                    index--;
+                @Override
+                public void setByPlayer(@NotNull final ItemStack stack)
+                {
+                    set(stack);
+                    notifyDelivery(stack);
+                }
+
+                @Override
+                public ItemStack remove(final int amount)
+                {
+                    final ItemStack stack = getItem();
+                    if (amount <= 0 || stack.isEmpty()) return ItemStack.EMPTY;
+                    inventory.forceClearArmorInSlot(equipment, stack);
+                    return stack;
+                }
+
+                @Override
+                public boolean mayPlace(@NotNull final ItemStack stack)
+                {
+                    if (!(stack.getItem() instanceof ArmorItem item) || item.getEquipmentSlot() != equipment) return false;
+                    for (final GuardGear gear : guardGear)
+                    {
+                        if (gear.test(stack)) return true;
+                    }
+                    return false;
+                }
+            });
         }
 
-        // Player inventory slots
-        // Note: The slot numbers are within the player inventory and may be the same as the field inventory.
         int i;
         for (i = 0; i < INVENTORY_ROWS; i++)
         {
             for (int j = 0; j < INVENTORY_COLUMNS; j++)
             {
                 addSlot(new Slot(
-                  playerInventory,
+                  inv,
                   j + i * INVENTORY_COLUMNS + INVENTORY_COLUMNS,
                   PLAYER_INVENTORY_INITIAL_X_OFFSET + j * PLAYER_INVENTORY_OFFSET_EACH,
-                  PLAYER_INVENTORY_INITIAL_Y_OFFSET + newOffset + extraOffset + PLAYER_INVENTORY_OFFSET_EACH * Math.min(this.inventorySize, INVENTORY_BAR_SIZE)
+                  PLAYER_INVENTORY_INITIAL_Y_OFFSET + newOffset + extraOffset + PLAYER_INVENTORY_OFFSET_EACH * Math.min(inventorySize, INVENTORY_BAR_SIZE)
                     + i * PLAYER_INVENTORY_OFFSET_EACH
                 ));
             }
@@ -259,84 +199,84 @@ public class ContainerCitizenInventory extends AbstractContainerMenu
         for (i = 0; i < INVENTORY_COLUMNS; i++)
         {
             addSlot(new Slot(
-              playerInventory, i,
+              inv, i,
               PLAYER_INVENTORY_INITIAL_X_OFFSET + i * PLAYER_INVENTORY_OFFSET_EACH,
-              PLAYER_INVENTORY_HOTBAR_OFFSET + newOffset + extraOffset + PLAYER_INVENTORY_OFFSET_EACH * Math.min(this.inventorySize,
+              PLAYER_INVENTORY_HOTBAR_OFFSET + newOffset + extraOffset + PLAYER_INVENTORY_OFFSET_EACH * Math.min(inventorySize,
                 INVENTORY_BAR_SIZE)
             ));
         }
     }
 
-    /**
-     * Handle when the stack in slot {@code index} is shift-clicked. Normally this moves the stack between the player inventory and the other inventory(s).
-     *
-     * @param playerIn Player that interacted with this {@code Container}.
-     * @param index    Index of the {@link Slot}. This index is relative to the list of slots in this {@code Container}, {@link #slots}.
-     */
+    private static ICitizenData resolve(final IColony colony, final int citizenId)
+    {
+        if (colony == null) return null;
+        return citizenId > 0 ? colony.getCitizenManager().getCivilian(citizenId) : colony.getVisitorManager().getCivilian(citizenId);
+    }
+
+    private static int buildingLevel(final ICitizenData data)
+    {
+        return data == null || data.getWorkBuilding() == null ? 0 : data.getWorkBuilding().getBuildingLevel();
+    }
+
+    private void notifyDelivery(final ItemStack stack)
+    {
+        if (citizen == null || stack.isEmpty()) return;
+        final IBuilding building = citizen.getWorkBuilding();
+        if (building != null) building.overruleNextOpenRequestOfCitizenWithStack(citizen, stack);
+    }
+
+    @Override
     @NotNull
-    @Override
-    public ItemStack quickMoveStack(final Player playerIn, final int index)
+    public ItemStack quickMoveStack(@NotNull final Player player, final int index)
     {
-        final Slot slot = this.slots.get(index);
+        if (index < 0 || index >= slots.size() || !stillValid(player)) return ItemStack.EMPTY;
+        final Slot slot = slots.get(index);
+        if (!slot.hasItem() || !slot.mayPickup(player)) return ItemStack.EMPTY;
 
-        if (slot == null || !slot.hasItem())
+        final int startPlayer = mainSlots + ARMOR_SLOTS;
+        final boolean fromCitizen = index < startPlayer;
+        final ItemStack original = slot.getItem().copy();
+        final ItemStack remaining = original.copy();
+        shifting = true;
+        try
         {
-            return ItemStackUtils.EMPTY;
+            if (!moveItemStackTo(remaining, fromCitizen ? startPlayer : 0, fromCitizen ? slots.size() : mainSlots, fromCitizen)
+              || remaining.getCount() == original.getCount()) return ItemStack.EMPTY;
+            slot.setByPlayer(remaining.isEmpty() ? ItemStack.EMPTY : remaining);
+            slot.onTake(player, remaining);
         }
-
-        final ItemStack stackCopy = slot.getItem().copy();
-
-        final int maxIndex = this.inventorySize * INVENTORY_COLUMNS;
-
-        if (index < maxIndex)
+        finally
         {
-            if (!this.moveItemStackTo(stackCopy, maxIndex, this.slots.size(), true))
-            {
-                return ItemStackUtils.EMPTY;
-            }
+            shifting = false;
         }
-        else if (!this.moveItemStackTo(stackCopy, 0, maxIndex, false))
-        {
-            return ItemStackUtils.EMPTY;
-        }
-
-        if (ItemStackUtils.getSize(stackCopy) == 0)
-        {
-            slot.set(ItemStackUtils.EMPTY);
-        }
-        else
-        {
-            slot.set(stackCopy);
-        }
-
-        return stackCopy;
+        if (!fromCitizen && citizen != null) notifyDelivery(original.copyWithCount(original.getCount() - remaining.getCount()));
+        return original;
     }
 
-    /**
-     * Determines whether supplied player can use this container
-     */
     @Override
-    public boolean stillValid(@NotNull final Player playerIn)
+    public boolean stillValid(@NotNull final Player player)
     {
-        return true;
+        if (player != owner) return false;
+        if (player.level().isClientSide) return true;
+        final AbstractEntityCitizen live = entity.orElse(null);
+        return live != null && live.isAlive() && live.level() == player.level() && live.getCitizenData() == citizen
+          && citizen.getEntity().orElse(null) == live && resolve(colony, citizen.getId()) == citizen
+          && citizen.getInventory() == inventory && inventory.getSlots() == mainSlots && buildingLevel(citizen) == workLevel
+          && colony.getPermissions().hasPermission(player, Action.MANAGE_HUTS);
     }
 
-    /**
-     * Getter for the display name.
-     *
-     * @return the display name.
-     */
+    public int getRows()
+    {
+        return (mainSlots + INVENTORY_COLUMNS - 1) / INVENTORY_COLUMNS;
+    }
+
     public String getDisplayName()
     {
         return displayName;
     }
 
-    /**
-     * Get the entity of this container.
-     * @return the entity.
-     */
     public Optional<? extends Entity> getEntity()
     {
-        return this.entity;
+        return entity;
     }
 }

@@ -1,5 +1,6 @@
 package com.minecolonies.api.entity.citizen;
 
+import java.util.AbstractList;
 import com.google.common.collect.Lists;
 import com.minecolonies.api.client.render.modeltype.ModModelTypes;
 import com.minecolonies.api.client.render.modeltype.registry.IModelTypeRegistry;
@@ -20,7 +21,6 @@ import com.minecolonies.api.entity.pathfinding.registry.IPathNavigateRegistry;
 import com.minecolonies.api.inventory.InventoryCitizen;
 import com.minecolonies.api.sounds.EventType;
 import com.minecolonies.api.util.CompatibilityUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.SoundUtils;
 import com.mojang.datafixers.util.Pair;
@@ -132,6 +132,8 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
      * Flag to check if the equipment is dirty.
      */
     private boolean isEquipmentDirty = true;
+    private static final EquipmentSlot[] ARMOR_ORDER = {EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD};
+    private Iterable<ItemStack> armorView;
 
     /**
      * The AI for citizens, controlling different global states
@@ -702,9 +704,10 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
      */
     public abstract void callForHelp(final Entity attacker, final int guardHelpRange);
 
+    /** Explicit compatibility hook. On Fabric the private vanilla check already runs each tick. */
     public void detectEquipmentUpdates()
     {
-        if (this.isEquipmentDirty && tickCount % 20 == randomVariance)
+        if (this.isEquipmentDirty && !level().isClientSide && tickCount % 20 == randomVariance)
         {
             this.isEquipmentDirty = false;
             List<Pair<EquipmentSlot, ItemStack>> list = Lists.newArrayListWithCapacity(6);
@@ -719,18 +722,51 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
         }
     }
 
+    /**
+     * Vanilla reads this method both when a player starts tracking and when it sends equipment
+     * deltas. Keep the colony inventory as the sole owner. A second stack in Mob's backing
+     * list would also be saved by vanilla, even after the item had been taken from the menu.
+     */
     @Override
-    public void setItemSlot(final EquipmentSlot slot, @NotNull final ItemStack newItem)
+    @NotNull
+    public ItemStack getItemBySlot(@NotNull final EquipmentSlot slot)
     {
-        if (!level().isClientSide)
+        if (slot.isArmor() && !level().isClientSide)
         {
-            final ItemStack previous = getItemBySlot(slot);
-            if (!ItemStackUtils.compareItemStacksIgnoreStackSize(previous, newItem, false, true))
+            final ICitizenData data = getCitizenData();
+            if (data != null)
             {
-                markEquipmentDirty();
+                final ItemStack stack = data.getInventory().getArmorInSlot(slot);
+                if (!stack.isEmpty()) return stack;
             }
         }
-        super.setItemSlot(slot, newItem);
+        return super.getItemBySlot(slot);
+    }
+
+    /** Enchantment checks iterate this view, while tracking reads each slot directly. */
+    @Override
+    @NotNull
+    public Iterable<ItemStack> getArmorSlots()
+    {
+        if (level().isClientSide) return super.getArmorSlots();
+        if (armorView == null)
+        {
+            armorView = new AbstractList<>()
+            {
+                @Override
+                public ItemStack get(final int index)
+                {
+                    return getItemBySlot(ARMOR_ORDER[index]);
+                }
+
+                @Override
+                public int size()
+                {
+                    return ARMOR_ORDER.length;
+                }
+            };
+        }
+        return armorView;
     }
 
     /**

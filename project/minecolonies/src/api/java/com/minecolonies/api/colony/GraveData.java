@@ -104,8 +104,15 @@ public class GraveData implements IGraveData
     @Override
     public CompoundTag write()
     {
+        final CompoundTag compound = writeSummary();
+        if (citizenDataNBT != null) compound.put(TAG_CITIZEN_NBT, citizenDataNBT);
+        return compound;
+    }
+
+    /** Only the name and occupation are needed on a tracking client. */
+    public CompoundTag writeSummary()
+    {
         final CompoundTag compound = new CompoundTag();
-        if (citizenDataNBT != null) { compound.put(TAG_CITIZEN_NBT, citizenDataNBT); }
         if (citizenName != null)    { compound.put(TAG_CITIZEN_NAME, StringTag.valueOf(citizenName)); }
         if (citizenJobName != null) { compound.put(TAG_CITIZEN_JOB_NAME,StringTag.valueOf(citizenJobName)); }
 

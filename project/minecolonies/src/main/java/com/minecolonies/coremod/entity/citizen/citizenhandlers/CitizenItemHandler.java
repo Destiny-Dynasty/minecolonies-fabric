@@ -339,16 +339,21 @@ public class CitizenItemHandler implements ICitizenItemHandler
         }
 
         final int armorDmg = Math.max(1, (int) (damage / 4));
+        final var inventory = citizen.getInventoryCitizen();
+        boolean damaged = false;
         for (int i = 0; i < 4; i++)
         {
             final EquipmentSlot equipmentSlot = EquipmentSlot.byTypeAndIndex(EquipmentSlot.Type.ARMOR, i);
-            final ItemStack equipment = citizen.getInventoryCitizen().getArmorInSlot(equipmentSlot);
-            equipment.hurtAndBreak(armorDmg, citizen, (s) -> {
-            s.broadcastBreakEvent(equipmentSlot);
-            citizen.onArmorRemove(equipment, equipmentSlot);
-            citizen.getInventoryCitizen().markDirty();
-        });
+            final ItemStack equipment = inventory.getArmorInSlot(equipmentSlot);
+            if (equipment.isEmpty()) continue;
+            final int before = equipment.getDamageValue();
+            equipment.hurtAndBreak(armorDmg, citizen, wearer -> {
+                wearer.broadcastBreakEvent(equipmentSlot);
+                inventory.forceClearArmorInSlot(equipmentSlot, equipment);
+            });
+            damaged |= before != equipment.getDamageValue();
         }
+        if (damaged) inventory.markDirty();
     }
 
     @Override

@@ -72,7 +72,7 @@ public class WindowCitizenInventory extends AbstractContainerScreen<ContainerCit
     public WindowCitizenInventory(final ContainerCitizenInventory container, final Inventory playerInventory, final Component iTextComponent)
     {
         super(container, playerInventory, iTextComponent);
-        this.inventoryRows = (container.getItems().size() - 36) / 9;
+        this.inventoryRows = container.getRows();
 
         this.imageHeight = Y_OFFSET + Math.min(SLOTS_EACH_ROW, this.inventoryRows) * SLOT_OFFSET;
         this.imageWidth = 245;
@@ -92,7 +92,7 @@ public class WindowCitizenInventory extends AbstractContainerScreen<ContainerCit
     @Override
     protected void renderLabels(@NotNull final GuiGraphics stack, final int mouseX, final int mouseY)
     {
-        stack.drawString(this.font, this.menu.getDisplayName(), 80, 9, 4210752, false);
+        stack.drawString(this.font, this.menu.getDisplayName().isEmpty() ? this.title.getString() : this.menu.getDisplayName(), 80, 9, 4210752, false);
         stack.drawString(this.font, this.playerInventoryTitle.getString(), 8, 25 + this.inventoryRows * SLOT_OFFSET, 4210752, false);
     }
 

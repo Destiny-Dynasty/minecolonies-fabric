@@ -35,10 +35,8 @@ public class CitizenArmorLayer<T extends AbstractEntityCitizen, M extends Humano
                        @NotNull final T citizen, final float limbSwing, final float limbSwingAmount, final float partialTick,
                        final float ageInTicks, final float netHeadYaw, final float headPitch)
     {
-        if (citizen.getCitizenDataView() != null && citizen.getCitizenDataView().getInventory() != null)
-        {
-            super.render(poseStack, bufferSource, light, citizen, limbSwing, limbSwingAmount, partialTick,
-              ageInTicks, netHeadYaw, headPitch);
-        }
+        // Tracking a citizen and subscribing to its colony are independent.
+        super.render(poseStack, bufferSource, light, citizen, limbSwing, limbSwingAmount, partialTick,
+          ageInTicks, netHeadYaw, headPitch);
     }
 }
