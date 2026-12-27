@@ -20,6 +20,7 @@ import com.minecolonies.coremod.colony.requestsystem.management.manager.wrapped.
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.Suppression.UNCHECKED;
@@ -34,12 +35,47 @@ public class RequestHandler implements IRequestHandler
 
     /** The ordered registry is stable between building changes. Suitability and availability never are. */
     private final Map<Class<?>, ResolverPlan> plans = new HashMap<>();
+    private List<IRequestResolver<?>> updateResolvers;
+
+    // Most resolvers inherit an empty method. Detect overrides once, including
+    // third-party implementations and subclasses inheriting a real callback.
+    private static final ClassValue<Boolean> HANDLES_UPDATES = new ClassValue<>()
+    {
+        @Override
+        protected Boolean computeValue(final Class<?> type)
+        {
+            try
+            {
+                return type.getMethod("onColonyUpdate", IRequestManager.class, Predicate.class)
+                  .getDeclaringClass() != IRequestResolver.class;
+            }
+            catch (final NoSuchMethodException | SecurityException unavailable)
+            {
+                return true;
+            }
+        }
+    };
 
     private record ResolverPlan(Set<TypeToken<?>> types, List<IRequestResolver<?>> resolvers) {}
 
     public void invalidateResolverPlans()
     {
         plans.clear();
+        updateResolvers = null;
+    }
+
+    List<IRequestResolver<?>> colonyUpdateResolvers()
+    {
+        if (updateResolvers == null)
+        {
+            final List<IRequestResolver<?>> listeners = new ArrayList<>();
+            for (final var resolver : manager.getRequestResolverIdentitiesDataStore().getIdentities().values())
+            {
+                if (HANDLES_UPDATES.get(resolver.getClass())) listeners.add(resolver);
+            }
+            updateResolvers = List.copyOf(listeners);
+        }
+        return updateResolvers;
     }
 
     private List<IRequestResolver<?>> candidates(final IRequest<?> request)

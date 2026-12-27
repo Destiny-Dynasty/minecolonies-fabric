@@ -430,7 +430,14 @@ public class ResolverHandler implements IResolverHandler
     @Override
     public void onColonyUpdate(final Predicate<IRequest<?>> shouldTriggerReassign)
     {
-        manager.getRequestResolverIdentitiesDataStore().getIdentities().values().forEach(resolver -> resolver.onColonyUpdate(manager, shouldTriggerReassign));
+        final List<IRequestResolver<?>> listeners = manager.getRequestHandler() instanceof RequestHandler handler
+          ? handler.colonyUpdateResolvers()
+          : List.copyOf(manager.getRequestResolverIdentitiesDataStore().getIdentities().values());
+        // Resolver changes during a callback take effect on the next dispatch.
+        for (int i = 0; i < listeners.size(); i++)
+        {
+            listeners.get(i).onColonyUpdate(manager, shouldTriggerReassign);
+        }
     }
 
     @Override

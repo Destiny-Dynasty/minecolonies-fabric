@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.requestsystem.resolvers.BuildingRequestResolver;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import com.minecolonies.coremod.util.ChunkDataHelper;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
@@ -104,7 +105,7 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
           && rack.getCount(first, true, true) == 48, "Simulation or compatibility key changed rack contents");
         final CompoundTag saved = rack.saveWithFullMetadata();
         helper.assertTrue(saved.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).size() == 11
-            && saved.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(9).getBoolean("empty"),
+            && saved.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(9).isEmpty(),
           "Rack did not preserve interior holes and omit just the empty suffix");
         inv.extractItem(0, 16, false);
         inv.extractItem(10, 3, false);
@@ -125,6 +126,9 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
         helper.assertTrue(empty.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND).isEmpty(), "Sent redundant empty slots");
         rack.getInventory().setStackInSlot(53, first);
         final CompoundTag fullWidth = rack.getUpdateTag();
+        final var positions = fullWidth.getList("inventory", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        helper.assertTrue(positions.size() == 54 && positions.getCompound(3).isEmpty(), "Interior holes kept redundant data");
+        positions.getCompound(4).putBoolean("empty", true);
         rack.load(empty);
         helper.assertTrue(rack.getInventory().getSlots() == 54 && rack.getFreeSlots() == 54 && rack.isEmpty(), "Last slot was not cleared");
         rack.load(fullWidth);
@@ -692,6 +696,45 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
     {
         final var colony = new IColonyManagerCapability.Impl().createColony(helper.getLevel(), helper.absolutePos(BlockPos.ZERO));
         return (StandardRequestManager) colony.getRequestManager();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void colonyUpdatesRespectInheritedResolversAndReplacement(final GameTestHelper helper)
+    {
+        final StandardRequestManager manager = isolatedManager(helper);
+        final var handlers = manager.getResolverHandler();
+        final StaticLocation origin = new StaticLocation(helper.absolutePos(BlockPos.ZERO), helper.getLevel().dimension());
+        class Observer extends BuildingRequestResolver
+        {
+            private int updates;
+
+            Observer()
+            {
+                super(origin, StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN));
+            }
+
+            @Override
+            public void onColonyUpdate(final IRequestManager source, final java.util.function.Predicate<IRequest<?>> trigger)
+            {
+                helper.assertTrue(source == manager, "Wrong manager for colony update");
+                updates++;
+            }
+        }
+        class Inherited extends Observer {}
+        final Observer first = new Inherited();
+        final Observer next = new Observer();
+        manager.onColonyUpdate(request -> false);
+        handlers.registerResolver(first);
+        manager.onColonyUpdate(request -> true);
+        manager.onColonyUpdate(request -> true);
+        handlers.removeResolver(first);
+        handlers.registerResolver(next);
+        manager.onColonyUpdate(request -> true);
+        helper.assertTrue(first.updates == 2 && next.updates == 1, "Stale listener after resolver replacement");
+        manager.reset();
+        manager.onColonyUpdate(request -> true);
+        helper.assertTrue(next.updates == 1, "Reset manager retained an old listener");
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
