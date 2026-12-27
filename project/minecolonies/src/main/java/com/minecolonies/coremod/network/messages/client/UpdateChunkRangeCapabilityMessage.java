@@ -59,18 +59,25 @@ public class UpdateChunkRangeCapabilityMessage implements IMessage
                 {
                     continue;
                 }
-                final IColonyTagCapability cap = CapabilityHooks.findClaims(chunk);
-                // Keep explicit clears on the wire even when the server has never allocated a provider.
-                caps.add(cap == null ? new ChunkCapData(chunkX, chunkZ, 0, List.of())
-                  : new ChunkCapData(chunkX, chunkZ, cap.getOwningColony(), cap.getStaticClaimColonies()));
+                addChunk(chunk);
             }
         }
+    }
+
+    public void addChunk(final LevelChunk chunk)
+    {
+        final int x = chunk.getPos().x;
+        final int z = chunk.getPos().z;
+        final IColonyTagCapability cap = CapabilityHooks.findClaims(chunk);
+        caps.add(cap == null ? new ChunkCapData(x, z, 0, List.of())
+          : new ChunkCapData(x, z, cap.getOwningColony(), cap.getStaticClaimColonies()));
     }
 
     @Override
     public void fromBytes(@NotNull final FriendlyByteBuf buf)
     {
         final int size = buf.readInt();
+        if (size < 0 || size > buf.readableBytes() / (4 * Integer.BYTES)) throw new IllegalArgumentException("Invalid chunk count " + size);
         for (int i = 0; i < size; i++)
         {
             caps.add(ChunkCapData.fromBytes(buf));

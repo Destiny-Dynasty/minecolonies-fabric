@@ -6,10 +6,8 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.util.*;
-import com.minecolonies.coremod.Network;
 import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.coremod.colony.IColonyManagerCapability;
-import com.minecolonies.coremod.network.messages.client.UpdateChunkCapabilityMessage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Tuple;
@@ -117,7 +115,7 @@ public final class ChunkDataHelper
 
         if (cap != null)
         {
-            Network.getNetwork().sendToTrackingChunk(new UpdateChunkCapabilityMessage(cap, chunk.getPos().x, chunk.getPos().z), chunk);
+            ChunkClaimBatch.changed(chunk);
         }
     }
 
@@ -359,14 +357,16 @@ public final class ChunkDataHelper
       final IChunkmanagerCapability chunkManager,
       boolean forceOwnerChange)
     {
-        if (!WorldUtil.isBlockLoaded(world, chunkBlockPos))
+        final LevelChunk chunk = world.getChunkSource() instanceof net.minecraft.server.level.ServerChunkCache cache
+          ? WorldUtil.getLoadedChunk(cache, chunkBlockPos.getX() >> 4, chunkBlockPos.getZ() >> 4)
+          : world.getChunkSource().getChunkNow(chunkBlockPos.getX() >> 4, chunkBlockPos.getZ() >> 4);
+        if (chunk == null)
         {
             final ChunkLoadStorage newStorage = new ChunkLoadStorage(id, ChunkPos.asLong(chunkBlockPos), add, world.dimension().location(), forceOwnerChange);
             chunkManager.addChunkStorage(SectionPos.blockToSectionCoord(chunkBlockPos.getX()), SectionPos.blockToSectionCoord(chunkBlockPos.getZ()), newStorage);
             return false;
         }
 
-        final LevelChunk chunk = (LevelChunk) world.getChunk(chunkBlockPos);
         final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
         if (cap == null)
         {
@@ -386,11 +386,6 @@ public final class ChunkDataHelper
             if (forceOwnerChange)
             {
                 cap.setOwningColony(id, chunk);
-                final IColony colony = IColonyManager.getInstance().getColonyByDimension(id, world.dimension());
-                if (colony != null)
-                {
-                    colony.addLoadedChunk(ChunkPos.asLong(chunk.getPos().x, chunk.getPos().z), chunk);
-                }
             }
         }
         else
@@ -398,7 +393,7 @@ public final class ChunkDataHelper
             cap.removeColony(id, chunk);
         }
 
-        Network.getNetwork().sendToTrackingChunk(new UpdateChunkCapabilityMessage(cap, chunk.getPos().x, chunk.getPos().z), chunk);
+        ChunkClaimBatch.changed(chunk);
         return true;
     }
 
@@ -423,29 +418,20 @@ public final class ChunkDataHelper
       final BlockPos buildingPos,
       final IChunkmanagerCapability chunkManager)
     {
-        if (!WorldUtil.isBlockLoaded(world, chunkBlockPos))
+        final LevelChunk chunk = world.getChunkSource() instanceof net.minecraft.server.level.ServerChunkCache cache
+          ? WorldUtil.getLoadedChunk(cache, chunkBlockPos.getX() >> 4, chunkBlockPos.getZ() >> 4)
+          : world.getChunkSource().getChunkNow(chunkBlockPos.getX() >> 4, chunkBlockPos.getZ() >> 4);
+        if (chunk == null)
         {
             final ChunkLoadStorage newStorage = new ChunkLoadStorage(colony.getID(), ChunkPos.asLong(chunkBlockPos), world.dimension().location(), buildingPos, add);
             chunkManager.addChunkStorage(SectionPos.blockToSectionCoord(chunkBlockPos.getX()), SectionPos.blockToSectionCoord(chunkBlockPos.getZ()), newStorage);
             return false;
         }
 
-        final LevelChunk chunk = world.getChunkAt(chunkBlockPos);
         final IColonyTagCapability cap = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chunk, CLOSE_COLONY_CAP, null).resolve().orElse(null);
         if (cap == null)
         {
             return false;
-        }
-
-        if (chunk.getPos().equals(ChunkPos.ZERO))
-        {
-            if (chunk.getPos().equals(ChunkPos.ZERO))
-            {
-                if (colony == null || BlockPosUtil.getDistance2D(colony.getCenter(), BlockPos.ZERO) > 200)
-                {
-                    Log.getLogger().warn("Trying to claim at zero chunk pos!:", new Exception());
-                }
-            }
         }
 
         // Before directly adding cap data, apply data from our cache.
@@ -455,6 +441,7 @@ public final class ChunkDataHelper
             chunkLoadStorage.applyToCap(cap, chunk);
         }
 
+        final int previousOwner = cap.getOwningColony();
         if (add)
         {
             cap.addBuildingClaim(colony.getID(), buildingPos, chunk);
@@ -464,7 +451,7 @@ public final class ChunkDataHelper
             cap.removeBuildingClaim(colony.getID(), buildingPos, chunk);
         }
 
-        Network.getNetwork().sendToTrackingChunk(new UpdateChunkCapabilityMessage(cap, chunk.getPos().x, chunk.getPos().z), chunk);
+        if (chunkLoadStorage != null || previousOwner != cap.getOwningColony()) ChunkClaimBatch.changed(chunk);
         return true;
     }
 }

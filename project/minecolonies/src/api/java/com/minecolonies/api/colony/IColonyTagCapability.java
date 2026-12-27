@@ -1,13 +1,12 @@
 package com.minecolonies.api.colony;
 
+import net.minecraft.nbt.ListTag;
+import net.minecraft.server.level.ServerLevel;
 import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.Log;
-import com.minecolonies.api.util.NBTUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 import com.minecolonies.fabric.capability.Capability;
 import org.jetbrains.annotations.NotNull;
@@ -132,43 +131,35 @@ public interface IColonyTagCapability
         @Override
         public void addColony(final int id, final LevelChunk chunk)
         {
-            final IColony colony = IColonyManager.getInstance().getColonyByDimension(id, chunk.getLevel().dimension());
-            if (colony == null)
+            final IColonyManager manager = IColonyManager.getInstance();
+            if (manager.getColonyByWorld(id, chunk.getLevel()) == null) return;
+            if (colonies.add(id)) chunk.setUnsaved(true);
+            if (owningColony == NO_COLONY_ID || manager.getColonyByWorld(owningColony, chunk.getLevel()) == null)
             {
-                return;
+                setOwningColony(id, chunk);
             }
-
-            colonies.add(id);
-            if (owningColony == NO_COLONY_ID || IColonyManager.getInstance().getColonyByDimension(owningColony, chunk.getLevel().dimension()) == null)
-            {
-                colony.addLoadedChunk(ChunkPos.asLong(chunk.getPos().x, chunk.getPos().z), chunk);
-                owningColony = id;
-            }
-            chunk.setUnsaved(true);
         }
 
         @Override
         public void removeColony(final int id, final LevelChunk chunk)
         {
-            colonies.remove(id);
-            claimingBuildings.remove(id);
-            if (owningColony == id)
+            final boolean changed = colonies.remove(id);
+            if (claimingBuildings.remove(id) != null || changed) chunk.setUnsaved(true);
+            if (owningColony == id) setOwningColony(nextOwner(chunk), chunk);
+        }
+
+        private int nextOwner(final LevelChunk chunk)
+        {
+            for (final Map.Entry<Integer, Set<BlockPos>> entry : claimingBuildings.entrySet())
             {
-                if (!claimingBuildings.isEmpty())
+                final IColony colony = IColonyManager.getInstance().getColonyByWorld(entry.getKey(), chunk.getLevel());
+                if (colony == null) continue;
+                for (final BlockPos pos : entry.getValue())
                 {
-                    owningColony = claimingBuildings.keySet().iterator().next();
-                }
-                else if (!colonies.isEmpty())
-                {
-                    owningColony = colonies.iterator().next();
-                }
-                else
-                {
-                    owningColony = NO_COLONY_ID;
+                    if (colony.getBuildingManager().getBuilding(pos) != null) return entry.getKey();
                 }
             }
-
-            chunk.setUnsaved(true);
+            return colonies.isEmpty() ? NO_COLONY_ID : colonies.iterator().next();
         }
 
         @Override
@@ -184,117 +175,62 @@ public interface IColonyTagCapability
         @Override
         public void reset(final LevelChunk chunk)
         {
+            if (isEmpty()) return;
             colonies.clear();
-            owningColony = NO_COLONY_ID;
             claimingBuildings.clear();
+            setOwningColony(NO_COLONY_ID, chunk);
             chunk.setUnsaved(true);
         }
 
         @Override
         public void addBuildingClaim(final int colonyId, final BlockPos pos, final LevelChunk chunk)
         {
-            if (chunk.getPos().equals(ChunkPos.ZERO))
-            {
-                final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, chunk.getLevel().dimension());
-                if (colony == null || BlockPosUtil.getDistance2D(colony.getCenter(), BlockPos.ZERO) > 200)
-                {
-                    Log.getLogger().warn("Claiming id:" + colonyId + " building at zero pos!" + pos, new Exception());
-                }
-            }
-
-            if (owningColony == NO_COLONY_ID)
-            {
-                setOwningColony(colonyId, chunk);
-                final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyId, chunk.getLevel().dimension());
-                if (colony != null)
-                {
-                    colony.addLoadedChunk(ChunkPos.asLong(chunk.getPos().x, chunk.getPos().z), chunk);
-                }
-            }
-
-            if (claimingBuildings.containsKey(colonyId))
-            {
-                claimingBuildings.get(colonyId).add(pos);
-            }
-            else
-            {
-                final Set<BlockPos> newList = new HashSet<>();
-                newList.add(pos);
-                claimingBuildings.put(colonyId, newList);
-            }
-            chunk.setUnsaved(true);
+            final boolean changed = claimingBuildings.computeIfAbsent(colonyId, ignored -> new HashSet<>()).add(pos.immutable());
+            if (changed) chunk.setUnsaved(true);
+            if (owningColony == NO_COLONY_ID) setOwningColony(colonyId, chunk);
+            else if (changed && owningColony == colonyId) refreshOwner(chunk);
         }
 
         @Override
         public void removeBuildingClaim(final int colonyId, final BlockPos pos, final LevelChunk chunk)
         {
-            if (!claimingBuildings.containsKey(colonyId))
-            {
-                return;
-            }
-
-            chunk.setUnsaved(true);
             final Set<BlockPos> buildings = claimingBuildings.get(colonyId);
-            buildings.remove(pos);
+            if (buildings == null || !buildings.remove(pos)) return;
+            chunk.setUnsaved(true);
+            if (buildings.isEmpty()) claimingBuildings.remove(colonyId);
+            if (owningColony != colonyId) return;
+            if (buildings.isEmpty() && !colonies.contains(colonyId)) setOwningColony(nextOwner(chunk), chunk);
+            else refreshOwner(chunk);
+        }
 
-            if (buildings.isEmpty())
+        /** Re-evaluate the ticket threshold when a hut changes, even if ownership did not. */
+        private void refreshOwner(final LevelChunk chunk)
+        {
+            if (owningColony != NO_COLONY_ID && chunk.getLevel() instanceof ServerLevel level)
             {
-                claimingBuildings.remove(colonyId);
-
-                if (owningColony == colonyId && !colonies.contains(owningColony))
-                {
-                    if (claimingBuildings.isEmpty())
-                    {
-                        if (colonies.isEmpty())
-                        {
-                            owningColony = NO_COLONY_ID;
-                        }
-                        else
-                        {
-                            owningColony = colonies.iterator().next();
-                        }
-                    }
-                    else
-                    {
-                        for (final Iterator<Map.Entry<Integer, Set<BlockPos>>> colonyIt = claimingBuildings.entrySet().iterator(); colonyIt.hasNext(); )
-                        {
-                            final Map.Entry<Integer, Set<BlockPos>> colonyEntry = colonyIt.next();
-                            final IColony colony = IColonyManager.getInstance().getColonyByDimension(colonyEntry.getKey(), chunk.getLevel().dimension());
-                            if (colony == null)
-                            {
-                                continue;
-                            }
-
-                            for (final Iterator<BlockPos> buildingIt = colonyEntry.getValue().iterator(); buildingIt.hasNext(); )
-                            {
-                                final BlockPos buildingPos = buildingIt.next();
-                                if (colony.getBuildingManager().getBuilding(buildingPos) != null)
-                                {
-                                    colony.addLoadedChunk(ChunkPos.asLong(chunk.getPos().x, chunk.getPos().z), chunk);
-                                    setOwningColony(colonyEntry.getKey(), chunk);
-                                    return;
-                                }
-                                else
-                                {
-                                    buildingIt.remove();
-                                }
-                            }
-
-                            if (colonyEntry.getValue().isEmpty())
-                            {
-                                colonyIt.remove();
-                            }
-                        }
-                    }
-                }
+                final IColony colony = IColonyManager.getInstance().getColonyByWorld(owningColony, level);
+                if (colony != null) colony.addLoadedChunk(chunk.getPos().toLong(), chunk);
             }
         }
 
         @Override
         public void setOwningColony(final int id, final LevelChunk chunk)
         {
-            this.owningColony = id;
+            if (id == owningColony) return;
+            if (owningColony != NO_COLONY_ID && chunk.getLevel() instanceof ServerLevel level)
+            {
+                final IColony previous = IColonyManager.getInstance().getColonyByWorld(owningColony, level);
+                if (previous != null) previous.removeLoadedChunk(chunk.getPos().toLong());
+            }
+            owningColony = id;
             chunk.setUnsaved(true);
+            refreshOwner(chunk);
+        }
+
+        @Override
+        public boolean isEmpty()
+        {
+            return owningColony == NO_COLONY_ID && colonies.isEmpty() && claimingBuildings.isEmpty();
         }
 
         @Override
@@ -325,36 +261,17 @@ public interface IColonyTagCapability
             // Set owning
             owningColony = compound.getInt(TAG_ID);
 
-            // Fill colonies list
-            NBTUtils.streamCompound(compound.getList(TAG_COLONIES, Tag.TAG_COMPOUND))
-              .map(c -> c.getInt(TAG_ID)).forEach(colonies::add);
-
-            // Fill claim buildings list
-            NBTUtils.streamCompound(compound.getList(TAG_BUILDINGS_CLAIM, Tag.TAG_COMPOUND)).forEach(this::readClaims);
-        }
-
-        /**
-         * Read the position list and add it to the map.
-         *
-         * @param compound the compound to read it from.
-         */
-        private void readClaims(final CompoundTag compound)
-        {
-            final int id = compound.getInt(TAG_ID);
-            NBTUtils.streamCompound(compound.getList(TAG_BUILDINGS, Tag.TAG_COMPOUND)).forEach(
-              tag -> {
-                  final BlockPos pos = BlockPosUtil.read((tag), TAG_BUILDING);
-                  if (claimingBuildings.containsKey(id))
-                  {
-                      claimingBuildings.get(id).add(pos);
-                  }
-                  else
-                  {
-                      final Set<BlockPos> newList = new HashSet<>();
-                      newList.add(pos);
-                      claimingBuildings.put(id, newList);
-                  }
-              });
+            final ListTag staticClaims = compound.getList(TAG_COLONIES, Tag.TAG_COMPOUND);
+            for (int i = 0; i < staticClaims.size(); ++i) colonies.add(staticClaims.getCompound(i).getInt(TAG_ID));
+            final ListTag groups = compound.getList(TAG_BUILDINGS_CLAIM, Tag.TAG_COMPOUND);
+            for (int i = 0; i < groups.size(); ++i)
+            {
+                final CompoundTag group = groups.getCompound(i);
+                final ListTag buildings = group.getList(TAG_BUILDINGS, Tag.TAG_COMPOUND);
+                if (buildings.isEmpty()) continue;
+                final Set<BlockPos> target = claimingBuildings.computeIfAbsent(group.getInt(TAG_ID), ignored -> new HashSet<>());
+                for (int j = 0; j < buildings.size(); ++j) target.add(BlockPosUtil.read(buildings.getCompound(j), TAG_BUILDING));
+            }
         }
     }
 
@@ -375,10 +292,22 @@ public interface IColonyTagCapability
         {
             final CompoundTag compound = new CompoundTag();
             compound.putInt(TAG_ID, instance.getOwningColony());
-            compound.put(TAG_COLONIES, instance.getStaticClaimColonies().stream().map(Storage::write).collect(NBTUtils.toListNBT()));
-            compound.put(TAG_BUILDINGS_CLAIM, instance.getAllClaimingBuildings().entrySet().stream().map(Storage::writeClaims).collect(NBTUtils.toListNBT()));
-
-
+            final Collection<Integer> ids = instance instanceof Impl claims ? claims.colonies : instance.getStaticClaimColonies();
+            if (!ids.isEmpty())
+            {
+                final ListTag list = new ListTag();
+                for (final int id : ids) list.add(write(id));
+                compound.put(TAG_COLONIES, list);
+            }
+            if (!instance.getAllClaimingBuildings().isEmpty())
+            {
+                final ListTag groups = new ListTag();
+                for (final Map.Entry<Integer, Set<BlockPos>> entry : instance.getAllClaimingBuildings().entrySet())
+                {
+                    groups.add(writeClaims(entry));
+                }
+                compound.put(TAG_BUILDINGS_CLAIM, groups);
+            }
             return compound;
         }
 
@@ -415,7 +344,9 @@ public interface IColonyTagCapability
         {
             final CompoundTag compound = new CompoundTag();
             compound.putInt(TAG_ID, entry.getKey());
-            compound.put(TAG_BUILDINGS, entry.getValue().stream().map(pos -> BlockPosUtil.write(new CompoundTag(), TAG_BUILDING, pos)).collect(NBTUtils.toListNBT()));
+            final ListTag buildings = new ListTag();
+            for (final BlockPos pos : entry.getValue()) buildings.add(BlockPosUtil.write(new CompoundTag(), TAG_BUILDING, pos));
+            compound.put(TAG_BUILDINGS, buildings);
             return compound;
         }
     }

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod;
 
+import com.minecolonies.coremod.util.ChunkClaimBatch;
 import com.minecolonies.api.crafting.CountedIngredient;
 import com.minecolonies.apiimp.initializer.EntityInitializer;
 import com.minecolonies.apiimp.initializer.ModBlocksInitializer;
@@ -208,6 +209,7 @@ public final class MineColoniesFabric implements ModInitializer
             for (final net.minecraft.server.level.ServerPlayer player : server.getPlayerList().getPlayers())
             {
                 MinecraftForge.EVENT_BUS.post(new TickEvent.PlayerTickEvent(player, TickEvent.Phase.END));
+                ChunkClaimBatch.of(player).flush(player);
             }
         });
         ServerTickEvents.START_WORLD_TICK.register(level ->

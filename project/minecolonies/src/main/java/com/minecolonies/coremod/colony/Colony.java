@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony;
 
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -47,7 +49,6 @@ import net.minecraft.nbt.*;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
@@ -103,24 +104,11 @@ public class Colony implements IColony
     /**
      * List of loaded chunks for the colony.
      */
-    private Set<Long> loadedChunks = new HashSet<>();
+    private final LongOpenHashSet loadedChunks = new LongOpenHashSet();
 
-    /**
-     * List of loaded chunks for the colony.
-     */
-    public Set<Long> ticketedChunks = new HashSet<>();
-
+    /** Chunks currently held by this colony's region tickets. */
+    public Set<Long> ticketedChunks = new LongOpenHashSet();
     private boolean ticketedChunksDirty = true;
-
-    /**
-     * List of chunks that have to be be force loaded.
-     */
-    private Set<Long> pendingChunks = new HashSet<>();
-
-    /**
-     * List of chunks pending for unloading, which have their tickets removed
-     */
-    private Set<Long> pendingToUnloadChunks = new HashSet<>();
 
     /**
      * List of waypoints of the colony.
@@ -502,64 +490,72 @@ public class Colony implements IColony
      */
     private void updateChunkLoadTimer()
     {
-        if (getConfig().getServer().forceLoadColony.get())
+        if (!getConfig().getServer().forceLoadColony.get())
         {
-            for (final ServerPlayer sub : getPackageManager().getCloseSubscribers())
+            if (forceLoadTimer > 0 || !ticketedChunks.isEmpty()) releaseChunkTickets();
+            return;
+        }
+        for (final ServerPlayer player : getPackageManager().getCloseSubscribers())
+        {
+            if (getPermissions().hasPermission(player, Action.CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY))
             {
-                if (getPermissions().hasPermission(sub, Action.CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY))
+                final boolean starting = forceLoadTimer <= 0;
+                forceLoadTimer = getConfig().getServer().loadtime.get() * 20 * 60;
+                if (starting && world instanceof ServerLevel server)
                 {
-                    this.forceLoadTimer = getConfig().getServer().loadtime.get() * 20 * 60;
-                    pendingChunks.addAll(pendingToUnloadChunks);
-                    for (final long pending : pendingChunks)
+                    // A chunk that unloaded before the timer started must not be synchronously regenerated.
+                    for (final LongIterator it = loadedChunks.iterator(); it.hasNext(); )
                     {
-                        checkChunkAndRegisterTicket(pending, world.getChunk(ChunkPos.getX(pending), ChunkPos.getZ(pending)));
+                        final long key = it.nextLong();
+                        final LevelChunk chunk = WorldUtil.getLoadedChunk(server.getChunkSource(), ChunkPos.getX(key), ChunkPos.getZ(key));
+                        if (chunk != null) refreshTicket(key, chunk);
                     }
-
-                    pendingToUnloadChunks.clear();
-                    pendingChunks.clear();
-                    return;
                 }
+                return;
             }
+        }
+        if (forceLoadTimer > 0 && (forceLoadTimer -= MAX_TICKRATE) <= 0) releaseChunkTickets();
+    }
 
-            if (this.forceLoadTimer > 0)
-            {
-                this.forceLoadTimer -= MAX_TICKRATE;
-                if (this.forceLoadTimer <= 0)
-                {
-                    for (final long chunkPos : this.ticketedChunks)
-                    {
-                        final int chunkX = ChunkPos.getX(chunkPos);
-                        final int chunkZ = ChunkPos.getZ(chunkPos);
-                        if (world instanceof ServerLevel)
-                        {
-                            final ChunkPos pos = new ChunkPos(chunkX, chunkZ);
-                            ((ServerChunkCache) world.getChunkSource()).removeRegionTicket(KEEP_LOADED_TYPE, pos, 2, pos);
-                            pendingToUnloadChunks.add(chunkPos);
-                        }
-                    }
-                    ticketedChunks.clear();
-                    ticketedChunksDirty = true;
-                }
-            }
+    private void refreshTicket(final long key, final LevelChunk chunk)
+    {
+        if (!(world instanceof ServerLevel server)) return;
+        if (!buildingManager.isWithinBuildingZone(chunk))
+        {
+            removeTicket(key);
+        }
+        else if (ticketedChunks.add(key))
+        {
+            server.getChunkSource().addRegionTicket(KEEP_LOADED_TYPE, chunk.getPos(), 2, chunk.getPos());
+            ticketedChunksDirty = true;
         }
     }
 
-    /**
-     * Checks the chunk and registers a ticket for it if needed
-     *
-     * @param chunkPos chunk position to check
-     */
-    private void checkChunkAndRegisterTicket(final long chunkPos, final LevelChunk chunk)
+    private void removeTicket(final long key)
     {
-        if (forceLoadTimer > 0 && world instanceof ServerLevel)
+        if (!ticketedChunks.remove(key)) return;
+        if (world instanceof ServerLevel server)
         {
-            if (!ticketedChunks.contains(chunkPos) && buildingManager.isWithinBuildingZone(chunk))
+            final ChunkPos pos = new ChunkPos(key);
+            server.getChunkSource().removeRegionTicket(KEEP_LOADED_TYPE, pos, 2, pos);
+        }
+        ticketedChunksDirty = true;
+    }
+
+    void releaseChunkTickets()
+    {
+        forceLoadTimer = 0;
+        if (ticketedChunks.isEmpty()) return;
+        if (world instanceof ServerLevel server)
+        {
+            for (final long key : ticketedChunks)
             {
-                ticketedChunks.add(chunkPos);
-                ticketedChunksDirty = true;
-                ((ServerChunkCache) world.getChunkSource()).addRegionTicket(KEEP_LOADED_TYPE, chunk.getPos(), 2, chunk.getPos());
+                final ChunkPos pos = new ChunkPos(key);
+                server.getChunkSource().removeRegionTicket(KEEP_LOADED_TYPE, pos, 2, pos);
             }
         }
+        ticketedChunks.clear();
+        ticketedChunksDirty = true;
     }
 
     /**
@@ -1034,6 +1030,8 @@ public class Colony implements IColony
             return;
         }
 
+        releaseChunkTickets();
+        loadedChunks.clear();
         if (eventHandler != null)
         {
             MinecraftForge.EVENT_BUS.unregister(eventHandler);
@@ -1874,26 +1872,15 @@ public class Colony implements IColony
     @Override
     public void addLoadedChunk(final long chunkPos, final LevelChunk chunk)
     {
-        if (world instanceof ServerLevel
-              && getConfig().getServer().forceLoadColony.get())
-        {
-            if (this.forceLoadTimer > 0)
-            {
-                checkChunkAndRegisterTicket(chunkPos, chunk);
-            }
-            else
-            {
-                this.pendingChunks.add(chunkPos);
-            }
-        }
-        this.loadedChunks.add(chunkPos);
+        loadedChunks.add(chunkPos);
+        if (forceLoadTimer > 0) refreshTicket(chunkPos, chunk);
     }
 
     @Override
     public void removeLoadedChunk(final long chunkPos)
     {
         loadedChunks.remove(chunkPos);
-        pendingToUnloadChunks.remove(chunkPos);
+        if (!ticketedChunks.isEmpty()) removeTicket(chunkPos);
     }
 
     @Override

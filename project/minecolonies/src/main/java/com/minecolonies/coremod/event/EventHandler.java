@@ -36,7 +36,6 @@ import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesWorldCapab
 import com.minecolonies.coremod.event.capabilityproviders.MinecoloniesWorldColonyManagerCapabilityProvider;
 import com.minecolonies.coremod.items.ItemBannerRallyGuards;
 import com.minecolonies.coremod.network.messages.client.OpenSuggestionWindowMessage;
-import com.minecolonies.coremod.network.messages.client.UpdateChunkRangeCapabilityMessage;
 import com.minecolonies.coremod.util.ChunkClientDataHelper;
 import com.minecolonies.coremod.util.ChunkDataHelper;
 import net.minecraft.core.BlockPos;
@@ -251,12 +250,6 @@ public class EventHandler
 
         ChunkDataHelper.loadChunk(chunk, world);
         playerPositions.put(event.player.getUUID(), chunkPos);
-
-        Network.getNetwork()
-          .sendToPlayer(new UpdateChunkRangeCapabilityMessage(world,
-            chunkPos.x,
-            chunkPos.z,
-            8, true), (ServerPlayer) event.player);
 
         final IColonyTagCapability newCloseColonies = com.minecolonies.fabric.capability.CapabilityHooks.findClaims(chunk);
         if (newCloseColonies == null)

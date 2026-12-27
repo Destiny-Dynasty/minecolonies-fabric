@@ -4,6 +4,7 @@
   "compatibilityLevel": "JAVA_17",
   "mixins": [
     "BushBlockMixin",
+    "ChunkMapTrackingMixin",
     "ChunkSerializerMixin",
     "LevelChunkMixin",
     "FarmBlockMixin",
@@ -13,6 +14,7 @@
     "NaturalSpawnerMixin",
     "PlayerDropMixin",
     "RandomizableContainerBlockEntityMixin",
+    "ServerPlayerClaimsMixin",
     "ServerPlayerDimensionTravelMixin",
     "ThrownPotionMixin"
   ],

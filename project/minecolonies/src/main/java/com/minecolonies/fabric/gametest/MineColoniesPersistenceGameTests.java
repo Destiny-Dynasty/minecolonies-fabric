@@ -1,5 +1,11 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.server.level.ServerPlayer;
+import com.minecolonies.coremod.colony.Colony;
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.FriendlyByteBuf;
+import com.minecolonies.coremod.util.ChunkCapData;
+import com.minecolonies.coremod.util.ChunkClaimBatch;
 import com.minecolonies.coremod.util.ColonyUtils;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.jobs.ModJobs;
@@ -132,6 +138,87 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
         helper.succeed();
     }
 
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void queuedChangesPreserveOrderAndFullIds(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final var dimension = level.dimension().location();
+        final LevelChunk target = new LevelChunk(level, MANUAL);
+        final long pos = MANUAL.toLong();
+        final int id = 40001;
+        final BlockPos.MutableBlockPos cursor = BUILDING_ANCHOR.mutable();
+        final ChunkLoadStorage storage = new ChunkLoadStorage(id, pos, dimension, cursor, true);
+        cursor.move(2, 0, 0);
+        storage.merge(new ChunkLoadStorage(id, pos, false, dimension, false));
+        for (int i = 0; i < 43; ++i)
+        {
+            storage.merge(new ChunkLoadStorage(id, pos, true, dimension, true));
+        }
+        final ChunkLoadStorage restored = new ChunkLoadStorage(storage.toNBT());
+        helper.assertTrue(storage.equals(restored) && storage.hashCode() == restored.hashCode(), "Pending changes did not round trip");
+        final IColonyTagCapability claims = claims(target);
+        restored.applyToCap(claims, target);
+        helper.assertTrue(claims.getOwningColony() == id && claims.getAllClaimingBuildings().isEmpty(),
+          "Lost the new owner or resurrected the removed building");
+        restored.merge(new ChunkLoadStorage(id, pos, dimension, cursor, true));
+        restored.merge(new ChunkLoadStorage(id, pos, dimension, cursor, false));
+        new ChunkLoadStorage(restored.toNBT()).applyToCap(claims, target);
+        helper.assertTrue(claims.getAllClaimingBuildings().isEmpty(), "A later building removal must win");
+
+        final CompoundTag old = new CompoundTag();
+        old.putLong("pos", pos);
+        old.putString("dimension", dimension.toString());
+        old.putShort("id", (short) 9001);
+        final ChunkLoadStorage legacy = new ChunkLoadStorage(old);
+        helper.assertTrue(!legacy.isEmpty(), "Legacy owner-only record discarded");
+        new ChunkLoadStorage(legacy.toNBT()).applyToCap(claims, target);
+        helper.assertTrue(claims.getOwningColony() == 9001, "Legacy owner did not survive the new format");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void trackingSendsOnlyTheFinalVisibleClaim(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final LevelChunk chunk = level.getChunkAt(helper.absolutePos(new BlockPos(1, 1, 1)));
+        final ChunkClaimBatch batch = ChunkClaimBatch.of(helper.makeMockServerPlayerInLevel());
+        // Login may have queued nearby colonies from other test batches.
+        batch.drain(level);
+        batch.tracked(new LevelChunk(level, MANUAL));
+        helper.assertTrue(batch.drain(level) == null, "Fresh wilderness sent a redundant claim");
+        final IColonyTagCapability cap = claims(chunk);
+        final CompoundTag saved = CapabilityHooks.writeChunkData(chunk);
+        final FriendlyByteBuf bytes = new FriendlyByteBuf(Unpooled.buffer());
+        try
+        {
+            cap.setOwningColony(40001, chunk);
+            batch.tracked(chunk);
+            cap.setOwningColony(40002, chunk);
+            batch.queue(chunk);
+            final var message = batch.drain(level);
+            helper.assertTrue(message != null, "Missing initial claim");
+            message.toBytes(bytes);
+            helper.assertTrue(bytes.readInt() == 1 && ChunkCapData.fromBytes(bytes).owningColony == 40002
+              && !bytes.isReadable() && batch.drain(level) == null, "Stale or duplicate chunk update");
+            cap.reset(chunk);
+            batch.queue(chunk);
+            batch.drain(level).toBytes(bytes);
+            helper.assertTrue(bytes.readInt() == 1 && ChunkCapData.fromBytes(bytes).owningColony == 0, "Lost final claim removal");
+            batch.queue(chunk);
+            batch.untracked(chunk.getPos());
+            helper.assertTrue(batch.drain(level) == null, "Update outlived untrack");
+            batch.queue(chunk);
+            helper.assertTrue(batch.drain(level.getServer().getLevel(Level.NETHER)) == null, "Update crossed dimensions");
+        }
+        finally
+        {
+            bytes.release();
+            cap.reset(chunk);
+            if (saved != null) cap.readFromNBT(saved);
+        }
+        helper.succeed();
+    }
+
     @GameTestGenerator
     public Collection<TestFunction> persistenceTests()
     {
@@ -225,14 +312,57 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
         return level.getChunk(pos.x, pos.z);
     }
 
+    private void verifyTickets(final Colony colony, final ServerPlayer owner, final LevelChunk chunk, final GameTestHelper helper)
+    {
+        final var config = MineColonies.getConfig().getServer();
+        final boolean enabled = config.forceLoadColony.get();
+        final int threshold = config.colonyLoadStrictness.get();
+        final long key = chunk.getPos().toLong();
+        final BlockPos second = BUILDING_ANCHOR.east();
+        try
+        {
+            config.forceLoadColony.set(true);
+            config.colonyLoadStrictness.set(2);
+            colony.getPackageManager().addCloseSubscriber(owner);
+            final var timer = Colony.class.getDeclaredMethod("updateChunkLoadTimer");
+            timer.setAccessible(true);
+            timer.invoke(colony);
+            helper.assertTrue(!colony.getTicketedChunks().contains(key), "Held a ticket below the building threshold");
+            claims(chunk).addBuildingClaim(colony.getID(), second, chunk);
+            helper.assertTrue(colony.getTicketedChunks().contains(key), "Missing ticket after crossing the threshold");
+            claims(chunk).removeBuildingClaim(colony.getID(), second, chunk);
+            helper.assertTrue(!colony.getTicketedChunks().contains(key), "Removed building retained its ticket");
+            claims(chunk).addBuildingClaim(colony.getID(), second, chunk);
+            claims(chunk).setOwningColony(0, chunk);
+            helper.assertTrue(!colony.getLoadedChunks().contains(key) && !colony.getTicketedChunks().contains(key),
+              "Old owner retained the chunk");
+            claims(chunk).setOwningColony(colony.getID(), chunk);
+            config.forceLoadColony.set(false);
+            timer.invoke(colony);
+            helper.assertTrue(colony.getTicketedChunks().isEmpty(), "Disabling forced loading retained tickets");
+        }
+        catch (final ReflectiveOperationException failure)
+        {
+            throw new AssertionError(failure);
+        }
+        finally
+        {
+            config.forceLoadColony.set(enabled);
+            config.colonyLoadStrictness.set(threshold);
+            claims(chunk).removeBuildingClaim(colony.getID(), second, chunk);
+            colony.getPackageManager().removeCloseSubscriber(owner);
+        }
+    }
+
     private void prepare(final GameTestHelper helper)
     {
         final ServerLevel level = helper.getLevel();
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Pack loading interrupted");
         level.setChunkForced(CENTER.getX() >> 4, CENTER.getZ() >> 4, true);
         level.setBlockAndUpdate(CENTER, ModBlocks.blockHutTownHall.defaultBlockState());
+        final ServerPlayer owner = helper.makeMockServerPlayerInLevel();
         final IColony colony = IColonyManager.getInstance().createColony(
-          level, CENTER, helper.makeMockServerPlayerInLevel(), "Claims restart latest", Constants.DEFAULT_STYLE);
+          level, CENTER, owner, "Claims restart latest", Constants.DEFAULT_STYLE);
         helper.assertTrue(colony != null && colony.getID() == 1, "Use a fresh isolated probe world");
         final TileEntityColonyBuilding hut = (TileEntityColonyBuilding) level.getBlockEntity(CENTER);
         hut.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
@@ -245,6 +375,8 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
         claims(manual).setOwningColony(1, manual);
         final LevelChunk building = chunk(level, BUILDING);
         claims(building).addBuildingClaim(1, BUILDING_ANCHOR, building);
+
+        verifyTickets((Colony) colony, owner, building, helper);
 
         // Exercises BOTH serializer injections, independent of the live provider/cache.
         final CompoundTag chunkTag = ChunkSerializer.write(level, manual);

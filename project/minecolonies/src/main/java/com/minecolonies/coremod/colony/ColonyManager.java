@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import net.minecraft.server.MinecraftServer;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.*;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -183,15 +184,6 @@ public final class ColonyManager implements IColonyManager
                 }
             }
 
-            try
-            {
-                MinecraftForge.EVENT_BUS.unregister(colony.getEventHandler());
-            }
-            catch (final NullPointerException e)
-            {
-                Log.getLogger().warn("Can't unregister the event handler twice");
-            }
-
             Log.getLogger().info("Deleting colony: " + colony.getID());
 
             final IColonyManagerCapability cap = CapabilityHooks.getCapability(world, COLONY_MANAGER_CAP, null).resolve().orElse(null);
@@ -201,6 +193,8 @@ public final class ColonyManager implements IColonyManager
                 return;
             }
 
+            colony.releaseChunkTickets();
+            if (colony.getEventHandler() != null) MinecraftForge.EVENT_BUS.unregister(colony.getEventHandler());
             cap.deleteColony(id);
             BackUpHelper.markColonyDeleted(colony.getID(), colony.getDimension());
             colony.getImportantMessageEntityPlayers()
@@ -239,7 +233,8 @@ public final class ColonyManager implements IColonyManager
     @Nullable
     public IColony getColonyByDimension(final int id, final ResourceKey<Level> registryKey)
     {
-        final Level world = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer().getLevel(registryKey);
+        final MinecraftServer server = net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer();
+        final Level world = server == null ? null : server.getLevel(registryKey);
         if (world == null)
         {
             return null;
