@@ -1,12 +1,13 @@
 package com.minecolonies.coremod.network.messages.server.colony.building;
 
+import com.minecolonies.fabric.inventory.IItemHandler;
+import com.minecolonies.fabric.capability.ForgeCapabilities;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
-import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.ItemStackUtils;
-import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.network.messages.server.AbstractBuildingServerMessage;
@@ -22,7 +23,6 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Map;
 
 /**
  * Transfer some items from the player inventory to the Builder's chest or additional chests. Created: January 20, 2017
@@ -108,89 +108,65 @@ public class TransferItemsRequestMessage extends AbstractBuildingServerMessage<I
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony, final IBuilding building)
     {
-        if (quantity <= 0)
-        {
-            Log.getLogger().warn("TransferItemsRequestMessage quantity below 0");
-            return;
-        }
-
         final Player player = ctxIn.getSender();
-        if (player == null)
+        if (player == null || player.isSpectator() || quantity <= 0 || ItemStackUtils.isEmpty(itemStack)
+              || player.level() != colony.getWorld() || !WorldUtil.isBlockLoaded(player.level(), building.getID())) return;
+        final var tile = building.getTileEntity();
+        if (tile == null || tile.isRemoved()) return;
+        final var target = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        if (target == null) return;
+
+        final var source = new InvWrapper(player.getInventory());
+        final var before = !player.isCreative() && MineColonies.getConfig().getServer().debugInventories.get()
+          ? InventoryUtils.getAllItemsForProviders(tile, source) : null;
+        final int moved = player.isCreative() ? supplyCreative(target) : transfer(player, source, target);
+        if (moved > 0)
         {
-            return;
+            tile.setChanged();
+            if (attemptResolve) building.overruleNextOpenRequestWithStack(itemStack);
         }
-
-        final boolean isCreative = player.isCreative();
-        // Inventory content before
-        Map<ItemStorage, ItemStorage> previousContent = null;
-        final int amountToTake;
-        if (isCreative)
+        // Also resync a rejected transfer, so the UI can clear its pending button.
+        building.markDirty();
+        if (moved < quantity && (player.isCreative() || InventoryUtils.hasItemInItemHandler(source,
+              stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack, true, true))))
         {
-            amountToTake = quantity;
+            MessageUtils.format(Component.translatable("entity.builder.inventoryfull", itemStack.getDisplayName()).withStyle(ChatFormatting.RED)).sendTo(player);
         }
-        else
-        {
-            if (MineColonies.getConfig().getServer().debugInventories.get())
-            {
-                previousContent = InventoryUtils.getAllItemsForProviders(building.getTileEntity(), new InvWrapper(player.getInventory()));
-            }
-
-            amountToTake = Math.min(quantity, InventoryUtils.getItemCountInItemHandler(new InvWrapper(player.getInventory()),
-              stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack, true, true)));
-        }
-
-        ItemStack remainingItemStack = ItemStack.EMPTY;
-        int tempAmount = amountToTake;
-        for (int i = 0; i < Math.max(1, Math.ceil((double) amountToTake/itemStack.getMaxStackSize())); i++)
-        {
-            final ItemStack itemStackToTake = itemStack.copy();
-            int insertAmount = Math.min(itemStack.getMaxStackSize(), tempAmount);
-            itemStackToTake.setCount(insertAmount);
-            tempAmount -= insertAmount;
-
-            remainingItemStack = InventoryUtils.addItemStackToProviderWithResult(building.getTileEntity(), itemStackToTake);
-            if (!remainingItemStack.isEmpty())
-            {
-                tempAmount += remainingItemStack.getCount();
-                break;
-            }
-        }
-
-        if (!ItemStackUtils.isEmpty(remainingItemStack))
-        {
-            MessageUtils.format(Component.translatable("entity.builder.inventoryfull", remainingItemStack.getDisplayName()).withStyle(ChatFormatting.RED)).sendTo(player);
-        }
-
-        if (ItemStackUtils.isEmpty(remainingItemStack) || ItemStackUtils.getSize(remainingItemStack) != amountToTake)
-        {
-            //Only doing this at the moment as the additional chest do not detect new content
-            building.getTileEntity().setChanged();
-        }
-
-        if (ItemStackUtils.isEmpty(remainingItemStack) || ItemStackUtils.getSize(remainingItemStack) != amountToTake)
-        {
-            if (!isCreative)
-            {
-                int amountToRemoveFromPlayer = amountToTake - tempAmount;
-                while (amountToRemoveFromPlayer > 0)
-                {
-                    final int slot =
-                      InventoryUtils.findFirstSlotInItemHandlerWith(new InvWrapper(player.getInventory()),
-                        stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack, true, true));
-                    final ItemStack itemsTaken = player.getInventory().removeItem(slot, amountToRemoveFromPlayer);
-                    amountToRemoveFromPlayer -= ItemStackUtils.getSize(itemsTaken);
-                }
-            }
-
-            if (attemptResolve)
-            {
-                building.overruleNextOpenRequestWithStack(itemStack);
-            }
-        }
-
-        if (!isCreative && previousContent != null && MineColonies.getConfig().getServer().debugInventories.get())
-        {
-            InventoryUtils.doStorageSetsMatch(previousContent, InventoryUtils.getAllItemsForProviders(building.getTileEntity(), new InvWrapper(player.getInventory())), true);
-        }
+        if (before != null) InventoryUtils.doStorageSetsMatch(before, InventoryUtils.getAllItemsForProviders(tile, source), true);
     }
+
+    private int supplyCreative(final IItemHandler target)
+    {
+        int moved = 0;
+        for (int slot = 0, slots = target.getSlots(); slot < slots && moved < quantity; ++slot)
+        {
+            final int count = Math.min(quantity - moved, itemStack.getMaxStackSize());
+            final ItemStack left = target.insertItem(slot, itemStack.copyWithCount(count), false);
+            moved += count - left.getCount();
+        }
+        return moved;
+    }
+
+    /** Transfer the real server stack, retaining its metadata even if a recipe ignores some NBT keys. */
+    private int transfer(final Player player, final InvWrapper source, final IItemHandler target)
+    {
+        int moved = 0;
+        for (int slot = 0, slots = source.getSlots(); slot < slots && moved < quantity; ++slot)
+        {
+            final ItemStack held = source.getStackInSlot(slot);
+            if (held.isEmpty() || !ItemStackUtils.compareItemStacksIgnoreStackSize(held, itemStack, true, true)) continue;
+            final ItemStack taken = source.extractItem(slot, quantity - moved, false);
+            if (taken.isEmpty()) continue;
+            final int count = taken.getCount();
+            final ItemStack left = InventoryUtils.addItemStackToItemHandlerWithResult(target, taken);
+            moved += count - left.getCount();
+            if (!left.isEmpty())
+            {
+                final ItemStack overflow = source.insertItem(slot, left, false);
+                if (!overflow.isEmpty()) player.getInventory().placeItemBackInInventory(overflow);
+            }
+        }
+        return moved;
+    }
+
 }

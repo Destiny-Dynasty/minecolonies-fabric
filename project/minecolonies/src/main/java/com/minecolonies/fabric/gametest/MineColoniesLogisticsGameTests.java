@@ -1,5 +1,12 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
+import com.minecolonies.coremod.colony.buildings.utils.BuilderMaterials;
+import com.minecolonies.coremod.colony.buildings.modules.BuildingResourcesModule;
+import com.minecolonies.coremod.colony.buildings.AbstractBuildingStructureBuilder;
+import com.minecolonies.api.util.constant.Constants;
+import com.minecolonies.api.colony.buildings.ModBuildings;
+import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.jobs.ModJobs;
 import com.minecolonies.coremod.colony.jobs.JobBaker;
 import java.util.HashSet;
@@ -49,6 +56,98 @@ import java.util.Set;
 public final class MineColoniesLogisticsGameTests implements FabricGameTest
 {
     private static final String BATCH = "minecolonies_logistics";
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void repeatedRequirementsNeverDoubleSpendTheSameSlot(final GameTestHelper helper)
+    {
+        final var inventory = new ItemStackHandler(2);
+        final var requirements = List.of(new ItemStack(Items.STONE, 3), new ItemStack(Items.STONE, 3));
+        inventory.setStackInSlot(0, new ItemStack(Items.STONE, 5));
+        helper.assertTrue(!com.ldtteam.structurize.util.InventoryUtils.hasRequiredItems(inventory, requirements),
+          "The same stone paid for both requirements");
+        helper.assertTrue(!com.ldtteam.structurize.util.InventoryUtils.hasRequiredItems(inventory, List.of(new ItemStack(Items.STONE, 6))),
+          "One entry with multiple items was treated as one unit");
+        inventory.setStackInSlot(1, new ItemStack(Items.STONE));
+        helper.assertTrue(com.ldtteam.structurize.util.InventoryUtils.hasRequiredItems(inventory, requirements)
+            && inventory.getStackInSlot(0).getCount() == 5 && requirements.get(0).getCount() == 3, "Availability check consumed stock");
+        com.ldtteam.structurize.util.InventoryUtils.consume(requirements, inventory, ItemStack::isSameItemSameTags, null);
+        helper.assertTrue(inventory.getStackInSlot(0).isEmpty() && inventory.getStackInSlot(1).isEmpty(), "Payment did not span slots");
+
+        final var locked = new ItemStackHandler(1)
+        {
+            @Override
+            public ItemStack extractItem(final int slot, final int amount, final boolean simulate)
+            {
+                return ItemStack.EMPTY;
+            }
+        };
+        locked.setStackInSlot(0, new ItemStack(Items.STONE, 20));
+        helper.assertTrue(!com.ldtteam.structurize.util.InventoryUtils.hasRequiredItems(locked, requirements), "Locked stock was counted");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void consumedBucketsReturnEmptyAndOverflowIsPreserved(final GameTestHelper helper)
+    {
+        final var inventory = new ItemStackHandler(1);
+        inventory.setStackInSlot(0, new ItemStack(Items.WATER_BUCKET));
+        com.ldtteam.structurize.util.InventoryUtils.consumeStack(new ItemStack(Items.WATER_BUCKET), inventory);
+        helper.assertTrue(inventory.getStackInSlot(0).is(Items.BUCKET), "Placed water returned a full bucket");
+        inventory.setStackInSlot(0, new ItemStack(Items.HONEY_BOTTLE, 3));
+        final List<ItemStack> overflow = new ArrayList<>();
+        com.ldtteam.structurize.util.InventoryUtils.consume(List.of(new ItemStack(Items.HONEY_BOTTLE, 2)), inventory,
+          ItemStack::isSameItemSameTags, overflow::add);
+        helper.assertTrue(inventory.getStackInSlot(0).getCount() == 1 && overflow.size() == 1
+          && overflow.get(0).is(Items.GLASS_BOTTLE) && overflow.get(0).getCount() == 2, "Full inventory lost crafting containers");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void equalTagHashesDoNotMergeDifferentBuilderSupplies(final GameTestHelper helper)
+    {
+        final var a = new ItemStack(Items.STONE);
+        final var b = new ItemStack(Items.STONE);
+        a.getOrCreateTag().putString("material", "FB");
+        b.getOrCreateTag().putString("material", "Ea");
+        helper.assertTrue(a.getTag().hashCode() == b.getTag().hashCode() && !a.getTag().equals(b.getTag()), "Expected a tag hash collision");
+        final var materials = new BuilderMaterials();
+        final var first = materials.add(a, 10, 0);
+        final var second = materials.add(b, 5, 0);
+        helper.assertTrue(materials.view().size() == 2 && materials.find(a.copy()) == first && materials.find(b.copy()) == second,
+          "Same hash merged two requirements");
+        materials.remove(first);
+        helper.assertTrue(materials.find(a) == null && materials.find(b) == second, "Removing a colliding requirement removed its neighbor");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void materialBatchesRespectPartialStacksAndOutOfOrderUse(final GameTestHelper helper)
+    {
+        final var level = helper.getLevel();
+        final var at = helper.absolutePos(new BlockPos(1, 1, 1));
+        final var colony = IColonyManager.getInstance().createColony(level, at, helper.makeMockServerPlayerInLevel(), "Materials", Constants.DEFAULT_STYLE);
+        final var builder = (AbstractBuildingStructureBuilder) ModBuildings.builder.get().produceBuilding(at.east(2), colony);
+        final var module = builder.getFirstModuleOccurance(BuildingResourcesModule.class);
+        final var stone = new ItemStack(Items.STONE);
+        final var dirt = new ItemStack(Items.DIRT);
+        builder.setProgressPos(BlockPos.ZERO, BuildingStructureHandler.Stage.BUILD_SOLID);
+        builder.addNeededResource(stone, 17 * 64 + 1);
+        builder.addNeededResource(stone, 63);
+        helper.assertTrue(builder.getRequiredResources().getTotalStacks() == 18 && builder.getNextBucket() == null,
+          "An empty job or partial stack created a spurious bucket");
+        builder.addNeededResource(stone, 2);
+        builder.addNeededResource(dirt, 64);
+        builder.reduceNeededResource(dirt, 64);
+        helper.assertTrue(!builder.requiresResourceForBuilding(dirt) && builder.getNextBucket().getTotalStacks() == 1,
+          "Out-of-order material remained in a later bucket");
+        builder.reduceNeededResource(stone, 18 * 64 + 1);
+        helper.assertTrue(module.getRequiredInBucket(stone) == 1 && module.getTotalNeeded() == 1 && builder.getNextBucket() == null,
+          "A multi-bucket placement was not accounted for");
+        builder.reduceNeededResource(stone, 64);
+        helper.assertTrue(builder.getRequiredResources() == null && module.getTotalNeeded() == 0 && builder.getNeededResources().isEmpty(),
+          "The builder is still waiting for spent materials");
+        helper.succeed();
+    }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
     public void blockedCourierCannotSpinOrInventProgress(final GameTestHelper helper)

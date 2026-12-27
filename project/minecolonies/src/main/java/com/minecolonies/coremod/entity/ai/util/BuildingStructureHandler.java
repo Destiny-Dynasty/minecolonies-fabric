@@ -2,14 +2,12 @@ package com.minecolonies.coremod.entity.ai.util;
 
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.placement.structure.AbstractStructureHandler;
-import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.ldtteam.structurize.util.PlacementSettings;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
-import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.constant.Constants;
@@ -27,14 +25,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import com.minecolonies.fabric.common.ToolActions;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Future;
 import java.util.function.Function;
@@ -206,7 +201,7 @@ public class BuildingStructureHandler<J extends AbstractJobStructure<?, J>, B ex
         final BlockState state = getBluePrint().getBlockState(pos);
         if (building != null)
         {
-            building.registerBlockPosition(getBluePrint().getBlockState(pos), worldPos, this.getWorld());
+            building.registerBlockPosition(state, worldPos, this.getWorld());
         }
 
         if (placement)
@@ -216,8 +211,8 @@ public class BuildingStructureHandler<J extends AbstractJobStructure<?, J>, B ex
             for (final ItemStack stack : list)
             {
                 structureAI.reduceNeededResources(stack);
-                structureAI.getWorker().getCitizenColonyHandler().getColony().getStatisticsManager().increment(BLOCKS_PLACED);
             }
+            if (!list.isEmpty()) structureAI.getWorker().getCitizenColonyHandler().getColony().getStatisticsManager().increment(BLOCKS_PLACED);
         }
 
         if (state.getBlock() == ModBlocks.blockWayPoint)
@@ -243,35 +238,23 @@ public class BuildingStructureHandler<J extends AbstractJobStructure<?, J>, B ex
     @Override
     public boolean hasRequiredItems(@NotNull final List<ItemStack> requiredItems)
     {
-        final List<ItemStack> itemList = new ArrayList<>();
-        for (final ItemStack stack : requiredItems)
+        for (int i = 0; i < requiredItems.size(); ++i)
         {
-            if (ItemStackUtils.isTool(stack, ToolType.FLINT_N_STEEL))
-            {
-                if (structureAI.checkForToolOrWeapon(ToolType.FLINT_N_STEEL))
-                {
-                    return false;
-                }
-            }
-
-            itemList.add(stack);
+            if (ItemStackUtils.isTool(requiredItems.get(i), ToolType.FLINT_N_STEEL)
+                  && structureAI.checkForToolOrWeapon(ToolType.FLINT_N_STEEL)) return false;
         }
-
-        return AbstractEntityAIStructure.hasListOfResInInvOrRequest(structureAI, itemList, itemList.size() > 1) == AbstractEntityAIStructure.ItemCheckResult.SUCCESS;
+        // The AI handles missing materials once from MISSING_ITEMS. A successful
+        // block placement needs only a single inventory pass and no request maps.
+        return com.ldtteam.structurize.util.InventoryUtils.firstMissing(getInventory(), requiredItems,
+          ItemStackUtils::compareItemStacksIgnoreStackSize) == null;
     }
 
+    @Override
     public void consume(final List<ItemStack> requiredItems)
     {
-        if (this.getInventory() != null)
-        {
-            for (final ItemStack tempStack : requiredItems)
-            {
-                if (!ItemStackUtils.isEmpty(tempStack))
-                {
-                    InventoryUtils.reduceStackInItemHandler(this.getInventory(), tempStack);
-                }
-            }
-        }
+        if (requiredItems.isEmpty()) return;
+        com.ldtteam.structurize.util.InventoryUtils.consume(requiredItems, getInventory(),
+          ItemStackUtils::compareItemStacksIgnoreStackSize, extra -> structureAI.getWorker().spawnAtLocation(extra));
     }
 
     @Override
@@ -298,7 +281,7 @@ public class BuildingStructureHandler<J extends AbstractJobStructure<?, J>, B ex
         return itemStack == null
                  || itemStack.isEmpty()
                  || itemStack.is(ItemTags.LEAVES)
-                 || itemStack.getItem() == new ItemStack(ModBlocks.blockDecorationPlaceholder, 1).getItem();
+                 || itemStack.is(ModBlocks.blockDecorationPlaceholder.asItem());
     }
 
     @Override

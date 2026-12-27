@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.client.gui.modules;
 
+import java.util.HashSet;
+import java.util.Set;
+import com.minecolonies.coremod.client.gui.BuilderResourceList;
 import com.ldtteam.blockui.Color;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.controls.Button;
@@ -7,9 +10,6 @@ import com.ldtteam.blockui.controls.ItemIcon;
 import com.ldtteam.blockui.controls.Text;
 import com.ldtteam.blockui.views.ScrollingList;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
-import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
-import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.client.gui.AbstractModuleWindow;
 import com.minecolonies.coremod.colony.buildings.moduleviews.BuildingResourcesModuleView;
@@ -18,12 +18,9 @@ import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingBuilder
 import com.minecolonies.coremod.network.messages.server.colony.building.MarkBuildingDirtyMessage;
 import com.minecolonies.coremod.network.messages.server.colony.building.TransferItemsRequestMessage;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
-import com.minecolonies.fabric.inventory.InvWrapper;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -46,17 +43,16 @@ public class WindowBuilderResModule extends AbstractModuleWindow
      * List of resources needed.
      */
     @NotNull
-    private final List<BuildingBuilderResource> resources = new ArrayList<>();
+    private final BuilderResourceList resources = new BuilderResourceList((pane, index) -> updateResourcePane(index, pane));
 
     /**
      * The module belonging to this.
      */
     private final BuildingResourcesModuleView moduleView;
 
-    /**
-     * Tick to update the list.
-     */
-    private int tickToInventoryUpdate = 0;
+    private final Set<String> pendingTransfers = new HashSet<>();
+    private int transferTimeout;
+    private int sentAtRevision;
 
     /**
      * Constructor for window builder hut.
@@ -79,39 +75,23 @@ public class WindowBuilderResModule extends AbstractModuleWindow
      */
     private void pullResourcesFromHut()
     {
-        final Inventory inventory = this.mc.player.getInventory();
-        final boolean isCreative = this.mc.player.isCreative();
-
-        resources.clear();
-        resources.addAll(moduleView.getResources().values());
-
-        double supplied = 0;
-        double total = 0;
-        for (final BuildingBuilderResource resource : resources)
+        if (mc.player == null) return;
+        if (!pendingTransfers.isEmpty() && (moduleView.getRevision() != sentAtRevision || --transferTimeout <= 0))
         {
-            final int amountToSet;
-            if (isCreative)
-            {
-                amountToSet = resource.getAmount();
-            }
-            else
-            {
-                amountToSet =
-                  InventoryUtils.getItemCountInItemHandler(new InvWrapper(inventory),
-                    stack -> !ItemStackUtils.isEmpty(stack) && ItemStackUtils.compareItemStacksIgnoreStackSize(stack, resource.getItemStack()));
-            }
-            resource.setPlayerAmount(amountToSet);
+            pendingTransfers.clear();
+            resources.invalidate();
+        }
+        if (!resources.update(moduleView, mc.player, null)) return;
+        long supplied = 0;
+        long total = 0;
+        for (final var resource : moduleView.getResources().values())
+        {
             supplied += Math.min(resource.getAvailable(), resource.getAmount());
-
             total += resource.getAmount();
         }
-
-        if (total > 0)
-        {
-            findPaneOfTypeByID(LABEL_PROGRESS, Text.class).setText(Component.translatable("com.minecolonies.coremod.gui.progress.res", (int) ((supplied / total) * 100) + "%", moduleView.getProgress() + "%"));
-        }
-
-        resources.sort(new BuildingBuilderResource.ResourceComparator());
+        findPaneOfTypeByID(LABEL_PROGRESS, Text.class).setText(Component.translatable("com.minecolonies.coremod.gui.progress.res",
+          (total == 0 ? 0 : supplied * 100 / total) + "%", moduleView.getProgress() + "%"));
+        findPaneOfTypeByID(LABEL_CONSTRUCTION_NAME, Text.class).setText(moduleView.getConstructionName());
     }
 
     @Override
@@ -121,20 +101,7 @@ public class WindowBuilderResModule extends AbstractModuleWindow
 
         pullResourcesFromHut();
         final ScrollingList resourceList = findPaneOfTypeByID(LIST_RESOURCES, ScrollingList.class);
-        resourceList.setDataProvider(new ScrollingList.DataProvider()
-        {
-            @Override
-            public int getElementCount()
-            {
-                return resources.size();
-            }
-
-            @Override
-            public void updateElement(final int index, @NotNull final Pane rowPane)
-            {
-                updateResourcePane(index, rowPane);
-            }
-        });
+        resources.bind(resourceList);
 
         //Make sure we have a fresh view
         Network.getNetwork().sendToServer(new MarkBuildingDirtyMessage(this.buildingView));
@@ -187,6 +154,7 @@ public class WindowBuilderResModule extends AbstractModuleWindow
         }
 
         //position the addResource Button to the right
+        if (pendingTransfers.contains(resource.getIdentifier())) addButton.disable();
         final int buttonX = rowPane.getWidth() - addButton.getWidth() - (rowPane.getHeight() - addButton.getHeight()) / 2;
         final int buttonY = rowPane.getHeight() - addButton.getHeight() - 2;
         addButton.setPosition(buttonX, buttonY);
@@ -206,21 +174,15 @@ public class WindowBuilderResModule extends AbstractModuleWindow
         rowPane.findPaneOfTypeByID(RESOURCE_ID, Text.class).setText(Component.literal(Integer.toString(index)));
         rowPane.findPaneOfTypeByID(RESOURCE_QUANTITY_MISSING, Text.class).setText(Component.literal(Integer.toString(resource.getAmount() - resource.getAvailable())));
 
-        final ItemStack stack = new ItemStack(resource.getItem(), 1);
-        stack.setTag(resource.getItemStack().getTag());
+        final ItemStack stack = resource.getItemStack().copyWithCount(1);
         rowPane.findPaneOfTypeByID(RESOURCE_ICON, ItemIcon.class).setItem(stack);
     }
 
     @Override
     public void onUpdate()
     {
+        pullResourcesFromHut();
         super.onUpdate();
-        if (tickToInventoryUpdate++ == 20)
-        {
-            pullResourcesFromHut();
-            tickToInventoryUpdate = 0;
-        }
-        window.findPaneOfTypeByID(LIST_RESOURCES, ScrollingList.class).refreshElementPanes();
     }
 
     /**
@@ -231,30 +193,17 @@ public class WindowBuilderResModule extends AbstractModuleWindow
     private void transferItems(@NotNull final Button button)
     {
         final Pane pane = button.getParent();
-        button.disable();
-        final Text idLabel = pane.findPaneOfTypeByID(RESOURCE_ID, Text.class);
-        final int index = Integer.parseInt(idLabel.getTextAsString());
-        final BuildingBuilderResource res = resources.get(index);
-        if (res == null)
-        {
-            Log.getLogger().warn("WindowHutBuilder.transferItems: Error - Could not find the resource.");
-        }
-        else
-        {
-            // Delay updates to allow conflicts with network data 3s until server data is loaded
-            tickToInventoryUpdate = -20 * 3;
+        final Text label = pane.findPaneOfTypeByID(RESOURCE_ID, Text.class);
+        final int index = Integer.parseInt(label.getTextAsString());
+        if (index < 0 || index >= resources.getElementCount()) return;
+        final BuildingBuilderResource material = resources.get(index);
+        final int quantity = Math.min(material.getAmount() - material.getAvailable(), material.getPlayerAmount());
+        if (quantity <= 0 || !pendingTransfers.add(material.getIdentifier())) return;
 
-            // The itemStack size should not be greater than itemStack.getMaxStackSize, We send 1 instead
-            // and use quantity for the size
-            @NotNull final ItemStack itemStack = res.getItemStack().copy();
-            itemStack.setCount(1);
-            final Text quantityLabel = pane.findPaneOfTypeByID(RESOURCE_QUANTITY_MISSING, Text.class);
-            final int quantity = Integer.parseInt(quantityLabel.getTextAsString());
-            final int needed = res.getAmount() - res.getAvailable();
-            res.setAvailable(Math.min(res.getAmount(), res.getAvailable() + res.getPlayerAmount()));
-            res.setPlayerAmount(Math.max(0, res.getPlayerAmount() - needed));
-            resources.sort(new BuildingBuilderResource.ResourceComparator());
-            Network.getNetwork().sendToServer(new TransferItemsRequestMessage(this.buildingView, itemStack, quantity, true));
-        }
+        // The building may be full. Wait for the authoritative transfer result.
+        button.disable();
+        sentAtRevision = moduleView.getRevision();
+        transferTimeout = 40;
+        Network.getNetwork().sendToServer(new TransferItemsRequestMessage(buildingView, material.getItemStack().copyWithCount(1), quantity, true));
     }
 }

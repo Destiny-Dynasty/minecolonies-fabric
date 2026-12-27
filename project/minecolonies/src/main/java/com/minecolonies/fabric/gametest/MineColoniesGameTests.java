@@ -1256,8 +1256,9 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.succeed();
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BUILDER_TEST_BATCH, timeoutTicks = 500)
-    public void builderAssignsRegisteredWorkOrderToCitizen(final GameTestHelper helper)
+    private record AssignedBuilder(IColony colony, BuildingBuilder builder, ICitizenData citizen, JobBuilder job) {}
+
+    private AssignedBuilder setupAssignedBuilder(final GameTestHelper helper)
     {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack discovery was interrupted");
         final ServerLevel level = helper.getLevel();
@@ -1318,6 +1319,54 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(job != null && !job.hasWorkOrder(),
           "Builder job unexpectedly started with a work order");
 
+        return new AssignedBuilder(colony, builder, citizen, job);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_stale_plan", timeoutTicks = 200)
+    public void obsoleteBlueprintCannotCancelNextOrder(final GameTestHelper helper)
+    {
+        final AssignedBuilder setup = setupAssignedBuilder(helper);
+        final JobBuilder job = setup.job();
+        final BuildingBuilder builder = setup.builder();
+        final var manager = setup.colony().getWorkManager();
+        final var worker = setup.citizen().getEntity().orElseThrow();
+        worker.setNoAi(true);
+        registerTestBuilderWorkOrderMapping();
+        final var data = new net.minecraft.nbt.CompoundTag();
+        WorkOrderBuilding.create(WorkOrderType.BUILD, builder).write(data);
+        final TestBuilderWorkOrder old = new TestBuilderWorkOrder();
+        old.read(data, manager);
+        old.pending = new java.util.concurrent.CompletableFuture<>();
+        manager.addWorkOrder(old, false);
+        job.setWorkOrder(old);
+        old.setClaimedBy(setup.citizen());
+        final EntityAIStructureBuilder builderAI = (EntityAIStructureBuilder) worker.getCitizenJobHandler().getWorkAI();
+        helper.assertTrue(builderAI != null && builderAI == job.getWorkerAI(), "Assigned worker has no active AI");
+        builderAI.loadStructure(old, 0, builder.getID(), false, false);
+        helper.assertTrue(old.reads == 1, "Builder failed to queue the plan");
+        manager.removeWorkOrder(old);
+        job.setWorkOrder(null);
+        final WorkOrderBuilding replacement = WorkOrderBuilding.create(WorkOrderType.BUILD, builder);
+        manager.addWorkOrder(replacement, false);
+        job.setWorkOrder(replacement);
+        replacement.setClaimedBy(setup.citizen());
+        old.pending.complete(null);
+
+        helper.runAfterDelay(5, () -> {
+            helper.assertTrue(job.getWorkOrder() == replacement && replacement.isClaimedBy(setup.citizen())
+                && !job.hasBlueprint(), "A failed read cancelled or changed the replacement order");
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BUILDER_TEST_BATCH, timeoutTicks = 500)
+    public void builderAssignsRegisteredWorkOrderToCitizen(final GameTestHelper helper)
+    {
+        final AssignedBuilder setup = setupAssignedBuilder(helper);
+        final IColony colony = setup.colony();
+        final BuildingBuilder builder = setup.builder();
+        final ICitizenData citizen = setup.citizen();
+        final JobBuilder job = setup.job();
         final WorkOrderBuilding order = WorkOrderBuilding.create(WorkOrderType.BUILD, builder);
         colony.getWorkManager().addWorkOrder(order, false);
         helper.assertTrue(order.getID() > 0, "Builder assignment order did not receive a persistent id");
@@ -9132,7 +9181,27 @@ public final class MineColoniesGameTests implements FabricGameTest
               "TransferItemsRequest message did not remove the transferred items from the owner");
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "TransferItemsRequest envelope remained in the split-packet cache");
-            helper.succeed();
+
+            final var inventory = builderHut.getInventory();
+            for (int slot = 1; slot < inventory.getSlots(); ++slot)
+            {
+                inventory.setStackInSlot(slot, new ItemStack(Items.DIRT, 64));
+            }
+            inventory.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 62));
+            owner.getInventory().add(transferStack.copy());
+            dispatchServerMessage(channel, server, owner, messageId, communicationId + 1,
+              new TransferItemsRequestMessage(colony.getDimension(), colony.getID(), builderPos, transferStack, quantity, false));
+            helper.runAfterDelay(1, () -> {
+                helper.assertTrue(inventory.getStackInSlot(0).getCount() == 64 && owner.getInventory().countItem(Items.COBBLESTONE) == quantity - 2,
+                  "Partial builder transfer lost or duplicated the remainder");
+                dispatchServerMessage(channel, server, owner, messageId, communicationId + 2,
+                  new TransferItemsRequestMessage(colony.getDimension(), colony.getID(), builderPos, transferStack, Integer.MAX_VALUE, false));
+                helper.runAfterDelay(1, () -> {
+                    helper.assertTrue(inventory.getStackInSlot(0).getCount() == 64 && owner.getInventory().countItem(Items.COBBLESTONE) == quantity - 2,
+                      "Full builder transfer did not preserve both inventories");
+                    helper.succeed();
+                });
+            });
         });
     }
 
@@ -13135,6 +13204,8 @@ public final class MineColoniesGameTests implements FabricGameTest
     public static final class TestBuilderWorkOrder extends WorkOrderBuilding
     {
         private static Blueprint blueprintForReload;
+        private java.util.concurrent.CompletableFuture<Blueprint> pending;
+        private int reads;
         private Blueprint blueprint;
 
         public TestBuilderWorkOrder()
@@ -13151,7 +13222,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         @Override
         public java.util.concurrent.Future<Blueprint> getBlueprintFuture()
         {
-            return java.util.concurrent.CompletableFuture.completedFuture(blueprint);
+            ++reads;
+            return pending != null ? pending : java.util.concurrent.CompletableFuture.completedFuture(blueprint);
         }
     }
 

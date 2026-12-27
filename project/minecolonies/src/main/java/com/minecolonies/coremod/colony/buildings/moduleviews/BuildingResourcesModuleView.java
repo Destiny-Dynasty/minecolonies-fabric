@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.colony.buildings.moduleviews;
 
+import org.jetbrains.annotations.Nullable;
+import com.minecolonies.fabric.inventory.IItemHandler;
+import com.minecolonies.coremod.colony.buildings.utils.BuilderMaterials;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModuleView;
 import com.minecolonies.api.util.constant.Constants;
@@ -12,7 +15,6 @@ import com.minecolonies.fabric.dist.Dist;
 import com.minecolonies.fabric.dist.OnlyIn;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -21,7 +23,34 @@ public class BuildingResourcesModuleView extends AbstractBuildingModuleView
     /**
      * The resources he has to keep.
      */
-    private final HashMap<String, BuildingBuilderResource> resources = new HashMap<>();
+    private final BuilderMaterials resources = new BuilderMaterials();
+    private int revision;
+
+    public int getRevision()
+    {
+        return revision;
+    }
+
+    @Nullable
+    public BuildingBuilderResource find(final ItemStack stack)
+    {
+        return resources.find(stack);
+    }
+
+    public void countPlayerItems(final IItemHandler inventory, final boolean creative)
+    {
+        for (final var material : resources.view().values())
+        {
+            material.setPlayerAmount(creative ? material.getAmount() : 0);
+            material.setAmountInDelivery(0);
+        }
+        if (!creative) resources.count(inventory, true);
+    }
+
+    public void addDelivery(final ItemStack stack)
+    {
+        resources.addDelivery(stack);
+    }
 
     /**
      * The building he is working on.
@@ -50,16 +79,14 @@ public class BuildingResourcesModuleView extends AbstractBuildingModuleView
             final ItemStack itemStack = buf.readItem();
             final int amountAvailable = buf.readInt();
             final int amountNeeded = buf.readInt();
-            final BuildingBuilderResource resource = new BuildingBuilderResource(itemStack, amountNeeded, amountAvailable);
-            final int hashCode = itemStack.hasTag() ? itemStack.getTag().hashCode() : 0;
-            final String key = itemStack.getDescriptionId() + "-" + hashCode;
-            resources.put(key, resource);
+            resources.add(itemStack, amountNeeded, amountAvailable);
         }
 
         constructionName = buf.readComponent();
         progress = buf.readDouble();
         totalStages = buf.readInt();
         finishedStages = buf.readInt();
+        ++revision;
     }
 
     /**
@@ -80,7 +107,7 @@ public class BuildingResourcesModuleView extends AbstractBuildingModuleView
 
     public Map<String, BuildingBuilderResource> getResources()
     {
-        return Collections.unmodifiableMap(resources);
+        return resources.view();
     }
 
     /**

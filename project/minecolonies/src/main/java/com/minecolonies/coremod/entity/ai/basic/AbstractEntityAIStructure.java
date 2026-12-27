@@ -1,6 +1,8 @@
 package com.minecolonies.coremod.entity.ai.basic;
 
-import com.google.common.collect.ImmutableList;
+import com.minecolonies.api.util.WorldUtil;
+import java.util.function.Consumer;
+import java.util.ArrayList;
 import com.ldtteam.structurize.blocks.schematic.BlockFluidSubstitution;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.placement.BlockPlacementResult;
@@ -14,11 +16,8 @@ import com.ldtteam.structurize.util.PlacementSettings;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.buildings.IBuilding;
-import com.minecolonies.api.colony.requestsystem.request.IRequest;
-import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.colony.requestsystem.requestable.Stack;
 import com.minecolonies.api.colony.workorders.IWorkOrder;
-import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.entity.ai.citizen.builder.IBuilderUndestroyable;
 import com.minecolonies.api.entity.ai.statemachine.AIEventTarget;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
@@ -39,7 +38,6 @@ import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
 import com.minecolonies.coremod.tileentities.TileEntityDecorationController;
 import com.minecolonies.fabric.config.CitizenWorkSpeedConfig;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
@@ -53,8 +51,6 @@ import com.minecolonies.fabric.util.TriPredicate;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -94,7 +90,55 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
     /**
      * We're waiting for the blueprint to finish loading.
      */
-    protected boolean loadingBlueprint = false;
+    private IWorkOrder loadingOrder;
+    private long loadSerial;
+
+    protected final boolean awaitingCurrentOrder()
+    {
+        if (loadingOrder == null) return false;
+        if (loadingOrder == job.getWorkOrder()) return true;
+        invalidatePlanLoad();
+        return false;
+    }
+
+    private void invalidatePlanLoad()
+    {
+        loadingOrder = null;
+        ++loadSerial;
+    }
+
+    /** Only the original worker, job and order may commit a pending structure read. */
+    protected final void readPlan(final IWorkOrder order, final Consumer<Blueprint> ready)
+    {
+        if (loadingOrder == order || order != job.getWorkOrder()) return;
+        final Future<Blueprint> future = order.getBlueprintFuture();
+        final long serial = ++loadSerial;
+        loadingOrder = order;
+        final Consumer<Blueprint> complete = plan -> {
+            if (serial != loadSerial || loadingOrder != order) return;
+            loadingOrder = null;
+            if (!worker.isAlive() || worker.level() != world || worker.getCitizenData() != job.getCitizen()
+                  || job.getCitizen().getJob() != job || job.getWorkerAI() != this || job.getWorkOrder() != order
+                  || job.getCitizen().getWorkBuilding() != building) return;
+
+            if (plan == null)
+            {
+                Log.getLogger().warn("Cannot load blueprint {} from {} for order {}", order.getStructurePath(), order.getStructurePack(), order.getID());
+                handleSpecificCancelActions();
+                return;
+            }
+            if (WorldUtil.isBlockLoaded(world, order.getLocation())) ready.accept(plan);
+        };
+        if (future == null) complete.accept(null);
+        else ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(future, world, complete), () -> complete.accept(null));
+    }
+
+    @Override
+    public void onRemoval()
+    {
+        invalidatePlanLoad();
+        super.onRemoval();
+    }
 
     /**
      * Different item check result possibilities.
@@ -219,34 +263,34 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
             return START_WORKING;
         }
 
-        final List<Tuple<Predicate<ItemStack>, Integer>> neededItemsList = new ArrayList<>();
-
-        final BuilderBucket neededRessourcesMap = building.getRequiredResources();
         final BuildingResourcesModule module = building.getFirstModuleOccurance(BuildingResourcesModule.class);
-        if (neededRessourcesMap != null)
+        final BuilderBucket bucket = module.getRequiredResources();
+        BuildingBuilderResource target = null;
+        int amount = 0;
+        if (bucket != null && pickUpCount < bucket.getResourceMap().size() && InventoryUtils.openSlotCount(worker.getInventoryCitizen()) > MIN_OPEN_SLOTS)
         {
-            for (final Map.Entry<String, Integer> entry : neededRessourcesMap.getResourceMap().entrySet())
+            int index = 0;
+            for (final Map.Entry<String, Integer> entry : bucket.getResourceMap().entrySet())
             {
-                final BuildingBuilderResource res = module.getResourceFromIdentifier(entry.getKey());
-                if (res != null)
+                if (index++ < pickUpCount) continue;
+                target = module.getResourceFromIdentifier(entry.getKey());
+                if (target != null)
                 {
-                    int amount = entry.getValue();
-                    neededItemsList.add(new Tuple<>(itemstack -> ItemStackUtils.compareItemStacksIgnoreStackSize(res.getItemStack(), itemstack, true, true), amount));
+                    amount = entry.getValue();
+                    pickUpCount = index;
+                    break;
                 }
             }
         }
-
-        if (neededItemsList.size() <= pickUpCount || InventoryUtils.openSlotCount(worker.getInventoryCitizen()) <= MIN_OPEN_SLOTS)
+        if (target == null)
         {
-            building.checkOrRequestBucket(building.getRequiredResources(), worker.getCitizenData(), true);
-            building.checkOrRequestBucket(building.getNextBucket(), worker.getCitizenData(), false);
+            building.checkOrRequestBucket(bucket, worker.getCitizenData(), true);
+            building.checkOrRequestBucket(module.getNextBucket(), worker.getCitizenData(), false);
             pickUpCount = 0;
             return START_WORKING;
         }
-
-        needsCurrently = neededItemsList.get(pickUpCount);
-        pickUpCount++;
-
+        final ItemStack material = target.getItemStack();
+        needsCurrently = new Tuple<>(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(material, stack, true, true), amount);
         if (InventoryUtils.hasItemInProvider(building.getTileEntity(), needsCurrently.getA()))
         {
             return GATHERING_REQUIRED_MATERIALS;
@@ -375,12 +419,10 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
 
         //Fill workFrom with the position from where the builder should build.
         //also ensure we are at that position.
-        final BlockPos progress = getProgressPos() == null ? NULL_POS : getProgressPos().getA();
+        final var savedProgress = getProgressPos();
+        final BlockPos progress = savedProgress == null ? NULL_POS : savedProgress.getA();
         final BlockPos worldPos = structurePlacer.getB().getProgressPosInWorld(progress);
-        if (getProgressPos() != null)
-        {
-            structurePlacer.getB().setStage(getProgressPos().getB());
-        }
+        if (savedProgress != null) structurePlacer.getB().setStage(savedProgress.getB());
 
         if ((!progress.equals(NULL_POS) || blockToMine != null) && !limitReached && (blockToMine == null ? !walkToConstructionSite(worldPos) : !walkToConstructionSite(blockToMine)))
         {
@@ -616,18 +658,7 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
      */
     public void loadStructure(@NotNull final IWorkOrder workOrder, final int rotateTimes, final BlockPos position, final boolean isMirrored, final boolean removal)
     {
-        final Future<Blueprint> blueprintFuture = workOrder.getBlueprintFuture();
-        this.loadingBlueprint = true;
-
-        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(blueprintFuture, world, (blueprint -> {
-            if (blueprint == null)
-            {
-                handleSpecificCancelActions();
-                Log.getLogger().warn("Couldn't find structure with name: " + workOrder.getStructurePath() + " in: " + workOrder.getStructurePack() + ". Aborting loading procedure");
-                this.loadingBlueprint = false;
-                return;
-            }
-
+        readPlan(workOrder, blueprint -> {
             final BuildingStructureHandler<J, B> structure;
             IBuilding colonyBuilding = worker.getCitizenColonyHandler().getColony().getBuildingManager().getBuilding(position);
             final BlockEntity entity = world.getBlockEntity(position);
@@ -665,12 +696,9 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
             job.getBlueprint().rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotateTimes), isMirrored ? Mirror.FRONT_BACK : Mirror.NONE, world);
             setStructurePlacer(structure);
 
-            if (getProgressPos() != null)
-            {
-                structure.setStage(getProgressPos().getB());
-            }
-            this.loadingBlueprint = false;
-        })));
+            final var progress = getProgressPos();
+            if (progress != null) structure.setStage(progress.getB());
+        });
     }
 
     /**
@@ -700,118 +728,56 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
       final List<ItemStack> itemList,
       final boolean force)
     {
-        final Map<ItemStorage, Integer> requestedMap = new HashMap<>();
-        for (final ItemStack stack : itemList)
+        final var inventory = placer.getInventory();
+        // Some callers supply an unfiltered list. Keep the common non-free path allocation-free.
+        List<ItemStack> required = itemList;
+        for (int i = 0; i < itemList.size(); ++i)
         {
-            if (stack.getItem() instanceof BlockItem && isBlockFree(((BlockItem) stack.getItem()).getBlock().defaultBlockState()))
+            final var candidate = itemList.get(i);
+            if (candidate.getItem() instanceof BlockItem block && isBlockFree(block.getBlock().defaultBlockState()))
             {
-                continue;
-            }
-
-            ItemStorage tempStorage = new ItemStorage(stack.copy());
-            if (requestedMap.containsKey(tempStorage))
-            {
-                final int oldSize = requestedMap.get(tempStorage);
-                tempStorage.setAmount(tempStorage.getAmount() + oldSize);
-            }
-            requestedMap.put(tempStorage, tempStorage.getAmount());
-        }
-
-        for (final ItemStorage stack : requestedMap.keySet())
-        {
-            if (!InventoryUtils.hasItemInItemHandler(placer.getInventory(), stack1 ->  ItemStackUtils.compareItemStacksIgnoreStackSize(stack.getItemStack(), stack1)) && !placer.building.hasResourceInBucket(stack.getItemStack()))
-            {
-                return RECALC;
+                required = new ArrayList<>(itemList);
+                required.removeIf(item -> item.getItem() instanceof BlockItem free && isBlockFree(free.getBlock().defaultBlockState()));
+                break;
             }
         }
+        final ItemStack stack = com.ldtteam.structurize.util.InventoryUtils.firstMissing(inventory, required,
+          ItemStackUtils::compareItemStacksIgnoreStackSize);
+        if (stack == null) return SUCCESS;
 
-        final List<ItemStack> foundStacks = InventoryUtils.filterItemHandler(placer.getWorker().getInventoryCitizen(),
-          itemStack -> requestedMap.keySet().stream().anyMatch(storage -> ItemStackUtils.compareItemStacksIgnoreStackSize(storage.getItemStack(), itemStack)));
-
-        final Map<ItemStorage, Integer> localMap = new HashMap<>();
-        for (final ItemStack stack : foundStacks)
+        int present = 0;
+        for (int i = 0, size = inventory.getSlots(); i < size; ++i)
         {
-            ItemStorage tempStorage = new ItemStorage(stack.copy());
-            if (localMap.containsKey(tempStorage))
-            {
-                final int oldSize = localMap.get(tempStorage);
-                tempStorage.setAmount(tempStorage.getAmount() + oldSize);
-            }
-            localMap.put(tempStorage, tempStorage.getAmount());
+            final ItemStack held = inventory.getStackInSlot(i);
+            if (!held.isEmpty() && ItemStackUtils.compareItemStacksIgnoreStackSize(stack, held)) present += inventory.getExtractableCount(i);
         }
+        if (present == 0 && !placer.building.hasResourceInBucket(stack)) return RECALC;
 
-        if (force)
+        final var citizen = placer.getWorker().getCitizenData();
+        final var requests = placer.building.getOpenRequestsOfTypeFiltered(citizen, TypeConstants.DELIVERABLE, r -> r.getRequest().matches(stack));
+        final var completed = placer.building.getCompletedRequestsOfTypeFiltered(citizen, TypeConstants.DELIVERABLE, r -> r.getRequest().matches(stack));
+        if (requests.isEmpty() && completed.isEmpty())
         {
-            for (final Map.Entry<ItemStorage, Integer> local : localMap.entrySet())
+            int amount = stack.getCount();
+            if (force || required.size() > 1)
             {
-                int req = requestedMap.getOrDefault(local.getKey(), 0);
-                if (req != 0)
+                amount = 0;
+                for (final var item : required)
                 {
-                    if (local.getValue() >= req)
-                    {
-                        requestedMap.remove(local.getKey());
-                    }
-                    else
-                    {
-                        requestedMap.put(local.getKey(), req - local.getValue());
-
-                    }
+                    if (ItemStackUtils.compareItemStacksIgnoreStackSize(item, stack)) amount += item.getCount();
                 }
             }
+            final ItemStack total = placer.getTotalAmount(stack);
+            final int count = Math.max(Math.max(1, amount - present), total == null ? 0 : total.getCount());
+            citizen.createRequest(new Stack(stack, count, 1));
+            placer.registerBlockAsNeeded(stack);
         }
         else
         {
-            requestedMap.entrySet().removeIf(entry -> ItemStackUtils.isEmpty(entry.getKey().getItemStack()) || foundStacks.stream().anyMatch(target -> ItemStackUtils.compareItemStacksIgnoreStackSize(target, entry.getKey().getItemStack())));
+            for (final var request : requests) placer.job.markRequestSync(request.getId());
+            for (final var request : completed) placer.job.markRequestSync(request.getId());
         }
-
-        for (final Map.Entry<ItemStorage, Integer> placedStack : requestedMap.entrySet())
-        {
-            final ItemStack stack = placedStack.getKey().getItemStack();
-            if (ItemStackUtils.isEmpty(stack))
-            {
-                return FAIL;
-            }
-
-            final ImmutableList<IRequest<? extends IDeliverable>> requests = placer.building
-                                                                               .getOpenRequestsOfTypeFiltered(
-                                                                                 placer.getWorker().getCitizenData(),
-                                                                                 TypeConstants.DELIVERABLE,
-                                                                                 (IRequest<? extends IDeliverable> r) -> r.getRequest().matches(stack));
-
-            final ImmutableList<IRequest<? extends IDeliverable>> completedRequests = placer.building
-                                                                                        .getCompletedRequestsOfTypeFiltered(
-                                                                                          placer.getWorker().getCitizenData(),
-                                                                                          TypeConstants.DELIVERABLE,
-                                                                                          (IRequest<? extends IDeliverable> r) -> r.getRequest().matches(stack));
-
-            if (requests.isEmpty() && completedRequests.isEmpty())
-            {
-                final com.minecolonies.api.colony.requestsystem.requestable.Stack stackRequest = new Stack(stack, placer.getTotalAmount(stack).getCount(), 1);
-                placer.getWorker().getCitizenData().createRequest(stackRequest);
-                placer.registerBlockAsNeeded(stack);
-                return FAIL;
-            }
-            else
-            {
-                for (final IRequest<? extends IDeliverable> request : requests)
-                {
-                    if (placer.worker.getCitizenJobHandler().getColonyJob().getAsyncRequests().contains(request.getId()))
-                    {
-                        placer.worker.getCitizenJobHandler().getColonyJob().markRequestSync(request.getId());
-                    }
-                }
-
-                for (final IRequest<? extends IDeliverable> request : completedRequests)
-                {
-                    if (placer.worker.getCitizenJobHandler().getColonyJob().getAsyncRequests().contains(request.getId()))
-                    {
-                        placer.worker.getCitizenJobHandler().getColonyJob().markRequestSync(request.getId());
-                    }
-                }
-            }
-            return FAIL;
-        }
-        return SUCCESS;
+        return FAIL;
     }
 
     /**
@@ -994,6 +960,10 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
      */
     public void resetCurrentStructure()
     {
+        invalidatePlanLoad();
+        pickUpCount = 0;
+        blockToMine = null;
+        limitReached = false;
         updateWorkFrom(null);
         structurePlacer = null;
         building.setProgressPos(null, null);

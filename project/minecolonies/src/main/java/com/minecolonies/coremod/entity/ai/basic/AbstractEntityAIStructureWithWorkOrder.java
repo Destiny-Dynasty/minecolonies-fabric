@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.basic;
 
+import com.minecolonies.coremod.colony.buildings.modules.BuildingResourcesModule;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import com.ldtteam.structurize.placement.BlockPlacementResult;
 import com.ldtteam.structurize.placement.StructurePhasePlacementResult;
@@ -10,7 +11,6 @@ import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.event.BuildingConstructionEvent;
 import com.minecolonies.api.colony.workorders.IWorkOrder;
 import com.minecolonies.api.colony.workorders.WorkOrderType;
-import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.tileentities.AbstractTileEntityColonyBuilding;
 import com.minecolonies.api.util.ItemStackUtils;
@@ -39,7 +39,6 @@ import org.jetbrains.annotations.Nullable;
 
 import static com.ldtteam.structurize.placement.AbstractBlueprintIterator.NULL_POS;
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
-import static com.minecolonies.api.util.constant.Constants.STACKSIZE;
 import static com.minecolonies.api.util.constant.TranslationConstants.COM_MINECOLONIES_COREMOD_ENTITY_BUILDER_BUILD_START;
 import static com.minecolonies.api.util.constant.StatisticsConstants.BUILD_BUILT;
 import static com.minecolonies.api.util.constant.StatisticsConstants.BUILD_UPGRADED;
@@ -108,7 +107,7 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Override
     public IAIState loadRequirements()
     {
-        if (loadingBlueprint)
+        if (awaitingCurrentOrder())
         {
             return getState();
         }
@@ -153,6 +152,13 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
             return getState();
         }
 
+        if (job.getWorkOrder() == null)
+        {
+            job.setWorkOrder(null);
+            job.setBlueprint(null);
+            resetCurrentStructure();
+            return IDLE;
+        }
         if (job.getWorkOrder().isRequested())
         {
             return afterStructureLoading();
@@ -183,12 +189,16 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
             return;
         }
 
+        // Request progress and cached material counts are scoped to this plan.
+        requestState = RequestStage.SOLID;
+        requestProgress = null;
+        recalculated = false;
         final int tempRotation = workOrder.getRotation();
         final boolean removal = workOrder.getWorkOrderType() == WorkOrderType.REMOVE;
 
         loadStructure(workOrder, tempRotation, pos, workOrder.isMirrored(), removal);
         workOrder.setCleared(false);
-        workOrder.setRequested(removal);
+        workOrder.setRequested(removal || Constants.BUILDER_INF_RESOURECES);
     }
 
     /**
@@ -196,8 +206,11 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
      */
     private void requestMaterialsState()
     {
-        if (Constants.BUILDER_INF_RESOURECES || job.getWorkOrder().isRequested() || job.getWorkOrder().getWorkOrderType() == WorkOrderType.REMOVE)
+        final IWorkOrder order = job.getWorkOrder();
+        if (order == null) return;
+        if (Constants.BUILDER_INF_RESOURECES || order.isRequested() || order.getWorkOrderType() == WorkOrderType.REMOVE)
         {
+            order.setRequested(true);
             recalculated = true;
             return;
         }
@@ -205,19 +218,19 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
         final AbstractBuildingStructureBuilder buildingWorker = building;
         if (requestMaterials())
         {
-            job.getWorkOrder().setRequested(true);
+            order.setRequested(true);
         }
-        int newQuantity = buildingWorker.getNeededResources().values().stream().mapToInt(ItemStorage::getAmount).sum();
-        if (job.getWorkOrder().getAmountOfResources() == 0 || newQuantity > job.getWorkOrder().getAmountOfResources())
+        final int newQuantity = buildingWorker.getFirstModuleOccurance(BuildingResourcesModule.class).getTotalNeeded();
+        if (order.getAmountOfResources() == 0 || newQuantity > order.getAmountOfResources())
         {
-            job.getWorkOrder().setAmountOfResources(newQuantity);
+            order.setAmountOfResources(newQuantity);
         }
     }
 
     @Override
     protected IAIState waitForRequests()
     {
-        if (job.hasWorkOrder() && building.getNeededResources().isEmpty() && !recalculated && (structurePlacer == null || !structurePlacer.getB().hasBluePrint()))
+        if (job.hasWorkOrder() && building.getFirstModuleOccurance(BuildingResourcesModule.class).getTotalNeeded() == 0 && !recalculated && (structurePlacer == null || !structurePlacer.getB().hasBluePrint()))
         {
             return START_BUILDING;
         }
@@ -347,8 +360,7 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Override
     public void registerBlockAsNeeded(final ItemStack stack)
     {
-        final int hashCode = stack.hasTag() ? stack.getTag().hashCode() : 0;
-        if (building.getNeededResources().get(stack.getDescriptionId() + "-" + hashCode) == null)
+        if (!building.requiresResourceForBuilding(stack))
         {
             building.addNeededResource(stack, 1);
         }
@@ -361,8 +373,7 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
         {
             return 0;
         }
-        final int hashCode = deliveredItemStack.hasTag() ? deliveredItemStack.getTag().hashCode() : 0;
-        final BuildingBuilderResource resource = building.getNeededResources().get(deliveredItemStack.getDescriptionId() + "-" + hashCode);
+        final BuildingBuilderResource resource = building.getFirstModuleOccurance(BuildingResourcesModule.class).findResource(deliveredItemStack);
         if (resource != null)
         {
             return resource.getAmount();
@@ -481,7 +492,7 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Override
     public void reduceNeededResources(final ItemStack stack)
     {
-        building.reduceNeededResource(stack, 1);
+        building.reduceNeededResource(stack, stack.getCount());
     }
 
     @Override
@@ -519,28 +530,16 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Nullable
     public ItemStack getTotalAmount(@Nullable final ItemStack stack)
     {
-        if (ItemStackUtils.isEmpty(stack))
-        {
-            return null;
-        }
-        final int hashCode = stack.hasTag() ? stack.getTag().hashCode() : 0;
-        final AbstractBuildingStructureBuilder buildingWorker = building;
-        BuildingBuilderResource resource = buildingWorker.getNeededResources().get(stack.getDescriptionId() + "-" + hashCode);
-
-        if (resource == null)
+        if (ItemStackUtils.isEmpty(stack)) return null;
+        final var materials = building.getFirstModuleOccurance(BuildingResourcesModule.class);
+        BuildingBuilderResource resource = materials.findResource(stack);
+        if (resource == null && !recalculated && job.getWorkOrder() != null && structurePlacer != null && structurePlacer.getB().hasBluePrint())
         {
             requestMaterials();
-            resource = buildingWorker.getNeededResources().get(stack.getDescriptionId() + "-" + hashCode);
+            resource = materials.findResource(stack);
         }
-
-        if (resource == null)
-        {
-            return stack;
-        }
-
-        final ItemStack resStack = new ItemStack(resource.getItem(), Math.min(STACKSIZE, resource.getAmount()));
-        resStack.setTag(resource.getItemStack().getTag());
-        return resStack;
+        if (resource == null) return stack;
+        return resource.getItemStack().copyWithCount(Math.min(resource.getItemStack().getMaxStackSize(), resource.getAmount()));
     }
 
     @Override
@@ -548,5 +547,7 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     {
         building.getColony().getWorkManager().removeWorkOrder(job.getWorkOrderId());
         job.setWorkOrder(null);
+        job.setBlueprint(null);
+        resetCurrentStructure();
     }
 }

@@ -37,7 +37,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     /**
      * The default inv size.
      */
-    private static final int DEFAULT_INV_SIZE = 27;
+    public static final int DEFAULT_INV_SIZE = 27;
 
     /**
      * Amount of free slots
@@ -424,6 +424,12 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             markDirty();
         }
         return moved == stack.getCount() ? ItemStack.EMPTY : stack.copyWithCount(stack.getCount() - moved);
+    }
+
+    @Override
+    public int getExtractableCount(final int slot)
+    {
+        return slot < 0 || slot >= mainInventory.size() ? 0 : mainInventory.get(slot).getCount();
     }
 
     @NotNull

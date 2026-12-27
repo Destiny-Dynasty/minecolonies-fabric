@@ -1,7 +1,5 @@
 package com.minecolonies.coremod.client.gui;
 
-import com.google.common.collect.ImmutableCollection;
-import com.google.common.collect.ImmutableList;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.controls.Image;
 import com.ldtteam.blockui.controls.ItemIcon;
@@ -10,13 +8,8 @@ import com.ldtteam.blockui.views.ScrollingList;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
-import com.minecolonies.api.colony.requestsystem.request.IRequest;
-import com.minecolonies.api.colony.requestsystem.requestable.deliveryman.Delivery;
-import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.colony.workorders.IWorkOrderView;
 import com.minecolonies.api.tileentities.TileEntityRack;
-import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.Network;
@@ -29,11 +22,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import com.minecolonies.fabric.inventory.InvWrapper;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -69,7 +59,7 @@ public class WindowResourceList extends AbstractWindowSkeleton
      * List of resources needed.
      */
     @NotNull
-    private final List<BuildingBuilderResource> resources = new ArrayList<>();
+    private final BuilderResourceList resources = new BuilderResourceList((pane, index) -> updateResourcePane(index, pane), NOT_NEEDED, HAVE_ENOUGH, IN_DELIVERY, NEED_MORE, DONT_HAVE);
 
     /**
      * The position of the warehouse clicked on.
@@ -138,46 +128,41 @@ public class WindowResourceList extends AbstractWindowSkeleton
      */
     private void pullResourcesFromWarehouse()
     {
-        String currentWorkOrderHash = createWorkOrderHash();
-        if (!currentWorkOrderHash.equals(workOrderHash))
-        {
-            workOrderHash = currentWorkOrderHash;
-            warehouseSnapshot = new HashMap<>();
-        }
+        final String nextHash = createWorkOrderHash();
+        final boolean changed = !nextHash.equals(workOrderHash);
+        workOrderHash = nextHash;
+        if (changed) warehouseSnapshot.clear();
 
-        if (warehousePos != null)
+        final var warehouse = warehousePos == null ? null : builder.getColony().getBuilding(warehousePos);
+        final var current = builder.getColony().getBuilding(builder.getID());
+        if (warehouse != null && current instanceof BuildingBuilder.View && mc.level != null)
         {
-            warehouseSnapshot = new HashMap<>();
-
-            final IBuildingView newView = builder.getColony().getBuilding(builder.getID());
-            if (newView instanceof BuildingBuilder.View)
+            final var module = current.getModuleViewByType(BuildingResourcesModuleView.class);
+            final Map<String, Integer> totals = new HashMap<>();
+            boolean loaded = true;
+            for (final BlockPos container : warehouse.getContainerList())
             {
-                final BuildingResourcesModuleView moduleView = newView.getModuleViewByType(BuildingResourcesModuleView.class);
-
-                List<BlockPos> containers = builder.getColony().getBuilding(warehousePos).getContainerList();
-                for (BlockPos container : containers)
+                if (!mc.level.hasChunkAt(container))
                 {
-                    final BlockEntity rack = Minecraft.getInstance().level.getBlockEntity(container);
-                    if (rack instanceof TileEntityRack)
-                    {
-                        ((TileEntityRack) rack).getAllContent()
-                          .forEach((item, amount) -> {
-                              final int hashCode = item.getItemStack().hasTag() ? item.getItemStack().getTag().hashCode() : 0;
-                              final String key = item.getItemStack().getDescriptionId() + "-" + hashCode;
-                              if (!moduleView.getResources().containsKey(key))
-                              {
-                                  return;
-                              }
-
-                              int oldAmount = warehouseSnapshot.getOrDefault(key, 0);
-                              warehouseSnapshot.put(key, oldAmount + amount);
-                          });
-                    }
+                    loaded = false;
+                    break;
+                }
+                if (mc.level.getBlockEntity(container) instanceof TileEntityRack rack)
+                {
+                    rack.getAllContent().forEach((item, amount) -> {
+                        final var resource = module.find(item.getItemStack());
+                        if (resource != null) totals.merge(resource.getIdentifier(), amount, Integer::sum);
+                    });
                 }
             }
+            if (loaded && !totals.equals(warehouseSnapshot))
+            {
+                warehouseSnapshot = totals;
+                saveWarehouseSnapshotData();
+                return;
+            }
         }
-
-        saveWarehouseSnapshotData();
+        if (changed) saveWarehouseSnapshotData();
     }
 
     /**
@@ -185,88 +170,25 @@ public class WindowResourceList extends AbstractWindowSkeleton
      */
     private void pullResourcesFromHut()
     {
-        final IBuildingView newView = builder.getColony().getBuilding(builder.getID());
-        if (newView instanceof BuildingBuilder.View)
+        if (builder == null || mc.player == null) return;
+        final var current = builder.getColony().getBuilding(builder.getID());
+        if (!(current instanceof BuildingBuilder.View))
         {
-            final BuildingResourcesModuleView moduleView = newView.getModuleViewByType(BuildingResourcesModuleView.class);
-            final Inventory inventory = this.mc.player.getInventory();
-            final boolean isCreative = this.mc.player.isCreative();
-
-            final List<Delivery> deliveries = new ArrayList<>();
-            for (Map.Entry<Integer, Collection<IToken<?>>> entry : builder.getOpenRequestsByCitizen().entrySet())
-            {
-                addDeliveryRequestsToList(deliveries, ImmutableList.copyOf(entry.getValue()));
-            }
-
-            resources.clear();
-            resources.addAll(moduleView.getResources().values());
-
-            double supplied = 0;
-            double total = 0;
-            for (final BuildingBuilderResource resource : resources)
-            {
-                final int amountToSet;
-                if (isCreative)
-                {
-                    amountToSet = resource.getAmount();
-                }
-                else
-                {
-                    amountToSet =
-                      InventoryUtils.getItemCountInItemHandler(new InvWrapper(inventory),
-                        stack -> !ItemStackUtils.isEmpty(stack) && ItemStackUtils.compareItemStacksIgnoreStackSize(stack, resource.getItemStack()));
-                }
-
-                resource.setPlayerAmount(amountToSet);
-
-                resource.setAmountInDelivery(0);
-                for (final Delivery delivery : deliveries)
-                {
-                    if (ItemStackUtils.compareItemStacksIgnoreStackSize(resource.getItemStack(), delivery.getStack(), false, false))
-                    {
-                        resource.setAmountInDelivery(resource.getAmountInDelivery() + delivery.getStack().getCount());
-                    }
-                }
-                supplied += Math.min(resource.getAvailable(), resource.getAmount());
-
-                total += resource.getAmount();
-            }
-
-            if (total > 0)
-            {
-                findPaneOfTypeByID(LABEL_PROGRESS, Text.class).setText(Component.translatable("com.minecolonies.coremod.gui.progress.res",
-                  (int) ((supplied / total) * 100) + "%",
-                  moduleView.getProgress() + "%"));
-            }
-
-            resources.sort(new BuildingBuilderResource.ResourceComparator(NOT_NEEDED, HAVE_ENOUGH, IN_DELIVERY, NEED_MORE, DONT_HAVE));
+            close();
+            return;
         }
-    }
-
-    /**
-     * Adds the deliveries of the given tokens to the list
-     *
-     * @param requestList   list to add to
-     * @param tokensToCheck tokens to check
-     */
-    private void addDeliveryRequestsToList(final List<Delivery> requestList, final ImmutableCollection<IToken<?>> tokensToCheck)
-    {
-        for (final IToken<?> token : tokensToCheck)
+        final var moduleView = current.getModuleViewByType(BuildingResourcesModuleView.class);
+        if (!resources.update(moduleView, mc.player, current)) return;
+        long supplied = 0;
+        long total = 0;
+        for (final var resource : moduleView.getResources().values())
         {
-            final IRequest<?> request = builder.getColony().getRequestManager().getRequestForToken(token);
-            if (request != null)
-            {
-                if (request.getRequest() instanceof Delivery && ((Delivery) request.getRequest()).getTarget().getInDimensionLocation().equals(builder.getID()))
-                {
-                    requestList.add((Delivery) request.getRequest());
-                }
-
-                if (request.hasChildren())
-                {
-                    addDeliveryRequestsToList(requestList, request.getChildren());
-                }
-            }
+            supplied += Math.min(resource.getAvailable(), resource.getAmount());
+            total += resource.getAmount();
         }
+        findPaneOfTypeByID(LABEL_PROGRESS, Text.class).setText(Component.translatable("com.minecolonies.coremod.gui.progress.res",
+          (total == 0 ? 0 : supplied * 100 / total) + "%", moduleView.getProgress() + "%"));
+        findPaneOfTypeByID(LABEL_CONSTRUCTION_NAME, Text.class).setText(moduleView.getConstructionName());
     }
 
     /**
@@ -344,20 +266,7 @@ public class WindowResourceList extends AbstractWindowSkeleton
             close();
             return;
         }
-        resourceList.setDataProvider(new ScrollingList.DataProvider()
-        {
-            @Override
-            public int getElementCount()
-            {
-                return resources.size();
-            }
-
-            @Override
-            public void updateElement(final int index, @NotNull final Pane rowPane)
-            {
-                updateResourcePane(index, rowPane);
-            }
-        });
+        resources.bind(resourceList);
 
         final BuildingResourcesModuleView moduleView = builder.getModuleViewByType(BuildingResourcesModuleView.class);
 
@@ -386,8 +295,7 @@ public class WindowResourceList extends AbstractWindowSkeleton
         rowPane.findPaneOfTypeByID(IN_WAREHOUSE_ICON, Image.class).setVisible(false);
         rowPane.findPaneOfTypeByID(IN_WAREHOUSE_AMOUNT, Text.class).clearText();
 
-        int resourceHashcode = resource.getItemStack().hasTag() ? resource.getItemStack().getTag().hashCode() : 0;
-        int warehouseAmount = warehouseSnapshot.getOrDefault(resource.getItem().getDescriptionId() + "-" + resourceHashcode, 0);
+        final int warehouseAmount = warehouseSnapshot.getOrDefault(resource.getIdentifier(), 0);
 
         if (resource.getAmountInDelivery() > 0)
         {
@@ -397,7 +305,7 @@ public class WindowResourceList extends AbstractWindowSkeleton
         else if (warehouseAmount > 0)
         {
             rowPane.findPaneOfTypeByID(IN_WAREHOUSE_ICON, Image.class).setVisible(true);
-            rowPane.findPaneOfTypeByID(IN_DELIVERY_AMOUNT, Text.class).setText(Component.literal(String.valueOf(warehouseAmount)));
+            rowPane.findPaneOfTypeByID(IN_WAREHOUSE_AMOUNT, Text.class).setText(Component.literal(String.valueOf(warehouseAmount)));
         }
 
         switch (resource.getAvailabilityStatus())
@@ -440,17 +348,14 @@ public class WindowResourceList extends AbstractWindowSkeleton
         rowPane.findPaneOfTypeByID(RESOURCE_ID, Text.class).setText(Component.literal(Integer.toString(index)));
         rowPane.findPaneOfTypeByID(RESOURCE_QUANTITY_MISSING, Text.class).setText(Component.literal(Integer.toString(resource.getAmount() - resource.getAvailable())));
 
-        final ItemStack stack = new ItemStack(resource.getItem(), 1);
-        stack.setTag(resource.getItemStack().getTag());
+        final ItemStack stack = resource.getItemStack().copyWithCount(1);
         rowPane.findPaneOfTypeByID(RESOURCE_ICON, ItemIcon.class).setItem(stack);
     }
 
     @Override
     public void onUpdate()
     {
-        super.onUpdate();
-
         pullResourcesFromHut();
-        window.findPaneOfTypeByID(LIST_RESOURCES, ScrollingList.class).refreshElementPanes();
+        super.onUpdate();
     }
 }

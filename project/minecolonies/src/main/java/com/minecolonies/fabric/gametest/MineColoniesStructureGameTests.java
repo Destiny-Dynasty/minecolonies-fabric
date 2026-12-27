@@ -185,6 +185,9 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         final CompletableFuture<Blueprint> cancelled = new CompletableFuture<>();
         cancelled.cancel(false);
         final List<String> callbacks = new ArrayList<>();
+        final int[] failures = {0};
+        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(cancelled, level, bp -> callbacks.add("cancelled")),
+          () -> ++failures[0]);
         ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(slow, level, bp -> callbacks.add("slow")));
         ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(cancelled, level, bp -> callbacks.add("cancelled")));
         ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(CompletableFuture.completedFuture(plan()), level, bp -> {
@@ -197,6 +200,7 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
             slow.complete(plan());
         });
         helper.runAfterDelay(8, () -> {
+            helper.assertTrue(failures[0] == 1, "Cancelled plan did not release its owner exactly once");
             helper.assertTrue(callbacks.equals(List.of("ready", "nested", "slow")) && !Thread.currentThread().isInterrupted(),
               "A structure callback was duplicated, lost or interrupted the server");
             helper.succeed();

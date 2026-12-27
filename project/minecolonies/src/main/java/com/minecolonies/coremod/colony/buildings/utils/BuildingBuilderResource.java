@@ -15,6 +15,18 @@ import java.util.Map;
  */
 public class BuildingBuilderResource extends ItemStorage
 {
+    private String identifier;
+
+    void setIdentifier(final String identifier)
+    {
+        this.identifier = identifier;
+    }
+
+    public String getIdentifier()
+    {
+        return identifier;
+    }
+
     private int amountAvailable;
     private int amountPlayer;
 
@@ -126,9 +138,8 @@ public class BuildingBuilderResource extends ItemStorage
     @Override
     public boolean equals(final Object o)
     {
-        if (super.equals(o))
+        if (o instanceof BuildingBuilderResource that && super.equals(o))
         {
-            final BuildingBuilderResource that = (BuildingBuilderResource) o;
 
             return this.getAvailable() == that.getAvailable() && this.getPlayerAmount() == that.getPlayerAmount();
         }

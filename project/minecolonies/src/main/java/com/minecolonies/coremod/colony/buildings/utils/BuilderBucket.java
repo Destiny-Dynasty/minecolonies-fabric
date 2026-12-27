@@ -1,6 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.utils;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -11,7 +11,7 @@ public class BuilderBucket
     /**
      * The required resources (String identifier, and int count).
      */
-    final Map<String, Integer> requiredResources = new HashMap<>();
+    final Map<String, Integer> requiredResources = new LinkedHashMap<>();
 
     /**
      * The total accumulated stacks (required slots to hold this bucket.

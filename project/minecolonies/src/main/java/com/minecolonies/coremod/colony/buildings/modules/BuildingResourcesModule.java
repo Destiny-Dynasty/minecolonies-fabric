@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.modules;
 
+import com.minecolonies.coremod.colony.buildings.utils.BuilderMaterials;
 import com.google.common.collect.ImmutableList;
 import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.ICitizenData;
@@ -18,7 +19,6 @@ import com.minecolonies.coremod.colony.buildings.AbstractBuildingStructureBuilde
 import com.minecolonies.coremod.colony.buildings.utils.BuilderBucket;
 import com.minecolonies.coremod.colony.buildings.utils.BuildingBuilderResource;
 import com.minecolonies.coremod.colony.jobs.AbstractJobStructure;
-import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
 
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
@@ -41,12 +41,39 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
     /**
      * Contains all resources needed for a certain build.
      */
-    private Map<String, BuildingBuilderResource> neededResources = new LinkedHashMap<>();
+    private final BuilderMaterials materials = new BuilderMaterials();
+    private final Map<String, BuildingBuilderResource> neededResources = materials.view();
+    private final Map<String, Deque<BuilderBucket>> uses = new HashMap<>();
+    private int totalNeeded;
+
+    public int getTotalNeeded()
+    {
+        return totalNeeded;
+    }
+
+    public Collection<BuildingBuilderResource> getResourceView()
+    {
+        return neededResources.values();
+    }
+
+    @Nullable
+    public BuildingBuilderResource findResource(final ItemStack stack)
+    {
+        return materials.find(stack);
+    }
+
+    public int getRequiredInBucket(final ItemStack stack)
+    {
+        final var bucket = getRequiredResources();
+        if (bucket == null) return 0;
+        final var material = materials.find(stack);
+        return material == null ? 0 : bucket.getResourceMap().getOrDefault(material.getIdentifier(), 0);
+    }
 
     /**
      * The different possible buckets.
      */
-    private Deque<BuilderBucket> buckets = new ArrayDeque<>();
+    private final Deque<BuilderBucket> buckets = new ArrayDeque<>();
 
     /**
      * Total amount of stages.
@@ -76,19 +103,17 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
     @Override
     public void serializeToView(@NotNull final FriendlyByteBuf buf)
     {
-        updateAvailableResources();
+        final Set<ICitizenData> set = building.getAssignedCitizenSnapshot();
+        final ICitizenData data = set.isEmpty() ? null : set.iterator().next();
+        updateAvailableResources(data);
         buf.writeInt(neededResources.size());
-        double qty = 0;
         for (@NotNull final BuildingBuilderResource resource : neededResources.values())
         {
             buf.writeItem(resource.getItemStack());
             buf.writeInt(resource.getAvailable());
             buf.writeInt(resource.getAmount());
-            qty += resource.getAmount();
         }
 
-        final Set<ICitizenData> set = building.getAssignedCitizenSnapshot();
-        final ICitizenData data = set.isEmpty() ? null : set.iterator().next();
         if (data != null && data.getJob() instanceof AbstractJobStructure)
         {
             final AbstractJobStructure<?, ?> structureBuilderJob = (AbstractJobStructure<?, ?>) data.getJob();
@@ -96,7 +121,7 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
             if (workOrder != null)
             {
                 buf.writeComponent(workOrder.getDisplayName());
-                buf.writeDouble(workOrder.getAmountOfResources() == 0 ? 0 : qty / workOrder.getAmountOfResources());
+                buf.writeDouble(workOrder.getAmountOfResources() == 0 ? 0 : (double) totalNeeded / workOrder.getAmountOfResources());
                 buf.writeInt(totalStages);
                 buf.writeInt(currentStage);
                 return;
@@ -114,49 +139,22 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
      * <p>
      * which are needed for the build and in the structureBuilder's chest or inventory
      */
-    private void updateAvailableResources()
+    private void updateAvailableResources(@Nullable final ICitizenData data)
     {
-        final Set<ICitizenData> set = building.getAssignedCitizenSnapshot();
-        final ICitizenData data = set.isEmpty() ? null : set.iterator().next();
-        if (data == null)
+        if (neededResources.isEmpty()) return;
+        for (final var resource : neededResources.values()) resource.setAvailable(0);
+        if (data != null) materials.count(data.getInventory(), false);
+        materials.count(building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null), false);
+        if (data != null && data.getJob() instanceof IJobWithExternalWorkStations stations)
         {
-            return;
+            for (final IBuilding station : stations.getWorkStations())
+            {
+                if (station != null && station != building)
+                {
+                    materials.count(station.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null), false);
+                }
+            }
         }
-        data.getEntity().ifPresent(structureBuilder -> {
-            final InventoryCitizen structureBuilderInventory = data.getInventory();
-            if (structureBuilderInventory == null)
-            {
-                return;
-            }
-
-            for (@NotNull final Map.Entry<String, BuildingBuilderResource> entry : neededResources.entrySet())
-            {
-                final BuildingBuilderResource resource = entry.getValue();
-
-                resource.setAvailable(0);
-
-                if (structureBuilderInventory != null)
-                {
-                    resource.addAvailable(InventoryUtils.getItemCountInItemHandler(structureBuilderInventory,
-                      stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, resource.getItemStack(), true, true)));
-                }
-
-                if (building.getTileEntity() != null)
-                {
-                    resource.addAvailable(InventoryUtils.getItemCountInItemHandler(building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null),
-                      stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, resource.getItemStack(), true, true)));
-                }
-
-                if (data.getJob() instanceof IJobWithExternalWorkStations)
-                {
-                    for (final IBuilding station : ((IJobWithExternalWorkStations) data.getJob()).getWorkStations())
-                    {
-                        resource.addAvailable(InventoryUtils.getItemCountInItemHandler(station.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null),
-                          stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, resource.getItemStack(), true, true)));
-                    }
-                }
-            }
-        });
     }
 
     /**
@@ -177,8 +175,7 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
     @Nullable
     public BuilderBucket getRequiredResources()
     {
-        return (buckets.isEmpty() || ((AbstractBuildingStructureBuilder) building).getProgress() == null
-                  || ((AbstractBuildingStructureBuilder) building).getProgress().getB() == BuildingStructureHandler.Stage.CLEAR) ? null : buckets.getFirst();
+        return !buckets.isEmpty() && ((AbstractBuildingStructureBuilder) building).isCollectingMaterials() ? buckets.getFirst() : null;
     }
 
     /**
@@ -200,52 +197,53 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
      */
     public void addNeededResource(@Nullable final ItemStack res, final int amount)
     {
-        if (ItemStackUtils.isEmpty(res) || amount == 0)
-        {
-            return;
-        }
-        final int hashCode = res.hasTag() ? res.getTag().hashCode() : 0;
-        final String key = res.getDescriptionId() + "-" + hashCode;
-        BuildingBuilderResource resource = this.neededResources.get(key);
+        if (ItemStackUtils.isEmpty(res) || amount <= 0) return;
+
+        var resource = materials.find(res);
         if (resource == null)
         {
-            resource = new BuildingBuilderResource(res, amount);
+            resource = materials.add(res.copy(), amount, 0);
+            uses.put(resource.getIdentifier(), new ArrayDeque<>(1));
         }
         else
         {
             resource.setAmount(resource.getAmount() + amount);
         }
-        this.neededResources.put(key, resource);
+        totalNeeded += amount;
 
-        BuilderBucket last = buckets.isEmpty() ? null : buckets.removeLast();
-
-        final int stacks = (int) Math.ceil((double) amount / res.getMaxStackSize());
-        final int max = building.getAssignedCitizenSnapshot().iterator().next().getInventory().getSlots() - 9;
-
-        if (last == null || last.getTotalStacks() >= max || last.getTotalStacks() + stacks >= max)
+        final var workers = building.getAssignedCitizenSnapshot();
+        final var inventory = workers.isEmpty() ? null : workers.iterator().next().getInventory();
+        final int max = Math.max(1, (inventory == null ? InventoryCitizen.DEFAULT_INV_SIZE : inventory.getSlots()) - 9);
+        final String key = resource.getIdentifier();
+        final int stackSize = Math.max(1, res.getMaxStackSize());
+        int remaining = amount;
+        while (remaining > 0)
         {
-            if (last != null)
+            // An existing partial stack can still be filled when every slot is occupied.
+            BuilderBucket bucket = buckets.peekLast();
+            int current = bucket == null ? 0 : bucket.getResourceMap().getOrDefault(key, 0);
+            int used = stackCount(current, stackSize);
+            int capacity = bucket == null ? 0 : (max - bucket.getTotalStacks() + used) * stackSize - current;
+            if (capacity <= 0)
             {
-                buckets.add(last);
+                bucket = new BuilderBucket();
+                buckets.addLast(bucket);
+                current = 0;
+                used = 0;
+                capacity = max * stackSize;
             }
-            last = new BuilderBucket();
-
-            last.setTotalStacks(stacks);
-            last.addOrAdjustResource(key, amount);
-            buckets.add(last);
+            final int add = Math.min(remaining, capacity);
+            if (current == 0) uses.get(key).addLast(bucket);
+            bucket.setTotalStacks(bucket.getTotalStacks() + stackCount(current + add, stackSize) - used);
+            bucket.addOrAdjustResource(key, current + add);
+            remaining -= add;
         }
-        else
-        {
-            int currentQty = last.getResourceMap().getOrDefault(key, 0);
-            final int currentStacks = (int) Math.ceil((double) currentQty / res.getMaxStackSize());
-            final int newStacks = (int) Math.ceil((double) (currentQty + amount) / res.getMaxStackSize());
-            final Map<String, Integer> map = last.getResourceMap();
-            last.setTotalStacks(last.getTotalStacks() + newStacks - currentStacks);
-            last.addOrAdjustResource(key, currentQty + amount);
-            buckets.add(last);
-        }
+        markDirty();
+    }
 
-        this.markDirty();
+    private static int stackCount(final int count, final int stackSize)
+    {
+        return count <= 0 ? 0 : 1 + (count - 1) / stackSize;
     }
 
     /**
@@ -256,48 +254,39 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
      */
     public void reduceNeededResource(final ItemStack res, final int amount)
     {
-        final int hashCode = res.hasTag() ? res.getTag().hashCode() : 0;
-        final String name = res.getDescriptionId() + "-" + hashCode;
+        if (ItemStackUtils.isEmpty(res) || amount <= 0) return;
+        final var resource = materials.find(res);
+        if (resource == null) return;
 
-        final BuilderBucket last = buckets.isEmpty() ? null : getRequiredResources();
-
-        if (last != null)
+        final String key = resource.getIdentifier();
+        final var occupied = uses.get(key);
+        final int consumed = Math.min(resource.getAmount(), amount);
+        final int stackSize = Math.max(1, res.getMaxStackSize());
+        // Substitutions and out-of-order placements can consume a later bucket first.
+        int remaining = consumed;
+        while (remaining > 0 && !occupied.isEmpty())
         {
-            final Map<String, Integer> map = last.getResourceMap();
-            if (map.containsKey(name))
+            final BuilderBucket bucket = occupied.getFirst();
+            final int current = bucket.getResourceMap().getOrDefault(key, 0);
+            final int next = Math.max(0, current - remaining);
+            bucket.setTotalStacks(bucket.getTotalStacks() + stackCount(next, stackSize) - stackCount(current, stackSize));
+            if (next > 0) bucket.addOrAdjustResource(key, next);
+            else
             {
-                int qty = map.get(name) - amount;
-                if (qty > 0)
-                {
-                    last.addOrAdjustResource(name, map.get(name) - amount);
-                }
-                else
-                {
-                    last.removeResources(name);
-                }
+                bucket.removeResources(key);
+                occupied.removeFirst();
+                if (bucket.getResourceMap().isEmpty()) buckets.remove(bucket);
             }
-
-            if (map.isEmpty())
-            {
-                buckets.remove();
-            }
+            remaining -= current - next;
         }
-
-        int preAmount = 0;
-        if (this.neededResources.containsKey(name))
+        totalNeeded -= consumed;
+        resource.setAmount(resource.getAmount() - consumed);
+        if (resource.getAmount() == 0)
         {
-            preAmount = this.neededResources.get(name).getAmount();
+            uses.remove(key);
+            materials.remove(resource);
         }
-
-        if (preAmount - amount <= 0)
-        {
-            this.neededResources.remove(name);
-        }
-        else
-        {
-            this.neededResources.get(name).setAmount(preAmount - amount);
-        }
-        this.markDirty();
+        markDirty();
     }
 
     /**
@@ -305,7 +294,9 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
      */
     public void resetNeededResources()
     {
-        neededResources = new HashMap<>();
+        totalNeeded = 0;
+        materials.clear();
+        uses.clear();
         buckets.clear();
         this.markDirty();
     }
@@ -318,8 +309,7 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
      */
     public boolean requiresResourceForBuilding(final ItemStack stack)
     {
-        final int hashCode = stack.hasTag() ? stack.getTag().hashCode() : 0;
-        return neededResources.containsKey(stack.getDescriptionId() + "-" + hashCode);
+        return materials.find(stack) != null;
     }
 
     /**

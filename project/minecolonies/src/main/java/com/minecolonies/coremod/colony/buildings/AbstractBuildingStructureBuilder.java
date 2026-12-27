@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings;
 
+import net.minecraft.nbt.Tag;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.jobs.registry.JobEntry;
@@ -91,49 +92,24 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
     {
         if (inventory)
         {
-            final int hashCode = stack.hasTag() ? stack.getTag().hashCode() : 0;
-            final String key = stack.getDescriptionId() + "-" + hashCode;
-            if (getRequiredResources() != null && getRequiredResources().getResourceMap().containsKey(key))
+            final int required = getModule(BuildingModules.BUILDING_RESOURCES).getRequiredInBucket(stack);
+            if (required > 0)
             {
-                final int qtyToKeep = getRequiredResources().getResourceMap().get(key);
-                if (localAlreadyKept.contains(new ItemStorage(stack)))
+                for (final ItemStorage storage : localAlreadyKept)
                 {
-                    for (final ItemStorage storage : localAlreadyKept)
+                    if (ItemStackUtils.compareItemStacksIgnoreStackSize(stack, storage.getItemStack(),
+                      !storage.ignoreDamageValue(), !storage.ignoreNBT()))
                     {
-                        if (storage.equals(new ItemStorage(stack)))
-                        {
-                            if (storage.getAmount() >= qtyToKeep)
-                            {
-                                return stack.getCount();
-                            }
-                            final int kept = storage.getAmount();
-                            if (qtyToKeep >= kept + stack.getCount())
-                            {
-                                storage.setAmount(kept + stack.getCount());
-                                return 0;
-                            }
-                            else
-                            {
-                                storage.setAmount(qtyToKeep);
-                                return kept + stack.getCount() - qtyToKeep;
-                            }
-                        }
+                        final int keep = Math.min(stack.getCount(), Math.max(0, required - storage.getAmount()));
+                        storage.setAmount(storage.getAmount() + keep);
+                        return stack.getCount() - keep;
                     }
                 }
-                else
-                {
-                    if (qtyToKeep >= stack.getCount())
-                    {
-                        localAlreadyKept.add(new ItemStorage(stack));
-                        return 0;
-                    }
-                    else
-                    {
-                        localAlreadyKept.add(new ItemStorage(stack, qtyToKeep, false));
-                        return stack.getCount() - qtyToKeep;
-                    }
-                }
+                final int keep = Math.min(required, stack.getCount());
+                localAlreadyKept.add(new ItemStorage(stack, keep, false));
+                return stack.getCount() - keep;
             }
+
             if (checkIfShouldKeepTool(ToolType.PICKAXE, stack, localAlreadyKept)
                   || checkIfShouldKeepTool(ToolType.SHOVEL, stack, localAlreadyKept)
                   || checkIfShouldKeepTool(ToolType.AXE, stack, localAlreadyKept)
@@ -175,7 +151,7 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
     {
         final Map<Predicate<ItemStack>, net.minecraft.util.Tuple<Integer, Boolean>> toKeep = new HashMap<>(super.getRequiredItemsAndAmount());
 
-        for (final BuildingBuilderResource stack : getModule(BuildingModules.BUILDING_RESOURCES).getNeededResources().values())
+        for (final BuildingBuilderResource stack : getModule(BuildingModules.BUILDING_RESOURCES).getResourceView())
         {
             toKeep.put(itemstack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack.getItemStack(), itemstack, true, false),
               new net.minecraft.util.Tuple<>(stack.getAmount(), true));
@@ -200,26 +176,28 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
+        progressPos = null;
+        progressStage = null;
+        progressCounter = 0;
         if (compound.contains(TAG_PROGRESS_POS))
         {
-            progressPos = BlockPosUtil.read(compound, TAG_PROGRESS_POS);
-            progressStage = BuildingStructureHandler.Stage.values()[compound.getInt(TAG_PROGRESS_STAGE)];
+            final var stages = BuildingStructureHandler.Stage.values();
+            final int index = compound.getInt(TAG_PROGRESS_STAGE);
+            if (index >= 0 && index < stages.length)
+            {
+                progressPos = BlockPosUtil.read(compound, TAG_PROGRESS_POS);
+                progressStage = stages[index];
+            }
         }
-
-        if (compound.contains(TAG_FLUIDS_REMOVE))
+        fluidsToRemove.clear();
+        final ListTag levels = compound.getList(TAG_FLUIDS_REMOVE, Tag.TAG_COMPOUND);
+        for (int i = 0; i < levels.size(); ++i)
         {
-            fluidsToRemove.clear();
-            ListTag fluidsToRemove = (ListTag) compound.get(TAG_FLUIDS_REMOVE);
-            fluidsToRemove.forEach(fluidsRemove -> {
-                int y = ((CompoundTag) fluidsRemove).getInt(TAG_FLUIDS_REMOVE_Y);
-                ListTag positions = (ListTag) ((CompoundTag) fluidsRemove).get(TAG_FLUIDS_REMOVE_POSITIONS);
-                final List<BlockPos> fluids = new ArrayList<BlockPos>();
-                for (int i = 0; i < positions.size(); i++)
-                {
-                    fluids.add(BlockPosUtil.readFromListNBT(positions, i));
-                }
-                this.fluidsToRemove.put(y, fluids);
-            });
+            final CompoundTag level = levels.getCompound(i);
+            final ListTag positions = level.getList(TAG_FLUIDS_REMOVE_POSITIONS, Tag.TAG_COMPOUND);
+            final List<BlockPos> fluids = new ArrayList<>(positions.size());
+            for (int j = 0; j < positions.size(); ++j) fluids.add(BlockPosUtil.readFromListNBT(positions, j));
+            if (!fluids.isEmpty()) fluidsToRemove.put(level.getInt(TAG_FLUIDS_REMOVE_Y), fluids);
         }
     }
 
@@ -289,9 +267,7 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
      */
     public boolean hasResourceInBucket(final ItemStack stack)
     {
-        final int hashCode = stack.hasTag() ? stack.getTag().hashCode() : 0;
-        final String key = stack.getDescriptionId() + "-" + hashCode;
-        return getRequiredResources() != null && getRequiredResources().getResourceMap().containsKey(key);
+        return getModule(BuildingModules.BUILDING_RESOURCES).getRequiredInBucket(stack) > 0;
     }
 
     /**
@@ -351,7 +327,7 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
      */
     public void setProgressPos(final BlockPos blockPos, final BuildingStructureHandler.Stage stage)
     {
-        this.progressPos = blockPos;
+        this.progressPos = blockPos == null || stage == null ? null : blockPos.immutable();
         if (this.progressCounter > COUNT_TO_STORE_POS || blockPos == null || stage != progressStage)
         {
             this.markDirty();
@@ -362,6 +338,11 @@ public abstract class AbstractBuildingStructureBuilder extends AbstractBuilding
             this.progressCounter++;
         }
         this.progressStage = stage;
+    }
+
+    public boolean isCollectingMaterials()
+    {
+        return progressPos != null && progressStage != null && progressStage != BuildingStructureHandler.Stage.CLEAR;
     }
 
     /**
