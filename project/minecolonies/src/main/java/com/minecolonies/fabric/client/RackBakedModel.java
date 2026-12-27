@@ -80,14 +80,14 @@ public final class RackBakedModel extends ForwardingBakedModel
       final Supplier<RandomSource> random, final RenderContext context)
     {
         final RackType type = state.getValue(AbstractBlockMinecoloniesRack.VARIANT);
-        if ((type != RackType.FULL && type != RackType.FULLDOUBLE) || !(level.getBlockEntity(pos) instanceof TileEntityRack rack))
-        {
-            super.emitBlockQuads(level, state, pos, random, context);
-            return;
-        }
+        final Map<ResourceLocation, Block> contents = (type == RackType.FULL || type == RackType.FULLDOUBLE)
+          && level.getBlockEntity(pos) instanceof TileEntityRack rack
+          ? rack.getTextureData().getTexturedComponents() : Map.of();
 
-        final Map<ResourceLocation, Block> contents = rack.getTextureData().getTexturedComponents();
-        if (contents.isEmpty())
+        // A blueprint supplies its own RenderContext. Indigo's default implementation
+        // of emitBlockQuads casts that context to its private world renderer. Encode
+        // vanilla faces here even for empty racks and previews without a block entity.
+        if (contents.isEmpty() && !wrapped.isVanillaAdapter())
         {
             super.emitBlockQuads(level, state, pos, random, context);
             return;
@@ -95,7 +95,7 @@ public final class RackBakedModel extends ForwardingBakedModel
         final var renderer = RendererAccess.INSTANCE.getRenderer();
         if (renderer == null)
         {
-            super.emitBlockQuads(level, state, pos, random, context);
+            context.bakedModelConsumer().accept(wrapped, state);
             return;
         }
         final RenderMaterial standard = renderer.materialById(RenderMaterial.MATERIAL_STANDARD);
@@ -109,6 +109,14 @@ public final class RackBakedModel extends ForwardingBakedModel
 
     private void emit(final List<BakedQuad> quads, final Direction face, final Map<ResourceLocation, Block> contents, final QuadEmitter emitter, final RenderMaterial standard)
     {
+        if (contents.isEmpty())
+        {
+            for (int i = 0; i < quads.size(); ++i)
+            {
+                emitter.fromVanilla(quads.get(i), standard, face).emit();
+            }
+            return;
+        }
         for (int i = 0; i < quads.size(); ++i)
         {
             final BakedQuad quad = quads.get(i);
