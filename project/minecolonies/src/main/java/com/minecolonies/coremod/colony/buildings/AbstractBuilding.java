@@ -1502,25 +1502,17 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
      */
     private void addRequestToMaps(final int citizenId, @NotNull final IToken<?> requestToken, @NotNull final TypeToken<?> requested)
     {
-        if (!getOpenRequestsByRequestableType().containsKey(requested))
-        {
-            getOpenRequestsByRequestableType().put(requested, new ArrayList<>());
-        }
-        getOpenRequestsByRequestableType().get(requested).add(requestToken);
-
-        getCitizensByRequest().put(requestToken, citizenId);
-
-        if (!getOpenRequestsByCitizen().containsKey(citizenId))
-        {
-            getOpenRequestsByCitizen().put(citizenId, new ArrayList<>());
-        }
-        getOpenRequestsByCitizen().get(citizenId).add(requestToken);
+        final IRequestSystemBuildingDataStore data = getDataStore();
+        data.getOpenRequestsByRequestableType().computeIfAbsent(requested, key -> new ArrayList<>()).add(requestToken);
+        data.getCitizensByRequest().put(requestToken, citizenId);
+        data.getOpenRequestsByCitizen().computeIfAbsent(citizenId, key -> new ArrayList<>()).add(requestToken);
     }
 
     @Override
     public boolean hasWorkerOpenRequests(final int citizenId)
     {
-        return getOpenRequestsByCitizen().containsKey(citizenId) && !getOpenRequestsByCitizen().get(citizenId).isEmpty();
+        final Collection<IToken<?>> tokens = getOpenRequestsByCitizen().get(citizenId);
+        return tokens != null && !tokens.isEmpty();
     }
 
     @Override
@@ -1555,19 +1547,24 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public boolean hasOpenSyncRequest(@NotNull final ICitizenData citizen)
     {
-        if (!hasWorkerOpenRequests(citizen.getId()))
+        final IRequestSystemBuildingDataStore data = getDataStore();
+        final Collection<IToken<?>> tokens = data.getOpenRequestsByCitizen().get(citizen.getId());
+        if (tokens == null) return false;
+        for (final Iterator<IToken<?>> it = tokens.iterator(); it.hasNext(); )
         {
-            return false;
-        }
-
-        for (final IToken<?> token : getOpenRequestsByCitizen().get(citizen.getId()))
-        {
-            if (!citizen.isRequestAsync(token))
+            final IToken<?> token = it.next();
+            if (colony.getRequestManager().getRequestForToken(token) == null)
             {
-                return true;
+                // Old saves may contain a token after its request was removed.
+                it.remove();
+                data.getCitizensByRequest().remove(token);
+                data.getOpenRequestsByRequestableType().values().removeIf(entries -> entries.remove(token) && entries.isEmpty());
+                citizen.onRequestCancelled(token);
+                markDirty();
             }
+            else if (!citizen.isRequestAsync(token)) return true;
         }
-
+        if (tokens.isEmpty()) data.getOpenRequestsByCitizen().remove(citizen.getId());
         return false;
     }
 
@@ -1676,25 +1673,19 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public boolean hasCitizenCompletedRequests(@NotNull final ICitizenData data)
     {
-        return getCompletedRequestsByCitizen().containsKey(data.getId()) && !getCompletedRequestsByCitizen().get(data.getId()).isEmpty();
+        final Collection<IToken<?>> tokens = getCompletedRequestsByCitizen().get(data.getId());
+        return tokens != null && !tokens.isEmpty();
     }
 
     @Override
     public boolean hasCitizenCompletedRequestsToPickup(@NotNull final ICitizenData data)
     {
-        if (!getCompletedRequestsByCitizen().containsKey(data.getId()))
+        final Collection<IToken<?>> tokens = getCompletedRequestsByCitizen().get(data.getId());
+        if (tokens == null) return false;
+        for (final IToken<?> token : tokens)
         {
-            return false;
+            if (!data.isRequestAsync(token)) return true;
         }
-
-        for (IToken<?> token : getCompletedRequestsByCitizen().get(data.getId()))
-        {
-            if (!data.isRequestAsync(token))
-            {
-                return true;
-            }
-        }
-
         return false;
     }
 
@@ -1711,7 +1702,8 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
         for (final Iterator<IToken<?>> iterator = tokens.iterator(); iterator.hasNext();)
         {
-            final IRequest<?> request = colony.getRequestManager().getRequestForToken(iterator.next());
+            final IToken<?> token = iterator.next();
+            final IRequest<?> request = colony.getRequestManager().getRequestForToken(token);
             if (request != null)
             {
                 requests.add(request);
@@ -1719,6 +1711,8 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             else
             {
                 iterator.remove();
+                data.onRequestCancelled(token);
+                markDirty();
             }
         }
         if (tokens.isEmpty())
@@ -1756,46 +1750,38 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public void markRequestAsAccepted(@NotNull final ICitizenData data, @NotNull final IToken<?> token)
     {
-        if (!getCompletedRequestsByCitizen().containsKey(data.getId()) || !getCompletedRequestsByCitizen().get(data.getId()).contains(token))
+        final var completed = getCompletedRequestsByCitizen();
+        final Collection<IToken<?>> tokens = completed.get(data.getId());
+        if (tokens == null || !tokens.remove(token))
         {
-            throw new IllegalArgumentException("The given token " + token + " is not known as a completed request waiting for acceptance by the citizen.");
+            throw new IllegalArgumentException("No completed request waiting for acceptance: " + token);
         }
-
-        getCompletedRequestsByCitizen().get(data.getId()).remove(token);
-        if (getCompletedRequestsByCitizen().get(data.getId()).isEmpty())
+        if (tokens.isEmpty()) completed.remove(data.getId());
+        if (data.getJob() != null) data.getJob().getAsyncRequests().remove(token);
+        if (colony.getRequestManager().getRequestForToken(token) != null)
         {
-            getCompletedRequestsByCitizen().remove(data.getId());
+            colony.getRequestManager().updateRequestState(token, RequestState.RECEIVED);
         }
-
-        colony.getRequestManager().updateRequestState(token, RequestState.RECEIVED);
         markDirty();
     }
 
     @Override
     public void cancelAllRequestsOfCitizen(@NotNull final ICitizenData data)
     {
-        getOpenRequests(data.getId()).forEach(request ->
+        final IRequestManager manager = colony.getRequestManager();
+        for (final IRequest<?> request : getOpenRequests(data.getId()))
         {
-            colony.getRequestManager().updateRequestState(request.getId(), RequestState.CANCELLED);
-
-            if (getOpenRequestsByRequestableType().containsKey(TypeToken.of(request.getRequest().getClass())))
-            {
-                getOpenRequestsByRequestableType().get(TypeToken.of(request.getRequest().getClass())).remove(request.getId());
-                if (getOpenRequestsByRequestableType().get(TypeToken.of(request.getRequest().getClass())).isEmpty())
-                {
-                    getOpenRequestsByRequestableType().remove(TypeToken.of(request.getRequest().getClass()));
-                }
-            }
-
-            getCitizensByRequest().remove(request.getId());
-        });
-
-        getCompletedRequests(data).forEach(request -> colony.getRequestManager().updateRequestState(request.getId(), RequestState.RECEIVED));
-
+            if (manager.getRequestForToken(request.getId()) != null) manager.updateRequestState(request.getId(), RequestState.CANCELLED);
+            removeOpenRequest(request);
+            data.onRequestCancelled(request.getId());
+        }
+        for (final IRequest<?> request : getCompletedRequests(data))
+        {
+            if (manager.getRequestForToken(request.getId()) != null) manager.updateRequestState(request.getId(), RequestState.RECEIVED);
+            data.onRequestCancelled(request.getId());
+        }
         getOpenRequestsByCitizen().remove(data.getId());
-
         getCompletedRequestsByCitizen().remove(data.getId());
-
         markDirty();
     }
 
@@ -2051,75 +2037,51 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public void onRequestedRequestComplete(@NotNull final IRequestManager manager, @NotNull final IRequest<?> request)
     {
-        if (!getCitizensByRequest().containsKey(request.getId()))
+        final Integer citizen = removeOpenRequest(request);
+        if (citizen == null) return;
+        if (citizen >= 0)
         {
-            return;
-        }
-
-        final int citizenThatRequested = getCitizensByRequest().remove(request.getId());
-
-        if (getOpenRequestsByCitizen().containsKey(citizenThatRequested))
-        {
-            getOpenRequestsByCitizen().get(citizenThatRequested).remove(request.getId());
-            if (getOpenRequestsByCitizen().get(citizenThatRequested).isEmpty())
-            {
-                getOpenRequestsByCitizen().remove(citizenThatRequested);
-            }
-        }
-
-        getOpenRequestsByRequestableType().get(TypeToken.of(request.getRequest().getClass())).remove(request.getId());
-
-        if (getOpenRequestsByRequestableType().get(TypeToken.of(request.getRequest().getClass())).isEmpty())
-        {
-            getOpenRequestsByRequestableType().remove(TypeToken.of(request.getRequest().getClass()));
-        }
-
-        if (citizenThatRequested >= 0)
-        {
-            getCompletedRequestsByCitizen().computeIfAbsent(citizenThatRequested, ArrayList::new).add(request.getId());
+            // The integer map key is an id, not a capacity hint.
+            getCompletedRequestsByCitizen().computeIfAbsent(citizen, ignored -> new ArrayList<>(1)).add(request.getId());
         }
         else
         {
             colony.getRequestManager().updateRequestState(request.getId(), RequestState.RECEIVED);
         }
-
         markDirty();
+    }
+
+    @Nullable
+    private Integer removeOpenRequest(final IRequest<?> request)
+    {
+        final IRequestSystemBuildingDataStore data = getDataStore();
+        final IToken<?> token = request.getId();
+        final Integer citizen = data.getCitizensByRequest().remove(token);
+        if (citizen == null) return null;
+        final Collection<IToken<?>> worker = data.getOpenRequestsByCitizen().get(citizen);
+        if (worker != null)
+        {
+            worker.remove(token);
+            if (worker.isEmpty()) data.getOpenRequestsByCitizen().remove(citizen);
+        }
+        final TypeToken<?> type = request.getType();
+        final Collection<IToken<?>> group = data.getOpenRequestsByRequestableType().get(type);
+        if (group != null)
+        {
+            group.remove(token);
+            if (group.isEmpty()) data.getOpenRequestsByRequestableType().remove(type);
+        }
+        return citizen;
     }
 
     @Override
     public void onRequestedRequestCancelled(@NotNull final IRequestManager manager, @NotNull final IRequest<?> request)
     {
-        final Integer citizenThatRequested = getCitizensByRequest().remove(request.getId());
-        if (citizenThatRequested == null)
+        final Integer citizen = removeOpenRequest(request);
+        if (citizen != null && citizen >= 0)
         {
-            markDirty();
-            return;
-        }
-
-        final Map<Integer, Collection<IToken<?>>> openRequestsByCitizen = getOpenRequestsByCitizen();
-        final Collection<IToken<?>> byCitizenList = openRequestsByCitizen.get(citizenThatRequested);
-        if (byCitizenList != null)
-        {
-            byCitizenList.remove(request.getId());
-            if (byCitizenList.isEmpty())
-            {
-                openRequestsByCitizen.remove(citizenThatRequested);
-            }
-        }
-
-        if (getOpenRequestsByRequestableType().containsKey(TypeToken.of(request.getRequest().getClass())))
-        {
-            getOpenRequestsByRequestableType().get(TypeToken.of(request.getRequest().getClass())).remove(request.getId());
-            if (getOpenRequestsByRequestableType().get(TypeToken.of(request.getRequest().getClass())).isEmpty())
-            {
-                getOpenRequestsByRequestableType().remove(TypeToken.of(request.getRequest().getClass()));
-            }
-        }
-
-        //Check if the citizen did not die.
-        if (colony.getCitizenManager().getCivilian(citizenThatRequested) != null)
-        {
-            colony.getCitizenManager().getCivilian(citizenThatRequested).onRequestCancelled(request.getId());
+            final ICitizenData worker = colony.getCitizenManager().getCivilian(citizen);
+            if (worker != null) worker.onRequestCancelled(request.getId());
         }
         markDirty();
     }
@@ -2140,6 +2102,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         }
 
         final ICitizenData citizenData = colony.getCitizenManager().getCivilian(citizenId);
+        if (citizenData == null) return Component.translatable(getBuildingDisplayName());
         if (citizenData.getJob() == null)
         {
             return Component.literal(citizenData.getName());

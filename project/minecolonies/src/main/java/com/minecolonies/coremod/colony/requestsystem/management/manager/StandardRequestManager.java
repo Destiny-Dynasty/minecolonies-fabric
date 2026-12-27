@@ -100,7 +100,7 @@ public class StandardRequestManager implements IStandardRequestManager
     private final IResolverHandler resolverHandler = new ResolverHandler(this);
 
     @NotNull
-    private final IRequestHandler requestHandler = new RequestHandler(this);
+    private final RequestHandler requestHandler = new RequestHandler(this);
 
     @NotNull
     private final IProviderHandler providerHandler = new ProviderHandler(this);
@@ -121,6 +121,7 @@ public class StandardRequestManager implements IStandardRequestManager
 
     private void setup()
     {
+        requestHandler.invalidateResolverPlans();
         dataStoreManager = StandardFactoryController.getInstance().getNewInstance(TypeConstants.DATA_STORE_MANAGER);
         enableLogging = IMinecoloniesAPI.getInstance().getConfig().getCommon().rsEnableDebugLogging.get();
 
@@ -453,6 +454,7 @@ public class StandardRequestManager implements IStandardRequestManager
     @Override
     public void deserializeNBT(final CompoundTag nbt)
     {
+        requestHandler.invalidateResolverPlans();
         executeDeserializationStepOrMarkForUpdate(nbt,
           NBT_VERSION,
           CompoundTag::getInt,
@@ -519,6 +521,7 @@ public class StandardRequestManager implements IStandardRequestManager
     @Override
     public void deserialize(IFactoryController controller, FriendlyByteBuf buffer)
     {
+        requestHandler.invalidateResolverPlans();
         version = buffer.readInt();
         dataStoreManager = controller.deserialize(buffer);
         requestIdentitiesDataStoreId = controller.deserialize(buffer);

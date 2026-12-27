@@ -22,7 +22,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.*;
 import java.util.stream.Collectors;
 
-import static com.minecolonies.api.util.constant.Suppression.RAWTYPES;
 import static com.minecolonies.api.util.constant.Suppression.UNCHECKED;
 
 /**
@@ -32,6 +31,46 @@ public class RequestHandler implements IRequestHandler
 {
 
     private final IStandardRequestManager manager;
+
+    /** The ordered registry is stable between building changes. Suitability and availability never are. */
+    private final Map<Class<?>, ResolverPlan> plans = new HashMap<>();
+
+    private record ResolverPlan(Set<TypeToken<?>> types, List<IRequestResolver<?>> resolvers) {}
+
+    public void invalidateResolverPlans()
+    {
+        plans.clear();
+    }
+
+    private List<IRequestResolver<?>> candidates(final IRequest<?> request)
+    {
+        final Class<?> kind = request.getRequest().getClass();
+        final Set<TypeToken<?>> types = request.getSuperClasses();
+        final ResolverPlan previous = plans.get(kind);
+        if (previous != null && previous.types() == types) return previous.resolvers();
+
+        final var assignments = manager.getRequestableTypeRequestResolverAssignmentDataStore().getAssignments();
+        final var registered = manager.getRequestResolverIdentitiesDataStore().getIdentities();
+        final List<IRequestResolver<?>> found = new ArrayList<>();
+        final Set<IToken<?>> seen = new HashSet<>();
+        // Each resolver is indexed under its concrete request type and every
+        // parent. Only collect it from the exact bucket, in request type order.
+        for (final TypeToken<?> type : types)
+        {
+            final Collection<IToken<?>> tokens = assignments.get(type);
+            if (tokens == null) continue;
+            for (final IToken<?> token : tokens)
+            {
+                final IRequestResolver<?> resolver = registered.get(token);
+                if (resolver != null && type.equals(resolver.getRequestType()) && seen.add(token)) found.add(resolver);
+            }
+        }
+        // Stable sort keeps the existing type tie-break and registration order.
+        found.sort((first, second) -> Integer.compare(second.getPriority(), first.getPriority()));
+        final ResolverPlan plan = new ResolverPlan(types, List.copyOf(found));
+        plans.put(kind, plan);
+        return plan.resolvers();
+    }
 
     public RequestHandler(final IStandardRequestManager manager) {this.manager = manager;}
 
@@ -122,98 +161,42 @@ public class RequestHandler implements IRequestHandler
     @SuppressWarnings(UNCHECKED)
     public IToken<?> assignRequestDefault(final IRequest<?> request, final Collection<IToken<?>> resolverTokenBlackList)
     {
-        //Check if the request is registered
         getRequest(request.getId());
-
         if (manager.isRequestLoggingEnabled()) manager.log("Starting resolver assignment search for request: " + request);
-
         request.setState(new WrappedStaticStateRequestManager(manager), RequestState.ASSIGNING);
-
-        final Set<TypeToken<?>> requestTypes = request.getSuperClasses();
-
-        final List<TypeToken<?>> typeIndexList = new LinkedList<>(requestTypes);
-
-        List<IRequestResolver<? extends IRequestable>> resolverList = new ArrayList<>();
-        for (final TypeToken<?> requestTypeToken : requestTypes)
+        final List<IRequestResolver<?>> choices = candidates(request);
+        final var assigning = new WrappedBlacklistAssignmentRequestManager(manager, resolverTokenBlackList);
+        for (int start = 0, end; start < choices.size(); start = end)
         {
-            final Collection<IToken<?>> resolverTokens = manager.getRequestableTypeRequestResolverAssignmentDataStore()
-              .getAssignments()
-              .get(requestTypeToken);
+            final IRequestResolver<?> first = choices.get(start);
+            end = start + 1;
+            while (end < choices.size() && choices.get(end).getClass() == first.getClass()
+                && choices.get(end).getPriority() == first.getPriority()) ++end;
 
-            if (resolverTokens == null)
+            // attemptResolveRequest can create child orders. Rank equivalent
+            // suppliers first so that only a selected supplier creates them.
+            final long[] ranked = end - start > 1 ? new long[end - start] : null;
+            int count = 0;
+            for (int i = start; i < end; ++i)
             {
-                continue;
-            }
-
-            for (IToken<?> iToken : resolverTokens)
-            {
-                final IRequestResolver<? extends IRequestable> iRequestResolver = manager.getResolverHandler().getResolver(iToken);
-                if (requestTypes.contains(iRequestResolver.getRequestType()))
+                final IRequestResolver resolver = choices.get(i);
+                if (resolverTokenBlackList.contains(resolver.getId()) || manager.getResolverHandler().isBeingRemoved(resolver.getId())
+                    || !resolver.canResolveRequest(manager, request)) continue;
+                if (ranked != null)
                 {
-                    resolverList.add(iRequestResolver);
+                    // Signed metric first, registration order in the low bits.
+                    ranked[count] = ((long) resolver.getSuitabilityMetric(request) << 32) | i;
                 }
+                ++count;
+            }
+            if (count > 1) Arrays.sort(ranked, 0, count);
+            for (int i = 0; i < count; ++i)
+            {
+                final IRequestResolver resolver = ranked == null ? first : choices.get((int) ranked[i]);
+                final List<IToken<?>> children = resolver.attemptResolveRequest(assigning, request);
+                if (children != null) return resolve(request, resolver, resolverTokenBlackList, children);
             }
         }
-
-        resolverList.sort(Comparator.comparingInt((IRequestResolver<?> r) -> -1 * r.getPriority())
-          .thenComparingInt((IRequestResolver<?> r) -> typeIndexList.indexOf(r.getRequestType())));
-
-        final Set<IRequestResolver<?>> resolvers = new LinkedHashSet<>(resolverList);
-
-        IRequestResolver previousResolver = null;
-        int previousMetric = Integer.MAX_VALUE;
-        @Nullable List<IToken<?>> attemptResult = null;
-        for (@SuppressWarnings(RAWTYPES) final IRequestResolver resolver : resolvers)
-        {
-            //Skip when the resolver is in the blacklist.
-            if (resolverTokenBlackList.contains(resolver.getId()) || manager.getResolverHandler().isBeingRemoved(resolver.getId()))
-            {
-                continue;
-            }
-
-            if (previousResolver != null && !previousResolver.getClass().equals(resolver.getClass()))
-            {
-                break;
-            }
-
-            //Skip if preliminary check fails
-            if (!resolver.canResolveRequest(manager, request))
-            {
-                continue;
-            }
-
-            if (previousResolver == null)
-            {
-                //Skip if attempt failed (aka attemptResult == null)
-                attemptResult = resolver.attemptResolveRequest(new WrappedBlacklistAssignmentRequestManager(manager, resolverTokenBlackList), request);
-                if (attemptResult != null)
-                {
-                    previousResolver = resolver;
-                    previousMetric = resolver.getSuitabilityMetric(request);
-                }
-            }
-            else
-            {
-                final int currentResolverMetric = resolver.getSuitabilityMetric(request);
-                if (currentResolverMetric < previousMetric)
-                {
-                    @Nullable List<IToken<?>> tempAttemptResolveRequest =
-                      resolver.attemptResolveRequest(new WrappedBlacklistAssignmentRequestManager(manager, resolverTokenBlackList), request);
-                    if (tempAttemptResolveRequest != null)
-                    {
-                        previousResolver = resolver;
-                        previousMetric = resolver.getSuitabilityMetric(request);
-                        attemptResult = tempAttemptResolveRequest;
-                    }
-                }
-            }
-        }
-
-        if (previousResolver != null)
-        {
-            return resolve(request, previousResolver, resolverTokenBlackList, attemptResult);
-        }
-
         return null;
     }
 
@@ -250,9 +233,8 @@ public class RequestHandler implements IRequestHandler
         for (final IToken<?> childRequestToken :
           attemptResult)
         {
-            final IRequest<?> childRequest = manager.getRequestHandler().getRequest(childRequestToken);
-
-            if (!isAssigned(childRequestToken))
+            final IRequest<?> childRequest = getRequestOrNull(childRequestToken);
+            if (childRequest != null && !isAssigned(childRequestToken))
             {
                 assignRequest(childRequest, resolverTokenBlackList);
             }
@@ -290,14 +272,7 @@ public class RequestHandler implements IRequestHandler
         final IRequestResolver currentlyAssignedResolver = manager.getResolverForRequest(request.getId());
         currentlyAssignedResolver.onAssignedRequestBeingCancelled(new WrappedStaticStateRequestManager(manager), request);
 
-        if (manager.getRequestResolverRequestAssignmentDataStore().getAssignments().containsKey(currentlyAssignedResolver.getId()))
-        {
-            manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(currentlyAssignedResolver.getId()).remove(request.getId());
-            if (manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(currentlyAssignedResolver.getId()).isEmpty())
-            {
-                manager.getRequestResolverRequestAssignmentDataStore().getAssignments().remove(currentlyAssignedResolver.getId());
-            }
-        }
+        manager.getRequestResolverRequestAssignmentDataStore().unassign(currentlyAssignedResolver.getId(), request.getId());
 
         currentlyAssignedResolver.onAssignedRequestCancelled(new WrappedStaticStateRequestManager(manager), request);
 
@@ -333,61 +308,40 @@ public class RequestHandler implements IRequestHandler
         //Assign the followup to the parent as a child so that processing is still halted.
         if (followupRequests != null && !followupRequests.isEmpty())
         {
-            followupRequests.forEach(followupRequest -> request.addChild(followupRequest.getId()));
-            followupRequests.forEach(followupRequest -> followupRequest.setParent(request.getId()));
+            for (final IRequest<?> child : followupRequests)
+            {
+                request.addChild(child.getId());
+                child.setParent(token);
+            }
+            for (final IRequest<?> child : followupRequests)
+            {
+                if (getRequestOrNull(child.getId()) == child && !isAssigned(child.getId())) assignRequest(child);
+            }
         }
 
-        //Assign the followup request if need be
-        if (followupRequests != null && !followupRequests.isEmpty() &&
-              followupRequests.stream().anyMatch(followupRequest -> !isAssigned(followupRequest.getId())))
+        // A child may have completed synchronously and already notified the parent.
+        if (getRequestOrNull(token) == request && request.getState() == RequestState.FOLLOWUP_IN_PROGRESS && !request.hasChildren())
         {
-            followupRequests.stream()
-              .filter(followupRequest -> !isAssigned(followupRequest.getId()))
-              .forEach(this::assignRequest);
-        }
-
-        //All follow ups resolved immediately or none where present.
-        if (!request.hasChildren())
-        {
-            manager.updateRequestState(request.getId(), RequestState.COMPLETED);
+            manager.updateRequestState(token, RequestState.COMPLETED);
         }
     }
 
-    /**
-     * Method used to handle the successful resolving of a request.
-     *
-     * @param token The token of the request that got finished successfully.
-     */
     @Override
     public void onRequestCompleted(final IToken<?> token)
     {
         final IRequest<?> request = getRequest(token);
-
         request.getRequester().onRequestedRequestComplete(manager, request);
+        if (!request.hasParent()) return;
 
-        //Check if the request has a parent, and if resolving of the parent is needed.
-        if (request.hasParent())
+        final IRequest<?> parent = getRequestOrNull(request.getParent());
+        request.setParent(null);
+        if (getRequestOrNull(token) == request) manager.updateRequestState(token, RequestState.RECEIVED);
+        if (parent == null || parent == request || !parent.getChildren().contains(token)) return;
+        parent.removeChild(token);
+        if (!parent.hasChildren() && getRequestOrNull(parent.getId()) == parent)
         {
-            final IRequest<?> parentRequest = getRequest(request.getParent());
-
-            manager.updateRequestState(request.getId(), RequestState.RECEIVED);
-            parentRequest.removeChild(request.getId());
-
-            request.setParent(null);
-
-            if (!parentRequest.hasChildren())
-            {
-                //Normal processing still running, we received all dependencies, resolve parent request.
-                if (parentRequest.getState() == RequestState.IN_PROGRESS)
-                {
-                    resolveRequest(parentRequest);
-                }
-                //Follow up processing is running, we completed all followups, complete the parent request.
-                else if (parentRequest.getState() == RequestState.FOLLOWUP_IN_PROGRESS)
-                {
-                    manager.updateRequestState(parentRequest.getId(), RequestState.COMPLETED);
-                }
-            }
+            if (parent.getState() == RequestState.IN_PROGRESS) resolveRequest(parent);
+            else if (parent.getState() == RequestState.FOLLOWUP_IN_PROGRESS) manager.updateRequestState(parent.getId(), RequestState.COMPLETED);
         }
     }
 
@@ -518,14 +472,7 @@ public class RequestHandler implements IRequestHandler
             resolver = manager.getResolverForRequest(request.getId());
             resolver.onAssignedRequestBeingCancelled(new WrappedStaticStateRequestManager(manager), request);
 
-            if (manager.getRequestResolverRequestAssignmentDataStore().getAssignments().containsKey(resolver.getId()))
-            {
-                manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).remove(request.getId());
-                if (manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).isEmpty())
-                {
-                    manager.getRequestResolverRequestAssignmentDataStore().getAssignments().remove(resolver.getId());
-                }
-            }
+            manager.getRequestResolverRequestAssignmentDataStore().unassign(resolver.getId(), request.getId());
         }
 
         if (request.hasParent())
@@ -584,19 +531,10 @@ public class RequestHandler implements IRequestHandler
     @Override
     public void cleanRequestData(final IToken<?> token)
     {
-        if (manager.isRequestLoggingEnabled()) manager.log("Removing " + token + " from the Manager as it has been completed and its package has been received by the requester.");
-        getRequest(token);
-
-        if (isAssigned(token))
-        {
-            final IRequestResolver<?> resolver = manager.getResolverHandler().getResolverForRequest(token);
-            manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).remove(token);
-            if (manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).isEmpty())
-            {
-                manager.getRequestResolverRequestAssignmentDataStore().getAssignments().remove(resolver.getId());
-            }
-        }
-
+        if (manager.isRequestLoggingEnabled()) manager.log("Removing completed request " + token);
+        final var assignments = manager.getRequestResolverRequestAssignmentDataStore();
+        final IToken<?> resolver = assignments.getAssignmentForValue(token);
+        if (resolver != null) assignments.unassign(resolver, token);
         manager.getRequestIdentitiesDataStore().getIdentities().remove(token);
     }
 

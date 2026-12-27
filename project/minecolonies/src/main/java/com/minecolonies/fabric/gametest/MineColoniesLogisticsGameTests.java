@@ -1,5 +1,15 @@
 package com.minecolonies.fabric.gametest;
 
+import java.util.HashSet;
+import net.minecraft.core.BlockPos;
+import com.minecolonies.coremod.colony.IColonyManagerCapability;
+import com.minecolonies.api.colony.requestsystem.requestable.deliveryman.Delivery;
+import com.minecolonies.api.colony.requestsystem.requestable.IRequestable;
+import com.minecolonies.api.colony.requestsystem.request.RequestState;
+import com.minecolonies.api.colony.requestsystem.request.IRequest;
+import com.minecolonies.coremod.colony.requestsystem.resolvers.StandardPlayerRequestResolver;
+import com.minecolonies.coremod.colony.requestsystem.data.StandardRequestResolverRequestAssignmentDataStore;
+import com.minecolonies.coremod.colony.requestsystem.management.manager.StandardRequestManager;
 import net.minecraft.core.Direction;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.WorldlyContainer;
@@ -356,6 +366,155 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
         helper.assertTrue(InventoryUtils.moveItemStacksWithPossibleSwap(target, List.of(store), deliveries, s -> false)
             && store.getStackInSlot(0).getCount() == 5 && store.getStackInSlot(1).isEmpty()
             && InventoryUtils.containsDeliveries(deliveries, List.of(target)), "Handed over the wrong tagged stack");
+        helper.succeed();
+    }
+
+    private static final class Supplier extends StandardPlayerRequestResolver
+    {
+        private final int distance;
+        private int attempts;
+        private boolean eligible = true;
+        private boolean deny;
+        private boolean child;
+        private boolean failRemoval;
+
+        private Supplier(final StaticLocation location, final int distance)
+        {
+            super(location, StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN));
+            this.distance = distance;
+        }
+
+        @Override public int getPriority() { return 10000; }
+        @Override public int getSuitabilityMetric(final IRequest<? extends IRequestable> request) { return distance; }
+        @Override public boolean canResolveRequest(final IRequestManager manager, final IRequest<?> request)
+        {
+            return eligible && !(request.getRequester() instanceof Supplier);
+        }
+
+        @Override
+        public List<IToken<?>> attemptResolveRequest(final IRequestManager manager, final IRequest<?> request)
+        {
+            ++attempts;
+            if (deny) return null;
+            if (!child) return List.of();
+            return List.of(manager.createRequest(this, new Delivery(getLocation(), getLocation(), new ItemStack(Items.DIRT), 1)));
+        }
+
+        @Override public void resolveRequest(final IRequestManager manager, final IRequest<?> request) {}
+
+        @Override
+        public void onAssignedRequestBeingCancelled(final IRequestManager manager, final IRequest<?> request)
+        {
+            if (failRemoval) throw new IllegalStateException("Intentional removal failure");
+            super.onAssignedRequestBeingCancelled(manager, request);
+        }
+    }
+
+    private static StandardRequestManager isolatedManager(final GameTestHelper helper)
+    {
+        final var colony = new IColonyManagerCapability.Impl().createColony(helper.getLevel(), helper.absolutePos(BlockPos.ZERO));
+        return (StandardRequestManager) colony.getRequestManager();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void onlySelectedSupplierCreatesChildOrders(final GameTestHelper helper)
+    {
+        final StandardRequestManager manager = isolatedManager(helper);
+        final var handlers = manager.getResolverHandler();
+        final StaticLocation origin = new StaticLocation(helper.absolutePos(BlockPos.ZERO), helper.getLevel().dimension());
+        final Supplier far = new Supplier(origin, 10);
+        final Supplier near = new Supplier(origin, 1);
+        final Supplier equalDistance = new Supplier(origin, 1);
+        far.child = near.child = equalDistance.child = true;
+        handlers.registerResolvers(far, near, equalDistance);
+        final var order = new Delivery(origin, origin, new ItemStack(Items.STONE), 1);
+        final IToken<?> request = manager.createAndAssignRequest(manager.getPlayerResolver(), order);
+        helper.assertTrue(manager.getResolverForRequest(request) == near && far.attempts == 0 && near.attempts == 1
+            && equalDistance.attempts == 0, "A losing supplier tried to create child orders or a tie changed the winner");
+        helper.assertTrue(manager.getRequestIdentitiesDataStore().getIdentities().size() == 2
+            && manager.getRequestForToken(request).getChildren().size() == 1, "Losing supplier leaked a child order");
+        manager.updateRequestState(request, RequestState.CANCELLED);
+        helper.assertTrue(manager.getRequestIdentitiesDataStore().getIdentities().isEmpty()
+            && manager.getRequestResolverRequestAssignmentDataStore().getAssignments().isEmpty(), "Cancellation left an orphan");
+
+        near.deny = true;
+        final IToken<?> next = manager.createAndAssignRequest(manager.getPlayerResolver(), order);
+        helper.assertTrue(manager.getResolverForRequest(next) == equalDistance, "A failed attempt skipped the next eligible resolver");
+        near.eligible = false;
+        manager.updateRequestState(next, RequestState.CANCELLED);
+        handlers.removeResolver(equalDistance);
+        far.child = false;
+        final IToken<?> last = manager.createAndAssignRequest(manager.getPlayerResolver(), order);
+        helper.assertTrue(manager.getResolverForRequest(last) == far, "Removing a supplier left a stale assignment plan");
+        final Supplier replacement = new Supplier(origin, 0);
+        handlers.registerResolver(replacement);
+        helper.assertTrue(manager.reassignRequest(last, List.of(replacement.getId())).equals(far.getId()), "Ignored exclusions");
+        manager.updateRequestState(last, RequestState.CANCELLED);
+        final IToken<?> newRequest = manager.createAndAssignRequest(manager.getPlayerResolver(), order);
+        helper.assertTrue(manager.getResolverForRequest(newRequest) == replacement, "New supplier invisible to warm plan");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void removingASupplierReleasesItsExclusionsAndStaleOrders(final GameTestHelper helper)
+    {
+        final StandardRequestManager manager = isolatedManager(helper);
+        final var handlers = manager.getResolverHandler();
+        final StaticLocation origin = new StaticLocation(helper.absolutePos(BlockPos.ZERO), helper.getLevel().dimension());
+        final Supplier first = new Supplier(origin, 1);
+        final Supplier second = new Supplier(origin, 2);
+        handlers.registerResolvers(first, second);
+        final var order = new Delivery(origin, origin, new ItemStack(Items.STONE), 1);
+        final IToken<?> token = manager.createAndAssignRequest(manager.getPlayerResolver(), order);
+        first.failRemoval = true;
+        try
+        {
+            handlers.processResolverForRemoval(List.of(first.getId()), first.getId());
+            helper.fail("Did not exercise the failing callback");
+        }
+        catch (final IllegalStateException expected)
+        {
+            helper.assertTrue("Intentional removal failure".equals(expected.getMessage()), "Unexpected exception " + expected);
+        }
+        helper.assertTrue(!handlers.isBeingRemoved(first.getId()) && manager.getResolverForRequest(token) == first,
+          "Removal failure blacklisted a live supplier");
+        first.failRemoval = false;
+        final var assignments = manager.getRequestResolverRequestAssignmentDataStore();
+        final IToken<?> stale = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
+        assignments.assign(first.getId(), stale);
+        handlers.processResolverForRemoval(List.of(first.getId()), first.getId());
+        helper.assertTrue(assignments.getAssignmentForValue(stale) == null && manager.getResolverForRequest(token) == second
+            && !handlers.isBeingRemoved(first.getId()), "Removal did not transfer the live order exactly once");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void reverseAssignmentsFollowMutationsSaveAndNetwork(final GameTestHelper helper)
+    {
+        final var factory = StandardFactoryController.getInstance();
+        final IToken<?> a = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> b = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> token = factory.getNewInstance(TypeConstants.ITOKEN);
+        final var store = new StandardRequestResolverRequestAssignmentDataStore();
+        store.assign(a, token);
+        helper.assertTrue(a.equals(store.getAssignmentForValue(token)), "New owner missing");
+        store.getAssignments().get(a).clear();
+        store.getAssignments().put(b, new HashSet<>(List.of(token)));
+        helper.assertTrue(b.equals(store.getAssignmentForValue(token)), "Legacy collection edit left a stale owner");
+        final StandardRequestResolverRequestAssignmentDataStore restored = factory.deserialize(factory.serialize(store));
+        helper.assertTrue(b.equals(restored.getAssignmentForValue(token)), "Assignment missing from saved data");
+        final FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try
+        {
+            factory.serialize(buffer, restored);
+            final StandardRequestResolverRequestAssignmentDataStore client = factory.deserialize(buffer);
+            helper.assertTrue(b.equals(client.getAssignmentForValue(token)) && client.unassign(b, token)
+                && client.getAssignmentForValue(token) == null && !buffer.isReadable(), "Stale owner in client view");
+        }
+        finally
+        {
+            buffer.release();
+        }
         helper.succeed();
     }
 }

@@ -13,7 +13,6 @@ import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.util.ReflectionUtils;
 import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.coremod.colony.requestsystem.management.IStandardRequestManager;
-import com.minecolonies.coremod.colony.requestsystem.management.manager.wrapped.WrappedStaticStateRequestManager;
 import org.apache.commons.lang3.Validate;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -33,7 +32,7 @@ public class ResolverHandler implements IResolverHandler
     /**
      * Additional temporary blacklist of the request handler.
      */
-    private List<IToken<?>> tempBlackList = new ArrayList<>();
+    private final List<IToken<?>> tempBlackList = new ArrayList<>();
 
     public ResolverHandler(final IStandardRequestManager manager)
     {
@@ -85,6 +84,7 @@ public class ResolverHandler implements IResolverHandler
             throw new IllegalArgumentException("The given resolver is already registered with a different token. Cannot register twice!");
         }
 
+        if (manager.getRequestHandler() instanceof RequestHandler handler) handler.invalidateResolverPlans();
         manager.getRequestResolverIdentitiesDataStore().getIdentities().put(resolver.getId(), resolver);
 
         final Set<TypeToken<?>> resolverTypes = ReflectionUtils.getSuperClasses(resolver.getRequestType());
@@ -217,35 +217,53 @@ public class ResolverHandler implements IResolverHandler
     @VisibleForTesting
     void removeResolverWithAssignedRequests(@NotNull final Collection<IToken<?>> assignedResolvers, final IToken<?> resolverToken)
     {
-        //Make sure that the resolver is actually supposed to be deleted
         Validate.isTrue(assignedResolvers.contains(resolverToken));
-
-        //Clone the original list to modify it during iteration, if need be.
-        Collection<IToken<?>> assignedRequests = new ArrayList<>(manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolverToken));
-        if (manager.isRequestLoggingEnabled()) manager.log("Starting reassignment of already registered requests registered to resolver with token: " + resolverToken);
+        final var store = manager.getRequestResolverRequestAssignmentDataStore();
+        final int previousSize = tempBlackList.size();
         tempBlackList.addAll(assignedResolvers);
-
-        for (final IToken<?> requestToken : assignedRequests)
+        try
         {
-            final IRequest<?> req = manager.getRequestForToken(requestToken);
-            for (final IToken<?> childReq : req.getChildren())
+            // A parent and its children can belong to the same provider. Callbacks
+            // may drain the entire bucket, including later entries in our copy.
+            for (final IToken<?> requestToken : List.copyOf(store.getAssignments().getOrDefault(resolverToken, List.of())))
             {
-                manager.getRequestHandler().onRequestCancelledDirectly(childReq);
+                final IRequest<?> request = manager.getRequestForToken(requestToken);
+                if (request == null)
+                {
+                    store.unassign(resolverToken, requestToken);
+                    continue;
+                }
+                for (final IToken<?> child : request.getChildren())
+                {
+                    if (manager.getRequestForToken(child) == null) request.removeChild(child);
+                    else manager.getRequestHandler().onRequestCancelledDirectly(child);
+                }
+            }
+            for (final IToken<?> token : List.copyOf(store.getAssignments().getOrDefault(resolverToken, List.of())))
+            {
+                if (!resolverToken.equals(store.getAssignmentForValue(token))) continue;
+                final IRequest<?> request = manager.getRequestForToken(token);
+                if (request == null)
+                {
+                    store.unassign(resolverToken, token);
+                    continue;
+                }
+                if (request.getState() == RequestState.COMPLETED)
+                {
+                    // Already at the destination, waiting for the worker to collect it.
+                    store.unassign(resolverToken, token);
+                    continue;
+                }
+                request.resetDeliveries();
+                manager.reassignRequest(token, assignedResolvers);
             }
         }
-
-        assignedRequests = new ArrayList<>(manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolverToken));
-        //Get all assigned requests and reassign them.
-        for (final IToken<?> requestToken : assignedRequests)
+        finally
         {
-            manager.reassignRequest(requestToken, assignedResolvers);
+            // Nested removal may exclude the same resolver at more than one level.
+            tempBlackList.subList(previousSize, tempBlackList.size()).clear();
         }
-
-        tempBlackList.removeAll(assignedResolvers);
-
         removeResolverWithoutAssignedRequests(resolverToken);
-
-        if (manager.isRequestLoggingEnabled()) manager.log("Finished reassignment of already registered requests registered to resolver with token: " + resolverToken);
     }
 
     /**
@@ -292,12 +310,15 @@ public class ResolverHandler implements IResolverHandler
     @Override
     public void removeResolverInternal(final IRequestResolver<?> resolver)
     {
+        if (manager.getRequestHandler() instanceof RequestHandler handler) handler.invalidateResolverPlans();
         manager.getRequestResolverIdentitiesDataStore().getIdentities().remove(resolver.getId());
         final Set<TypeToken<?>> requestTypes = ReflectionUtils.getSuperClasses(resolver.getRequestType());
         requestTypes.forEach(c -> {
             if (TypeConstants.OBJECT.equals(c)) return;
             if (manager.isRequestLoggingEnabled()) manager.log("Removing resolver: " + resolver + " with request type: " + c);
-            manager.getRequestableTypeRequestResolverAssignmentDataStore().getAssignments().get(c).remove(resolver.getId());
+            final var assignments = manager.getRequestableTypeRequestResolverAssignmentDataStore().getAssignments();
+            final Collection<IToken<?>> members = assignments.get(c);
+            if (members != null && members.remove(resolver.getId()) && members.isEmpty()) assignments.remove(c);
         });
     }
 
@@ -343,16 +364,8 @@ public class ResolverHandler implements IResolverHandler
     @Override
     public void addRequestToResolver(final IRequestResolver<?> resolver, final IRequest<?> request)
     {
-        if (!manager.getRequestResolverRequestAssignmentDataStore().getAssignments().containsKey(resolver.getId()))
-        {
-            manager.getRequestResolverRequestAssignmentDataStore().getAssignments().put(resolver.getId(), new HashSet<>());
-        }
-
         if (manager.isRequestLoggingEnabled()) manager.log("Adding request: " + request + " to resolver: " + resolver);
-
-        manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).add(request.getId());
-
-        request.setState(new WrappedStaticStateRequestManager(manager), RequestState.ASSIGNED);
+        manager.getRequestResolverRequestAssignmentDataStore().assign(resolver.getId(), request.getId());
     }
 
     /**
@@ -368,23 +381,11 @@ public class ResolverHandler implements IResolverHandler
     @Override
     public void removeRequestFromResolver(final IRequestResolver<?> resolver, final IRequest<?> request)
     {
-        if (!manager.getRequestResolverRequestAssignmentDataStore().getAssignments().containsKey(resolver.getId()))
-        {
-            throw new IllegalArgumentException("The given resolver is unknown to this Manager");
-        }
-
-        if (!manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).contains(request.getId()))
+        if (!manager.getRequestResolverRequestAssignmentDataStore().unassign(resolver.getId(), request.getId()))
         {
             throw new IllegalArgumentException("The given request is not registered to the given resolver.");
         }
-
         if (manager.isRequestLoggingEnabled()) manager.log("Removing request: " + request + " from resolver: " + resolver);
-
-        manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).remove(request.getId());
-        if (manager.getRequestResolverRequestAssignmentDataStore().getAssignments().get(resolver.getId()).isEmpty())
-        {
-            manager.getRequestResolverRequestAssignmentDataStore().getAssignments().remove(resolver.getId());
-        }
     }
 
     /**

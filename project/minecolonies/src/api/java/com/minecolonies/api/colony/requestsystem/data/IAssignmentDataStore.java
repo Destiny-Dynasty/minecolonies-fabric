@@ -31,6 +31,10 @@ public interface IAssignmentDataStore<K, V> extends IDataStore
     @Nullable
     default K getAssignmentForValue(final V value)
     {
-        return getAssignments().keySet().stream().filter(k -> getAssignments().get(k).contains(value)).findFirst().orElse(null);
+        for (final Map.Entry<K, Collection<V>> entry : getAssignments().entrySet())
+        {
+            if (entry.getValue().contains(value)) return entry.getKey();
+        }
+        return null;
     }
 }

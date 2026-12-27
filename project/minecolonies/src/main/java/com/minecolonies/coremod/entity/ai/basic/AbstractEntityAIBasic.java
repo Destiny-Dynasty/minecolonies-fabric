@@ -557,7 +557,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         {
             if (!request.canBeDelivered())
             {
-                acceptRequest(citizen, request);
+                building.markRequestAsAccepted(citizen, request.getId());
             }
             else if (first == null)
             {
@@ -598,23 +598,17 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
                 // inventory must not acknowledge delivery and lose the order.
                 return worker.getCitizenInventoryHandler().isInventoryFull() ? INVENTORY_FULL : NEEDS_ITEM;
             }
-            acceptRequest(citizen, first);
+            building.markRequestAsAccepted(citizen, first.getId());
         }
         else
         {
             // Another worker or player removed the supplies before collection.
             final boolean async = citizen.isRequestAsync(first.getId());
-            acceptRequest(citizen, first);
+            building.markRequestAsAccepted(citizen, first.getId());
             if (async) citizen.createRequestAsync(first.getRequest());
             else citizen.createRequest(first.getRequest());
         }
         return NEEDS_ITEM;
-    }
-
-    private void acceptRequest(final ICitizenData citizen, final IRequest<?> request)
-    {
-        building.markRequestAsAccepted(citizen, request.getId());
-        job.getAsyncRequests().remove(request.getId());
     }
 
     /**
@@ -668,7 +662,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         {
             if (worker.getCitizenData().isRequestAsync(request.getId()))
             {
-                acceptRequest(worker.getCitizenData(), request);
+                building.markRequestAsAccepted(worker.getCitizenData(), request.getId());
             }
         }
 

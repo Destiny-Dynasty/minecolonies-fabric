@@ -26,6 +26,9 @@ public class StandardRequestResolverRequestAssignmentDataStore implements IReque
 
     private final Map<IToken<?>, Collection<IToken<?>>> assignments;
     private       IToken<?>                             id;
+    // A request belongs to one resolver. The serialized, mutable forward map
+    // stays authoritative for old saves and integrations that edit it directly.
+    private final Map<IToken<?>, IToken<?>> owners = new HashMap<>();
 
     public StandardRequestResolverRequestAssignmentDataStore(
       final IToken<?> id,
@@ -46,6 +49,35 @@ public class StandardRequestResolverRequestAssignmentDataStore implements IReque
     public Map<IToken<?>, Collection<IToken<?>>> getAssignments()
     {
         return assignments;
+    }
+
+    @Override
+    public void assign(final IToken<?> resolver, final IToken<?> request)
+    {
+        IRequestResolverRequestAssignmentDataStore.super.assign(resolver, request);
+        owners.put(request, resolver);
+    }
+
+    @Override
+    public boolean unassign(final IToken<?> resolver, final IToken<?> request)
+    {
+        owners.remove(request, resolver);
+        return IRequestResolverRequestAssignmentDataStore.super.unassign(resolver, request);
+    }
+
+    @Override
+    public IToken<?> getAssignmentForValue(final IToken<?> request)
+    {
+        final IToken<?> cached = owners.get(request);
+        if (cached != null)
+        {
+            final Collection<IToken<?>> assigned = assignments.get(cached);
+            if (assigned != null && assigned.contains(request)) return cached;
+            owners.remove(request);
+        }
+        final IToken<?> owner = IRequestResolverRequestAssignmentDataStore.super.getAssignmentForValue(request);
+        if (owner != null) owners.put(request, owner);
+        return owner;
     }
 
     @Override
@@ -117,7 +149,7 @@ public class StandardRequestResolverRequestAssignmentDataStore implements IReque
                                                                     final IToken<?> elementToken = controller.deserialize(CompoundTag.getCompound(NbtTagConstants.TAG_TOKEN));
                                                                     final Collection<IToken<?>> elements = NBTUtils.streamCompound(CompoundTag.getList(NbtTagConstants.TAG_LIST,
                                                                       Tag.TAG_COMPOUND)).map(elementCompound -> (IToken<?>) controller.deserialize(elementCompound))
-                                                                                                             .collect(Collectors.toList());
+                                                                                                             .collect(Collectors.toCollection(LinkedHashSet::new));
 
                                                                     return new Tuple<>(elementToken, elements);
                                                                 }).collect(Collectors.toMap(t -> t.getA(), t -> t.getB()));
@@ -150,7 +182,7 @@ public class StandardRequestResolverRequestAssignmentDataStore implements IReque
             for (int i = 0; i < assignmentsSize; ++i)
             {
                 final IToken<?> key = controller.deserialize(buffer);
-                final List<IToken<?>> tokens = new ArrayList<>();
+                final Set<IToken<?>> tokens = new LinkedHashSet<>();
                 final int tokensSize = buffer.readInt();
                 for (int ii = 0; ii < tokensSize; ++ii)
                 {

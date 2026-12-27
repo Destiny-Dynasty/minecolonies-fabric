@@ -21,7 +21,10 @@ final class RequestReassignment
     {
         if (assigned.isEmpty()) return;
         // Cancellation and reassignment both call back into the queue. A sibling may already be gone.
-        final List<IToken<?>> excluded = List.of(resolver);
+        // A player request is the last resort. Excluding it can strand a
+        // non-retryable request in ASSIGNING if the new supplier refuses it.
+        final List<IToken<?>> excluded = manager.getResolverForToken(resolver) instanceof StandardPlayerRequestResolver
+          ? List.of() : List.of(resolver);
         for (final IToken<?> token : List.copyOf(assigned))
         {
             if (!assigned.contains(token)) continue;

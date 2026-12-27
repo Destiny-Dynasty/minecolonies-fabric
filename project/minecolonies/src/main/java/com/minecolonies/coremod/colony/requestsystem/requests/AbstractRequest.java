@@ -144,7 +144,8 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
         {
             try
             {
-                manager.getRequestForToken(getParent()).childStateUpdated(manager, getId());
+                final IRequest<?> parent = manager.getRequestForToken(getParent());
+                if (parent != null && parent != this) parent.childStateUpdated(manager, getId());
             }
             catch (final IllegalArgumentException ex)
             {
@@ -339,11 +340,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
     @Override
     public ImmutableCollection<IToken<?>> getChildren()
     {
-        final ImmutableCollection.Builder<IToken<?>> builder = new ImmutableList.Builder<>();
-
-        builder.addAll(this.children);
-
-        return builder.build();
+        return ImmutableList.copyOf(children);
     }
 
     /**
@@ -364,7 +361,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
         try
         {
             final IRequest<?> childRequest = manager.getRequestForToken(child);
-            if (childRequest.getState() == RequestState.IN_PROGRESS && getState().ordinal() < RequestState.IN_PROGRESS.ordinal())
+            if (childRequest != null && childRequest.getState() == RequestState.IN_PROGRESS && getState().ordinal() < RequestState.IN_PROGRESS.ordinal())
             {
                 setState(manager, RequestState.IN_PROGRESS);
                 if (manager.isRequestLoggingEnabled()) manager.log("First child entering progression: " + child + " setting progression state for: " + getId());
