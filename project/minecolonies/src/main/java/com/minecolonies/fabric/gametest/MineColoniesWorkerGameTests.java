@@ -1,5 +1,15 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
+import com.minecolonies.api.util.Tuple;
+import com.minecolonies.coremod.colony.buildings.modules.GraveyardManagementModule;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingGraveyard;
+import com.minecolonies.api.tileentities.TileEntityNamedGrave;
+import com.minecolonies.api.tileentities.TileEntityGrave;
+import com.minecolonies.api.colony.GraveData;
+import net.minecraft.server.level.ServerPlayer;
+import com.minecolonies.api.colony.IVisitorData;
+import com.minecolonies.coremod.MineColonies;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColonyManager;
@@ -333,7 +343,179 @@ public final class MineColoniesWorkerGameTests implements FabricGameTest
         helper.succeed();
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_reactivation")
+    public void reactivationKeepsSingleTaskGraphAndClearsDebugData(final GameTestHelper helper)
+    {
+        final IBuilding hut = hut(helper, ModBlocks.blockHutFarmer, "agriculture/horticulture/farm1.blueprint");
+        final EntityCitizen farmer = hire(helper, hut, ModJobs.farmer.get());
+        final var state = farmer.getEntityStateController();
+        for (int i = 0; i < 60 && !farmer.isActive(); ++i) state.tick();
+        helper.assertTrue(farmer.isActive(), "Farmer never activated");
+        final int initialGoals = farmer.getTasks().getAvailableGoals().size();
+        helper.assertTrue(initialGoals >= 5, "Server AI is missing goals");
+        for (int round = 0; round < 3; ++round)
+        {
+            state.reset();
+            for (int i = 0; i < 60 && !farmer.isActive(); ++i) state.tick();
+            helper.assertTrue(farmer.isActive() && initialGoals == farmer.getTasks().getAvailableGoals().size(),
+              "Reactivation installed duplicate goals");
+        }
+        final var overlay = MineColonies.getConfig().getServer().citizenAiDebugOverlay;
+        final boolean saved = overlay.get();
+        try
+        {
+            overlay.set(true);
+            for (int i = 0; i < 20; ++i)
+            {
+                ++farmer.tickCount;
+                state.tick();
+            }
+            final List<String> summary = farmer.getAIDebugLines();
+            helper.assertTrue(summary.size() == 4 && summary == farmer.getAIDebugLines(), "Debug text did not stabilize");
+            overlay.set(false);
+            ++farmer.tickCount;
+            state.tick();
+            helper.assertTrue(farmer.getAIDebugLines().isEmpty() && farmer.getAIDebugSummary().isEmpty()
+              && farmer.getAIDebugPath().isEmpty() && !farmer.hasAIDebugTarget(), "Disabled overlay retained previous data");
+        }
+        finally
+        {
+            overlay.set(saved);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_offered_food")
+    public void lastServingAndRefusedFoodKeepPlayerInventoryConsistent(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final var owner = helper.makeMockServerPlayerInLevel();
+        owner.getAbilities().instabuild = false;
+        final var hut = hut(helper, ModBlocks.blockHutFarmer, "agriculture/horticulture/farm1.blueprint", owner);
+        final var colony = hut.getColony();
+        final BlockPos pos = hut.getID().west(4);
+        final IVisitorData guest = colony.getVisitorManager().spawnOrCreateCivilian(null, world, pos, true);
+        final var visitor = guest.getEntity().orElseThrow();
+        guest.setSaturation(1);
+        owner.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.MUSHROOM_STEW));
+        helper.assertTrue(visitor.interact(owner, InteractionHand.OFF_HAND).consumesAction()
+          && owner.getOffhandItem().is(Items.BOWL) && guest.getSaturation() > 1, "Last serving lost a bowl or visitor nutrition");
+        owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BREAD, 3));
+        visitor.interact(owner, InteractionHand.MAIN_HAND);
+        helper.assertTrue(owner.getMainHandItem().getCount() == 2, "Visitor ate more than one serving");
+        owner.getAbilities().instabuild = true;
+        visitor.interact(owner, InteractionHand.MAIN_HAND);
+        helper.assertTrue(owner.getMainHandItem().getCount() == 2, "Creative feeding consumed food");
+        owner.getAbilities().instabuild = false;
+
+        final var child = colony.getCitizenManager().spawnOrCreateCitizen(null, world, pos.east(2));
+        child.setIsChild(true);
+        final EntityCitizen entity = (EntityCitizen) child.getEntity().orElseThrow();
+        child.setSaturation(1);
+        entity.interact(owner, InteractionHand.MAIN_HAND);
+        helper.assertTrue(owner.getMainHandItem().getCount() == 2 && child.getSaturation() == 1, "Refused stack was dropped");
+        owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COOKIE));
+        entity.interact(owner, InteractionHand.MAIN_HAND);
+        helper.assertTrue(owner.getMainHandItem().isEmpty() && child.getSaturation() > 1, "Last cookie did not feed the child");
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_mourning")
+    public void daytimeDecisionsKeepPendingMourningUntilWakeUp(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final var hut = hut(helper, ModBlocks.blockHutGraveyard, "mystic/graveyard1.blueprint");
+        final var roster = hut.getColony().getCitizenManager();
+        final var citizen = roster.spawnOrCreateCitizen(null, world, hut.getID().west(2));
+        citizen.setSaturation(20);
+        final EntityCitizen living = (EntityCitizen) citizen.getEntity().orElseThrow();
+        for (int i = 0; i < 70 && !living.isActive(); ++i) living.getEntityStateController().tick();
+        final var mourning = citizen.getCitizenMournHandler();
+        final long now = world.getDayTime();
+        try
+        {
+            world.setDayTime(3000);
+            mourning.addDeceasedCitizen("[Eve] Rivers");
+            for (int i = 0; i < 100; ++i) living.getCitizenAI().tick();
+            helper.assertTrue(mourning.shouldMourn() && !mourning.isMourning(), "Ordinary decisions erased a daytime death");
+            helper.assertTrue(citizen.getStatus() == VisibleCitizenStatus.HOUSE, "Idle decisions cleared the visible status");
+            final CompoundTag pending = new CompoundTag();
+            mourning.write(pending);
+            mourning.addDeceasedCitizen("Temporary");
+            mourning.read(pending);
+            helper.assertTrue(mourning.getDeceasedCitizens().size() == 1, "Reload kept a stale name");
+            roster.onWakeUp();
+            for (int i = 0; i < 80; ++i) living.getCitizenAI().tick();
+            helper.assertTrue(mourning.isMourning() && citizen.getStatus() == VisibleCitizenStatus.MOURNING,
+              "Wake-up did not start mourning");
+            roster.onWakeUp();
+            for (int i = 0; i < 50; ++i) living.getCitizenAI().tick();
+            helper.assertTrue(!mourning.shouldMourn() && !mourning.isMourning() && citizen.getStatus() != VisibleCitizenStatus.MOURNING,
+              "Mourning continued into a second day");
+        }
+        finally
+        {
+            world.setDayTime(now);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_markers")
+    public void graveReservationsAndPendingMarkersSurviveInterruptions(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final var yard = (BuildingGraveyard) hut(helper, ModBlocks.blockHutGraveyard, "mystic/graveyard1.blueprint");
+        final var manager = yard.getColony().getGraveManager();
+        final var module = yard.getFirstModuleOccurance(GraveyardManagementModule.class);
+        final BlockPos source = yard.getID().west(2);
+        final BlockPos other = source.west();
+        final GraveData record = new GraveData();
+        record.setCitizenName("[Luna]? Reyes");
+        record.setCitizenDataNBT(new CompoundTag());
+        world.setBlockAndUpdate(source, ModBlocks.blockGrave.defaultBlockState());
+        final var grave = (TileEntityGrave) world.getBlockEntity(source);
+        grave.setGraveData(record);
+        helper.assertTrue(manager.addNewGrave(source) && source.equals(yard.getGraveToWorkOn()), "Could not reserve an existing grave");
+        world.setBlockAndUpdate(other, ModBlocks.blockGrave.defaultBlockState());
+        helper.assertTrue(manager.addNewGrave(other), "Second reservation fixture missing");
+        grave.getInventory().setStackInSlot(0, new ItemStack(Items.APPLE));
+        helper.assertFalse(grave.beginResurrection(), "Resurrection allowed before collecting the contents");
+        grave.getInventory().extractItem(0, 1, false);
+        helper.assertTrue(grave.beginResurrection() && !grave.beginResurrection(), "Resurrection rolled twice");
+        final var reloaded = new TileEntityGrave(source, grave.getBlockState());
+        reloaded.load(grave.saveWithoutMetadata());
+        helper.assertTrue(reloaded.hasAttemptedResurrection() && !reloaded.beginResurrection(), "Reload allowed another resurrection roll");
+        world.setBlockAndUpdate(source, Blocks.AIR.defaultBlockState());
+        helper.assertTrue(yard.getReservedGrave() == null && Boolean.FALSE.equals(manager.getGraves().get(other)),
+          "Stale work acquired a different grave");
+        helper.assertTrue(other.equals(yard.getGraveToWorkOn()), "No new assignment after clearing the old one");
+        yard.ClearCurrentGrave();
+        helper.assertTrue(Boolean.FALSE.equals(manager.getGraves().get(other)), "Reservation leaked");
+
+        module.queueBurial(record);
+        record.setCitizenName("Second");
+        module.queueBurial(record);
+        final CompoundTag saved = new CompoundTag();
+        module.serializeNBT(saved);
+        module.deserializeNBT(saved);
+        final Tuple<BlockPos, Direction> slot = new Tuple<>(source, Direction.UP);
+        world.setBlockAndUpdate(source, Blocks.STONE.defaultBlockState());
+        helper.assertTrue(!module.tryBuryCitizenHere(slot) && world.getBlockState(source).is(Blocks.STONE)
+          && module.getLastGraveData().getCitizenDataNBT() == null, "Occupied marker was overwritten or retained citizen data");
+        world.setBlockAndUpdate(source, Blocks.AIR.defaultBlockState());
+        helper.assertTrue(module.tryBuryCitizenHere(slot) && world.getBlockEntity(source) instanceof TileEntityNamedGrave marker
+          && marker.getTextLines().equals(List.of("[Luna]?", " Reyes")) && !module.tryBuryCitizenHere(slot), "Marker name, count or placement changed");
+        helper.assertTrue("Second".equals(module.getLastGraveData().getCitizenName())
+          && module.tryBuryCitizenHere(new Tuple<>(source.east(), Direction.WEST)) && module.getLastGraveData() == null, "Second marker was lost");
+        helper.succeed();
+    }
+
     private static IBuilding hut(final GameTestHelper helper, final Block hutBlock, final String blueprint)
+    {
+        return hut(helper, hutBlock, blueprint, helper.makeMockServerPlayerInLevel());
+    }
+
+    private static IBuilding hut(final GameTestHelper helper, final Block hutBlock, final String blueprint, final ServerPlayer owner)
     {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure packs not ready");
         final var world = helper.getLevel();
@@ -345,7 +527,7 @@ public final class MineColoniesWorkerGameTests implements FabricGameTest
         }
         world.setBlockAndUpdate(hall, ModBlocks.blockHutTownHall.defaultBlockState());
         world.setBlockAndUpdate(workplace, hutBlock.defaultBlockState());
-        final var colony = IColonyManager.getInstance().createColony(world, hall, helper.makeMockServerPlayerInLevel(), "Work", Constants.DEFAULT_STYLE);
+        final var colony = IColonyManager.getInstance().createColony(world, hall, owner, "Work", Constants.DEFAULT_STYLE);
         final TileEntityColonyBuilding townHall = (TileEntityColonyBuilding) world.getBlockEntity(hall);
         townHall.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
         townHall.setBlueprintPath("fundamentals/townhall1.blueprint");
