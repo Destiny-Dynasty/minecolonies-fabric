@@ -81,7 +81,9 @@ public class TeamColonyColorChangeMessage extends AbstractColonyServerMessage
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony)
     {
-        colony.setColonyColor(ChatFormatting.values()[colorOrdinal]);
+        final ChatFormatting[] colors = ChatFormatting.values();
+        if (colorOrdinal < 0 || colorOrdinal >= colors.length || !colors[colorOrdinal].isColor()) return;
+        colony.setColonyColor(colors[colorOrdinal]);
 
         if (isLogicalServer)
         {

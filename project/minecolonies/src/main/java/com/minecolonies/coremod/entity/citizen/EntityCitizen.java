@@ -105,7 +105,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.scores.Team;
 import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.fabric.capability.Capability;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
@@ -260,11 +259,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     private ILocation location = null;
 
     /**
-     * Cached team name the entity belongs to.
-     */
-    private String cachedTeamName;
-
-    /**
      * The current chunkpos.
      */
     private ChunkPos lastChunk;
@@ -274,11 +268,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
      */
     private final ThreatTable threatTable         = new ThreatTable<>(this);
     private       int         interactionCooldown = 0;
-
-    /**
-     * Cache the entire team object.
-     */
-    private Team cachedTeam;
 
     /**
      * The citizen AI
@@ -570,7 +559,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
                 final IColonyView colonyView = IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), level().dimension());
                 if (colonyView != null)
                 {
-                    this.cachedTeamName = colonyView.getTeamName();
                     this.citizenDataView = colonyView.getCitizen(citizenId);
                     if (citizenDataView != null)
                     {
@@ -912,12 +900,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         }
 
         interactionCooldown = 100;
-    }
-
-    @Override
-    public String getScoreboardName()
-    {
-        return getName().getString() + " (" + getCivilianID() + ")";
     }
 
     /**
@@ -2007,31 +1989,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     {
         citizenColonyHandler.onCitizenRemoved();
         super.remove(reason);
-    }
-
-    @Override
-    public Team getTeam()
-    {
-        if (level() == null || (level().isClientSide && cachedTeamName == null))
-        {
-            return null;
-        }
-
-        if (cachedTeam != null)
-        {
-            return cachedTeam;
-        }
-
-        if (level().isClientSide)
-        {
-            cachedTeam = level().getScoreboard().getPlayerTeam(this.cachedTeamName);
-        }
-        else
-        {
-            cachedTeam = level().getScoreboard().getPlayerTeam(getScoreboardName());
-        }
-
-        return cachedTeam;
     }
 
     @Override

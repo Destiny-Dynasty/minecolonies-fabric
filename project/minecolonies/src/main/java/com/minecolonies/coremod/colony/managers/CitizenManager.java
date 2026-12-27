@@ -143,59 +143,49 @@ public class CitizenManager implements ICitizenManager
     @Override
     public void registerCivilian(final AbstractCivilianEntity entity)
     {
-        if (entity.getCivilianID() == 0 || citizens.get(entity.getCivilianID()) == null)
+        final ICitizenData data = citizens.get(entity.getCivilianID());
+        if (entity.getCivilianID() == 0 || data == null)
         {
             entity.remove(Entity.RemovalReason.DISCARDED);
             return;
         }
 
-        final ICitizenData data = citizens.get(entity.getCivilianID());
-        final Optional<AbstractEntityCitizen> existingCitizen = data.getEntity();
-
-        if (!existingCitizen.isPresent())
+        final AbstractEntityCitizen existing = data.getEntity().orElse(null);
+        if (existing != entity)
         {
+            if (!entity.isAlive())
+            {
+                entity.remove(Entity.RemovalReason.DISCARDED);
+                return;
+            }
+            if (existing != null) existing.remove(Entity.RemovalReason.DISCARDED);
             data.setEntity(entity);
-            entity.level().getScoreboard().addPlayerToTeam(entity.getScoreboardName(), colony.getTeam());
-            return;
         }
 
-        if (existingCitizen.get() == entity)
-        {
-            entity.level().getScoreboard().addPlayerToTeam(entity.getScoreboardName(), colony.getTeam());
-            return;
-        }
+        // Scoreboard membership uses vanilla UUIDs. Names and local IDs can collide
+        // in two colonies and a citizen can be renamed without leaving its team.
+        final var board = entity.level().getScoreboard();
+        final var team = colony.getTeam();
+        final String key = entity.getScoreboardName();
+        if (board.getPlayersTeam(key) == team) return;
 
-        if (entity.isAlive())
-        {
-            existingCitizen.get().remove(Entity.RemovalReason.DISCARDED);
-            data.setEntity(entity);
-            entity.level().getScoreboard().addPlayerToTeam(entity.getScoreboardName(), colony.getTeam());
-            return;
-        }
-
-        entity.remove(Entity.RemovalReason.DISCARDED);
+        // Migrate only the old membership in this colony. Leave unrelated scores alone.
+        final String legacy = entity.getName().getString() + " (" + entity.getCivilianID() + ")";
+        if (board.getPlayersTeam(legacy) == team) board.removePlayerFromTeam(legacy, team);
+        board.addPlayerToTeam(key, team);
     }
 
     @Override
     public void unregisterCivilian(final AbstractCivilianEntity entity)
     {
         final ICitizenData data = citizens.get(entity.getCivilianID());
-        if (data != null && data.getEntity().isPresent() && data.getEntity().get() == entity)
-        {
-            try
-            {
-                if (colony.getWorld().getScoreboard().getPlayersTeam(entity.getScoreboardName()) == colony.getTeam())
-                {
-                    colony.getWorld().getScoreboard().removePlayerFromTeam(entity.getScoreboardName(), colony.getTeam());
-                }
-            }
-            catch (Exception ignored)
-            {
-                // For some weird reason we can get an exception here, though the exception is thrown for team != colony team which we check == on before
-            }
+        if (data == null || data.getEntity().orElse(null) != entity) return;
 
-            citizens.get(entity.getCivilianID()).setEntity(null);
-        }
+        final var board = entity.level().getScoreboard();
+        final String key = entity.getScoreboardName();
+        final var team = board.getPlayersTeam(key);
+        if (team != null && team.getName().equals(colony.getTeamName())) board.removePlayerFromTeam(key, team);
+        data.setEntity(null);
     }
 
     @Override

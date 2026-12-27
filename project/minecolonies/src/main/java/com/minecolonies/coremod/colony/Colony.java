@@ -288,6 +288,8 @@ public class Colony implements IColony
      */
     private ChatFormatting colonyTeamColor = ChatFormatting.WHITE;
 
+    private boolean synchronizeTeam = true;
+
     /**
      * The colony flag, as a list of patterns.
      */
@@ -372,7 +374,6 @@ public class Colony implements IColony
         {
             this.dimensionId = world.dimension();
             onWorldLoad(world);
-            checkOrCreateTeam();
         }
         this.permissions = new Permissions(this);
         researchManager = new ResearchManager(this);
@@ -631,7 +632,6 @@ public class Colony implements IColony
     @Override
     public PlayerTeam getTeam()
     {
-        // This getter will create the team if it doesn't exist. Could do something different though in the future.
         return checkOrCreateTeam();
     }
 
@@ -640,12 +640,23 @@ public class Colony implements IColony
      */
     private PlayerTeam checkOrCreateTeam()
     {
-        if (this.world.getScoreboard().getPlayerTeam(getTeamName()) == null)
+        final var board = world.getScoreboard();
+        final String name = getTeamName();
+        PlayerTeam team = board.getPlayerTeam(name);
+        if (team == null)
         {
-            this.world.getScoreboard().addPlayerTeam(getTeamName());
-            this.world.getScoreboard().getPlayerTeam(getTeamName()).setAllowFriendlyFire(false);
+            team = board.addPlayerTeam(name);
+            team.setAllowFriendlyFire(false);
+            synchronizeTeam = true;
         }
-        return this.world.getScoreboard().getPlayerTeam(getTeamName());
+        if (synchronizeTeam)
+        {
+            synchronizeTeam = false;
+            if (team.getColor() != colonyTeamColor) team.setColor(colonyTeamColor);
+            final String prefix = colonyTeamColor.toString();
+            if (!team.getPlayerPrefix().getString().equals(prefix)) team.setPlayerPrefix(Component.literal(prefix));
+        }
+        return team;
     }
 
     /**
@@ -655,14 +666,14 @@ public class Colony implements IColony
      */
     public void setColonyColor(final ChatFormatting colonyColor)
     {
-        if (this.world != null)
+        if (colonyColor == null || !colonyColor.isColor()) return;
+        if (colonyTeamColor != colonyColor)
         {
-            checkOrCreateTeam();
-            this.colonyTeamColor = colonyColor;
-            this.world.getScoreboard().getPlayerTeam(getTeamName()).setColor(colonyColor);
-            this.world.getScoreboard().getPlayerTeam(getTeamName()).setPlayerPrefix(Component.literal(colonyColor.toString()));
+            colonyTeamColor = colonyColor;
+            markDirty();
         }
-        this.markDirty();
+        synchronizeTeam = true;
+        if (world != null) checkOrCreateTeam();
     }
 
     /**
@@ -825,9 +836,10 @@ public class Colony implements IColony
 
         if (compound.contains(TAG_TEAM_COLOR))
         {
-            // This read can occur before the world is non-null, due to Minecraft's order of operations for capabilities.
-            // As a result, setColonyColor proper must wait until onWorldLoad fires.
-            this.colonyTeamColor = ChatFormatting.values()[compound.getInt(TAG_TEAM_COLOR)];
+            final int ordinal = compound.getInt(TAG_TEAM_COLOR);
+            final ChatFormatting[] codes = ChatFormatting.values();
+            colonyTeamColor = ordinal >= 0 && ordinal < codes.length && codes[ordinal].isColor() ? codes[ordinal] : ChatFormatting.WHITE;
+            synchronizeTeam = true;
         }
 
         if (compound.contains(TAG_FLAG_PATTERNS))
@@ -1007,7 +1019,9 @@ public class Colony implements IColony
                 eventHandler = new ColonyPermissionEventHandler(this);
                 questManager.onWorldLoad();
             }
-            setColonyColor(this.colonyTeamColor);
+            // In Fabric the overworld can be attached before vanilla restores the scoreboard.
+            // Wait for a citizen to register or the first world tick before creating teams.
+            synchronizeTeam = true;
         }
     }
 
@@ -1157,6 +1171,7 @@ public class Colony implements IColony
             return;
         }
 
+        if (synchronizeTeam) checkOrCreateTeam();
         colonyStateMachine.tick();
     }
 

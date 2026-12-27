@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.network.chat.Component;
+import net.minecraft.ChatFormatting;
+import com.minecolonies.coremod.colony.Colony;
 import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIRanger;
 import com.minecolonies.coremod.entity.ai.citizen.guard.RangerCombatAI;
 import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIKnight;
@@ -174,6 +177,29 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         level.setBlockAndUpdate(ahead, Blocks.AIR.defaultBlockState());
         mob.move(MoverType.SELF, new Vec3(0.1, -0.0784, 0));
         helper.assertTrue(!mob.onGround() && mob.getY() < origin.y, "Missed the gap after switching supporting block");
+
+        // Each corner of a chunk can require four distinct sections, including at negative coordinates.
+        for (final int dx : new int[] {-1, 1})
+        {
+            for (final int dz : new int[] {-1, 1})
+            {
+                final BlockPos edge = new BlockPos(-32 - (dx > 0 ? 1 : 0), floor.getY() + 16, -32 - (dz > 0 ? 1 : 0));
+                final BlockPos across = edge.offset(dx, 0, dz);
+                level.setBlockAndUpdate(edge, Blocks.STONE.defaultBlockState());
+                for (final var obstacle : List.of(Blocks.AIR, Blocks.STONE, Blocks.OAK_FENCE, Blocks.SNOW))
+                {
+                    level.setBlockAndUpdate(across.above(), obstacle.defaultBlockState());
+                    mob.setPos(Vec3.atBottomCenterOf(edge.above()));
+                    mob.setOnGround(true);
+                    final Vec3 delta = new Vec3(dx * 0.46, -0.0784, dz * 0.46);
+                    final var box = mob.getBoundingBox();
+                    final Vec3 expected = Entity.collideBoundingBox(mob, delta, box, level, level.getEntityCollisions(mob, box.expandTowards(delta)));
+                    helper.assertTrue(mob.clip(delta).distanceToSqr(expected) < 1.0E-16, "Missed chunk edge obstacle " + obstacle);
+                }
+                level.removeBlock(across.above(), false);
+                level.removeBlock(edge, false);
+            }
+        }
         helper.succeed();
     }
 
@@ -209,6 +235,63 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         target.discard();
         mob.pushEntities();
         helper.assertTrue(mob.pushes == 1, "Pushed a distant or removed entity");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_team")
+    public void teamMembershipSurvivesNamesAndScoreboardReload(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BlockPos at = helper.absolutePos(new BlockPos(2, 1, 2));
+        final var board = level.getScoreboard();
+        final IColony[] colonies = new IColony[2];
+        final EntityCitizen[] citizens = new EntityCitizen[2];
+        for (int i = 0; i < colonies.length; ++i)
+        {
+            final BlockPos position = at.east(i * 3);
+            level.setBlockAndUpdate(position.below(), Blocks.STONE.defaultBlockState());
+            final IColony colony = IColonyManager.getInstance().createColony(level, position, helper.makeMockServerPlayerInLevel(),
+              "Team " + i, Constants.DEFAULT_STYLE);
+            colonies[i] = colony;
+            final var roster = colony.getCitizenManager();
+            final var data = roster.createAndRegisterCivilianData();
+            data.setName("Test Citizen");
+            final String oldKey = data.getName() + " (" + data.getId() + ")";
+            board.addPlayerToTeam(oldKey, colony.getTeam());
+            final EntityCitizen citizen = (EntityCitizen) ModEntities.CITIZEN.create(level);
+            citizen.setPos(Vec3.atBottomCenterOf(position));
+            helper.assertTrue(level.addFreshEntity(citizen), "Cannot add team test citizen");
+            citizen.getCitizenColonyHandler().registerWithColony(colony.getID(), data.getId());
+            helper.assertTrue(data.getEntity().orElse(null) == citizen, "Citizen did not register with the colony");
+            citizens[i] = citizen;
+            helper.assertTrue(citizen.getTeam() == colony.getTeam() && board.getPlayersTeam(oldKey) == null
+              && !colony.getTeam().isAllowFriendlyFire(), "Missing team or retained old membership");
+            roster.registerCivilian(citizen);
+        }
+
+        final EntityCitizen a = citizens[0];
+        final EntityCitizen b = citizens[1];
+        helper.assertTrue(!a.isAlliedTo(b) && a.getTeam() == colonies[0].getTeam() && b.getTeam() == colonies[1].getTeam(),
+          "Equal names or local IDs merged different colonies");
+        final String stable = a.getScoreboardName();
+        a.getCitizenData().setName("Renamed");
+        a.setCustomName(Component.literal("Renamed"));
+        helper.assertTrue(stable.equals(a.getScoreboardName()) && a.getTeam() == colonies[0].getTeam(), "Rename orphaned scoreboard membership");
+
+        colonies[0].setColonyColor(ChatFormatting.DARK_GREEN);
+        final var saved = colonies[0].getColonyTag().copy();
+        board.removePlayerTeam(colonies[0].getTeam());
+        helper.assertTrue(a.getTeam() == null, "Citizen cached a deleted team");
+        final Colony restored = Colony.loadColony(saved, level);
+        helper.assertTrue(restored != null && restored.getTeam().getColor() == ChatFormatting.DARK_GREEN, "Reload lost the team color");
+        colonies[0].getCitizenManager().registerCivilian(a);
+        helper.assertTrue(a.getTeam() == restored.getTeam(), "Re-registration missed the new team");
+
+        saved.putInt(NbtTagConstants.TAG_TEAM_COLOR, Integer.MAX_VALUE);
+        final Colony recovered = Colony.loadColony(saved, level);
+        helper.assertTrue(recovered != null && recovered.getTeamColonyColor() == ChatFormatting.WHITE, "Bad team color prevented colony load");
+        a.discard();
+        helper.assertTrue(board.getPlayersTeam(stable) == null && b.getTeam() == colonies[1].getTeam(), "Removal changed another colony");
         helper.succeed();
     }
 
