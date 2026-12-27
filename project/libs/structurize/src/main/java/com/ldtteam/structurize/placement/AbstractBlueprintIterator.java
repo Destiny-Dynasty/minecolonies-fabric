@@ -140,9 +140,11 @@ public abstract class AbstractBlueprintIterator
      */
     public void setProgressPos(final BlockPos localPosition)
     {
-        if (localPosition.equals(NULL_POS))
+        // Negative cursors are sentinels or stale save data. They must never index a layer.
+        if (localPosition.getX() < 0 || localPosition.getY() < 0 || localPosition.getZ() < 0
+              || size.getX() <= 0 || size.getY() <= 0 || size.getZ() <= 0)
         {
-            this.progressPos.set(localPosition);
+            this.progressPos.set(NULL_POS);
         }
         else
         {

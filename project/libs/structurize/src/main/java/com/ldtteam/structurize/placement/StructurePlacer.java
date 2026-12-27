@@ -97,7 +97,19 @@ public class StructurePlacer
      */
     public AbstractBlueprintIterator createIteratorPreview(final BlockPos progressPos, final boolean includeEntities, final boolean removing)
     {
-        final AbstractBlueprintIterator preview = StructureIterators.getIterator(iteratorId, handler);
+        final AbstractBlueprintIterator preview;
+        if (iterator.getClass() == BlueprintIteratorHilbert.class)
+        {
+            preview = new BlueprintIteratorHilbert(handler, (BlueprintIteratorHilbert) iterator);
+        }
+        else if (iterator.getClass() == BlueprintIteratorRandom.class)
+        {
+            preview = new BlueprintIteratorRandom(handler, (BlueprintIteratorRandom) iterator);
+        }
+        else
+        {
+            preview = StructureIterators.getIterator(iteratorId, handler);
+        }
         preview.setProgressPos(progressPos);
         if (includeEntities)
         {
@@ -145,7 +157,7 @@ public class StructurePlacer
             iterator.includeEntities();
         }
 
-        iterator.setProgressPos(new BlockPos(inputPos.getX(), inputPos.getY(), inputPos.getZ()));
+        iterator.setProgressPos(inputPos);
 
         AbstractBlueprintIterator.Result iterationResult = iterateFunction.get();
         BlockPos lastPos = inputPos;

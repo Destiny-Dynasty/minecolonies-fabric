@@ -4,120 +4,72 @@ import com.ldtteam.structurize.placement.structure.IStructureHandler;
 import net.minecraft.core.BlockPos;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
- * A hilbert space-filling curve, generalised to any dimensions.
+ * A Hilbert space-filling curve, generalised to any dimensions.
  */
 public class BlueprintIteratorHilbert extends AbstractBlueprintIterator
 {
-    /**
-     * Ordered list of positions for each layer.
-     */
-    private final List<BlockPos> positions = new ArrayList<>();
-    /**
-     * Current index into the positions list.
-     */
-    private int                  index;
+    private final BlueprintLayer layer;
+    private int index;
 
-    public BlueprintIteratorHilbert(@NotNull final IStructureHandler structureHandler)
+    public BlueprintIteratorHilbert(@NotNull final IStructureHandler handler)
     {
-        super(structureHandler);
+        super(handler);
+        layer = new BlueprintLayer(size);
+        if (layer.size() > 0) generateLayerPattern();
+        index = 0;
+    }
 
-        generateLayerPattern();
+    BlueprintIteratorHilbert(final IStructureHandler handler, final BlueprintIteratorHilbert source)
+    {
+        super(handler);
+        layer = source.layer;
     }
 
     @Override
     public Result increment()
     {
-        if (this.progressPos.equals(NULL_POS))
-        {
-            this.index = 0;
-            this.progressPos.set(this.positions.get(0));
-            return Result.NEW_BLOCK;
-        }
-
-        return iterate((this.progressPos.getY() & 1) == 0, true);
+        return iterate(true);
     }
 
     @Override
     public Result decrement()
     {
-        if (this.progressPos.equals(NULL_POS))
-        {
-            this.index = (this.size.getY() & 1) == 0 ? this.positions.size() - 1 : 0;
-            this.progressPos.set(this.positions.get(this.index).above(this.size.getY() - 1));
-            return Result.NEW_BLOCK;
-        }
-
-        return iterate((this.progressPos.getY() & 1) == 0, false);
+        return iterate(false);
     }
 
     @Override
-    public void setProgressPos(@NotNull BlockPos localPosition)
+    public void setProgressPos(@NotNull final BlockPos localPosition)
     {
         super.setProgressPos(localPosition);
-
-        if (!this.progressPos.equals(NULL_POS))
-        {
-            for (int i = 0; i < this.positions.size(); ++i)
-            {
-                final BlockPos pos = this.positions.get(i);
-                if (pos.getX() == this.progressPos.getX() && pos.getZ() == this.progressPos.getZ())
-                {
-                    this.index = i;
-                    return;
-                }
-            }
-            this.index = 0;
-        }
+        index = progressPos.equals(NULL_POS) ? 0 : layer.index(progressPos);
     }
 
-    private Result iterate(final boolean forward, final boolean up)
+    private Result iterate(final boolean up)
     {
-        if (forward)
+        if (layer.size() == 0 || size.getY() == 0) return Result.AT_END;
+        if (progressPos.equals(NULL_POS))
         {
-            if (this.index < this.positions.size() - 1)
-            {
-                ++this.index;
-                this.progressPos.set(this.positions.get(this.index).above(this.progressPos.getY()));
-                return Result.NEW_BLOCK;
-            }
+            final int y = up ? 0 : size.getY() - 1;
+            index = (y & 1) == 0 ? 0 : layer.size() - 1;
+            layer.move(progressPos, index, y);
+            return Result.NEW_BLOCK;
+        }
+
+        final int y = progressPos.getY();
+        final int next = index + ((y & 1) == 0 ? 1 : -1);
+        if (next >= 0 && next < layer.size())
+        {
+            index = next;
+            layer.move(progressPos, index, y);
         }
         else
         {
-            if (this.index > 0)
-            {
-                --this.index;
-                this.progressPos.set(this.positions.get(this.index).above(this.progressPos.getY()));
-                return Result.NEW_BLOCK;
-            }
+            final int nextY = y + (up ? 1 : -1);
+            if (nextY < 0 || nextY >= size.getY()) return Result.AT_END;
+            progressPos.setY(nextY);
         }
-
-        return up ? moveUp() : moveDown();
-    }
-
-    private Result moveUp()
-    {
-        final int y = this.progressPos.getY() + 1;
-        if (y < this.size.getY())
-        {
-            this.progressPos.set(this.positions.get(this.index).above(y));
-            return Result.NEW_BLOCK;
-        }
-        return Result.AT_END;
-    }
-
-    private Result moveDown()
-    {
-        final int y = this.progressPos.getY() - 1;
-        if (y >= 0)
-        {
-            this.progressPos.set(this.positions.get(this.index).above(y));
-            return Result.NEW_BLOCK;
-        }
-        return Result.AT_END;
+        return Result.NEW_BLOCK;
     }
 
     private void generateLayerPattern()
@@ -145,7 +97,7 @@ public class BlueprintIteratorHilbert extends AbstractBlueprintIterator
         {
             for (int i = 0; i < width; ++i, x += dax, z += daz)
             {
-                this.positions.add(new BlockPos(x, 0, z));
+                layer.put(index++, x, z);
             }
             return;
         }
@@ -155,7 +107,7 @@ public class BlueprintIteratorHilbert extends AbstractBlueprintIterator
         {
             for (int i = 0; i < height; ++i, x += dbx, z += dbz)
             {
-                this.positions.add(new BlockPos(x, 0, z));
+                layer.put(index++, x, z);
             }
             return;
         }
