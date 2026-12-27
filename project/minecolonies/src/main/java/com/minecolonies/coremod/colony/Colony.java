@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import com.minecolonies.fabric.capability.CapabilityHooks;
@@ -1002,6 +1003,7 @@ public class Colony implements IColony
         if (w.dimension() == dimensionId)
         {
             this.world = w;
+            for (final IBuilding building : buildingManager.getBuildings().values()) ContainerUpdateHooks.track(building, true);
             // Register a new event handler
             if (eventHandler == null)
             {
@@ -1031,6 +1033,7 @@ public class Colony implements IColony
         }
 
         releaseChunkTickets();
+        for (final IBuilding building : buildingManager.getBuildings().values()) ContainerUpdateHooks.track(building, false);
         loadedChunks.clear();
         if (eventHandler != null)
         {

@@ -15,6 +15,7 @@
     "PlayerDropMixin",
     "RandomizableContainerBlockEntityMixin",
     "ServerPlayerClaimsMixin",
+    "ServerLevelContainersMixin",
     "ServerPlayerDimensionTravelMixin",
     "ThrownPotionMixin"
   ],

@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.buildings;
 
+import net.minecraft.server.level.ServerLevel;
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.IColony;
@@ -77,6 +79,12 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
     {
         super.deserializeNBT(compound);
 
+        if (!containerList.isEmpty())
+        {
+            for (final BlockPos previous : containerList) containerChanged(previous, false);
+            containerList.clear();
+        }
+        containerSnapshot = null;
         final ListTag containerTagList = compound.getList(TAG_CONTAINERS, Tag.TAG_COMPOUND);
         for (int i = 0; i < containerTagList.size(); ++i)
         {
@@ -128,13 +136,24 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
     @Override
     public void addContainerPosition(@NotNull final BlockPos pos)
     {
-        if (containerList.add(pos.immutable())) containerSnapshot = null;
+        if (containerList.add(pos.immutable())) containerChanged(pos, true);
     }
 
     @Override
     public void removeContainerPosition(final BlockPos pos)
     {
-        if (containerList.remove(pos)) containerSnapshot = null;
+        if (containerList.remove(pos)) containerChanged(pos, false);
+    }
+
+    private void containerChanged(final BlockPos pos, final boolean added)
+    {
+        containerSnapshot = null;
+        if (tileEntity instanceof TileEntityColonyBuilding hut) hut.invalidateContainers();
+        if (colony.getWorld() instanceof ServerLevel level
+            && colony.getBuildingManager().getBuilding(getID()) == this)
+        {
+            ContainerUpdateHooks.of(level).update(this, pos, added);
+        }
     }
 
     @Override

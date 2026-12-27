@@ -5,206 +5,158 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.request.RequestState;
-import com.minecolonies.api.colony.requestsystem.resolver.IRequestResolver;
 import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
-import com.minecolonies.api.colony.requestsystem.resolver.retrying.IRetryingRequestResolver;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
-import com.minecolonies.api.util.ItemStackUtils;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.coremod.colony.requestsystem.management.IStandardRequestManager;
+import com.minecolonies.coremod.colony.requestsystem.resolvers.StandardRetryingRequestResolver;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
-/** Bridges vanilla container mutations to the MineColonies request lifecycle. */
+/** Bridges changes to explicitly registered vanilla inventories to the request system. */
 public final class ContainerUpdateHooks
 {
-    private record PendingContainerUpdate(ServerLevel level, BlockPos position)
+    public interface Holder
     {
+        ContainerUpdateHooks minecolonies$containers();
     }
 
-    private static final Set<PendingContainerUpdate> PENDING_UPDATES = ConcurrentHashMap.newKeySet();
+    private record Owner(int colonyId, BlockPos building) {}
 
-    private ContainerUpdateHooks()
+    // Owned by one ServerLevel. This index has no references to chunks, block
+    // entities, buildings or worlds and can never keep any of them alive.
+    private final Long2ObjectOpenHashMap<List<Owner>> owners = new Long2ObjectOpenHashMap<>();
+    private final LongLinkedOpenHashSet pending = new LongLinkedOpenHashSet();
+
+    public static ContainerUpdateHooks of(final ServerLevel level)
     {
+        return ((Holder) level).minecolonies$containers();
     }
 
-    /** Register the one-tick retry used for requests created in the same tick as a container mutation. */
     public static void registerServerTick()
     {
-        ServerTickEvents.END_SERVER_TICK.register(ContainerUpdateHooks::processDeferredUpdates);
+        ServerTickEvents.END_SERVER_TICK.register(server ->
+        {
+            for (final ServerLevel level : server.getAllLevels()) of(level).flush(level);
+        });
+    }
+
+    public static void track(final IBuilding building, final boolean add)
+    {
+        if (building.getColony().getWorld() instanceof ServerLevel level)
+        {
+            final ContainerUpdateHooks index = of(level);
+            for (final BlockPos pos : building.getContainerSnapshot()) index.update(building, pos, add);
+        }
+    }
+
+    public void update(final IBuilding building, final BlockPos pos, final boolean add)
+    {
+        if (pos.equals(building.getPosition())) return;
+        final long key = pos.asLong();
+        final Owner owner = new Owner(building.getColony().getID(), building.getID().immutable());
+        final List<Owner> previous = owners.get(key);
+        if (previous == null)
+        {
+            if (add) owners.put(key, List.of(owner));
+            return;
+        }
+        if (previous.contains(owner) == add) return;
+        final List<Owner> next = new ArrayList<>(previous);
+        if (add) next.add(owner);
+        else next.remove(owner);
+        if (next.isEmpty()) owners.remove(key);
+        else owners.put(key, List.copyOf(next));
+    }
+
+    /** Unrelated chests and hoppers do not even read a slot or look up a colony. */
+    public static void notifyRegisteredContainerChanged(final BlockEntity entity)
+    {
+        if (entity instanceof Container && entity.getLevel() instanceof ServerLevel level && !entity.isRemoved())
+        {
+            final long pos = entity.getBlockPos().asLong();
+            if (level.getServer().isSameThread()) of(level).queue(pos);
+            else level.getServer().execute(() -> of(level).queue(pos));
+        }
+    }
+
+    private void queue(final long pos)
+    {
+        if (owners.containsKey(pos)) pending.add(pos);
     }
 
     /**
-     * Re-evaluate deliverable requests when a registered vanilla container receives items.
-     *
-     * @param blockEntity the changed container block entity.
+     * Resolve against final contents after all writes, including a worker creating
+     * its request during the same tick. Mutations caused by callbacks wait for
+     * the following tick and cannot re-enter the transfer currently in progress.
      */
-    public static void notifyRegisteredContainerChanged(final BlockEntity blockEntity)
+    public void flush(final ServerLevel level)
     {
-        if (processContainerChanged(blockEntity) && blockEntity.getLevel() instanceof ServerLevel level)
+        for (int remaining = pending.size(); remaining > 0; --remaining)
         {
-            // A worker can create and assign its request immediately before the
-            // vanilla container mutation. The persisted assignment is then
-            // visible while the building's request map is still being updated;
-            // retry once after the current server tick has settled that state.
-            PENDING_UPDATES.add(new PendingContainerUpdate(level, blockEntity.getBlockPos()));
-        }
-    }
-
-    private static void processDeferredUpdates(final MinecraftServer server)
-    {
-        PENDING_UPDATES.removeIf(update -> update.level().getServer() != server);
-        for (final PendingContainerUpdate update : PENDING_UPDATES)
-        {
-            if (update.level().getServer() != server)
+            final long key = pending.removeFirstLong();
+            final List<Owner> registered = owners.get(key);
+            if (registered == null) continue;
+            final BlockPos pos = BlockPos.of(key);
+            if (!WorldUtil.isBlockLoaded(level, pos) || !(level.getBlockEntity(pos) instanceof Container inventory)) continue;
+            for (final Owner owner : registered)
             {
-                continue;
-            }
-
-            PENDING_UPDATES.remove(update);
-            final BlockEntity blockEntity = update.level().getBlockEntity(update.position());
-            if (blockEntity != null)
-            {
-                processContainerChanged(blockEntity);
+                final IColony colony = IColonyManager.getInstance().getColonyByWorld(owner.colonyId(), level);
+                if (colony == null) continue;
+                final IBuilding building = colony.getBuildingManager().getBuilding(owner.building());
+                if (building == null || !building.getContainerSnapshot().contains(pos)) continue;
+                notifyBuilding(colony, building, inventory);
             }
         }
     }
 
-    private static boolean processContainerChanged(final BlockEntity blockEntity)
+    private static boolean matches(final IRequest<?> request, final Container inventory)
     {
-        if (!(blockEntity instanceof Container container))
+        if (!(request.getRequest() instanceof IDeliverable deliverable)) return false;
+        for (int slot = 0, slots = inventory.getContainerSize(); slot < slots; ++slot)
         {
-            return false;
+            final ItemStack stack = inventory.getItem(slot);
+            if (!stack.isEmpty() && deliverable.matches(stack)) return true;
         }
+        return false;
+    }
 
-        final Level level = blockEntity.getLevel();
-        if (level == null || level.isClientSide)
+    private static void notifyBuilding(final IColony colony, final IBuilding building, final Container inventory)
+    {
+        final var manager = colony.getRequestManager();
+        manager.onColonyUpdate(request -> matches(request, inventory));
+
+        // A save can contain a retry assignment without its timer. Inspect only
+        // that resolver's actual assignments, never every citizen or request.
+        if (!(manager instanceof IStandardRequestManager standard)
+              || !(manager.getRetryingRequestResolver() instanceof StandardRetryingRequestResolver retry)) return;
+        final Collection<IToken<?>> assigned = standard.getRequestResolverRequestAssignmentDataStore()
+          .getAssignments().get(retry.getId());
+        if (assigned == null || assigned.isEmpty()) return;
+        List<IToken<?>> missing = null;
+        for (final IToken<?> token : assigned)
         {
-            return false;
+            if (retry.getAssignedRequests().containsKey(token)) continue;
+            final IRequest<?> request = manager.getRequestForToken(token);
+            if (request == null || request.hasChildren() || request.getState() != RequestState.IN_PROGRESS
+                  || !building.getRequester().getId().equals(request.getRequester().getId()) || !matches(request, inventory)) continue;
+            if (missing == null) missing = new ArrayList<>();
+            missing.add(token);
         }
-
-        final List<ItemStack> contents = new ArrayList<>();
-        for (int slot = 0; slot < container.getContainerSize(); slot++)
+        if (missing == null) return;
+        for (final IToken<?> token : missing)
         {
-            final ItemStack stack = container.getItem(slot);
-            if (!ItemStackUtils.isEmpty(stack))
-            {
-                contents.add(stack.copy());
-            }
+            if (assigned.contains(token) && manager.getRequestForToken(token) != null) manager.reassignRequest(token, List.of());
         }
-
-        if (contents.isEmpty())
-        {
-            return false;
-        }
-
-        final var containerPos = blockEntity.getBlockPos();
-        boolean matchedContainer = false;
-        for (final IColony colony : IColonyManager.getInstance().getColonies(level))
-        {
-            for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
-            {
-                if (!building.getContainers().contains(containerPos))
-                {
-                    continue;
-                }
-
-                matchedContainer = true;
-
-                // The retrying resolver normally performs this reassignment
-                // from onColonyUpdate. Its persisted assignment table can be
-                // ahead of the resolver's in-memory request cache while a
-                // worker-created request is still in its first tick, however.
-                // In that window the callback is received but the request is
-                // left in the retrying resolver. Revisit only matching open
-                // requests owned by this building as a Fabric-side fallback;
-                // this keeps vanilla container insertion from depending on a
-                // later retry delay and does not disturb unrelated resolvers.
-                final Set<IToken<?>> requestTokens = new LinkedHashSet<>();
-                for (final Collection<IToken<?>> tokens : building.getOpenRequestsByRequestableType().values())
-                {
-                    requestTokens.addAll(tokens);
-                }
-                for (final var citizen : colony.getCitizenManager().getCitizenSnapshot())
-                {
-                    for (final IRequest<?> request : building.getOpenRequests(citizen.getId()))
-                    {
-                        requestTokens.add(request.getId());
-                    }
-                }
-                try
-                {
-                    for (final IRequest<?> request : ((IStandardRequestManager) colony.getRequestManager()).getRequestHandler()
-                      .getRequestsMadeByRequester(building.getRequester()))
-                    {
-                        requestTokens.add(request.getId());
-                    }
-                }
-                catch (final ClassCastException ignored)
-                {
-                    // The portable request manager is standard in production;
-                    // the building map above remains sufficient for wrappers.
-                }
-
-                // onColonyUpdate can remove requests from the building's
-                // open-request index, so the fallback must use this snapshot.
-                colony.getRequestManager().onColonyUpdate(request ->
-                    request.getRequest() instanceof IDeliverable deliverable
-                        && contents.stream().anyMatch(deliverable::matches));
-
-                for (final IToken<?> requestToken : requestTokens)
-                {
-                    final IRequest<?> request = colony.getRequestManager().getRequestForToken(requestToken);
-                    if (request == null
-                          || request.getState().ordinal() >= RequestState.COMPLETED.ordinal()
-                          || request.getRequest() instanceof IDeliverable deliverable && contents.stream().noneMatch(deliverable::matches)
-                          || request.hasChildren())
-                    {
-                        continue;
-                    }
-
-                    final IRequestResolver<?> resolver;
-                    try
-                    {
-                        resolver = colony.getRequestManager().getResolverForRequest(requestToken);
-                    }
-                    catch (final IllegalArgumentException ignored)
-                    {
-                        continue;
-                    }
-
-                    if (!(resolver instanceof IRetryingRequestResolver)
-                          || !(request.getRequest() instanceof IDeliverable))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        colony.getRequestManager().reassignRequest(requestToken, Collections.emptyList());
-                    }
-                    catch (final IllegalArgumentException exception)
-                    {
-                        // A request can be completed by another resolver
-                        // between the callback and this defensive pass.
-                    }
-                }
-            }
-        }
-
-        return matchedContainer;
     }
 }

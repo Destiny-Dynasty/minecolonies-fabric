@@ -448,11 +448,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void tick()
     {
-        if (combinedInv != null)
-        {
-            combinedInv.invalidate();
-            combinedInv = null;
-        }
+        invalidateContainers();
         if (!getLevel().isClientSide && colonyId == 0)
         {
             final IColony tempColony = IColonyManager.getInstance().getColonyByPosFromWorld(getLevel(), this.getPosition());
@@ -580,6 +576,16 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     public void updateBlockState()
     {
         // Do nothing
+    }
+
+    /** Container registration can change between two transfers in the same tick. */
+    public void invalidateContainers()
+    {
+        if (combinedInv != null)
+        {
+            combinedInv.invalidate();
+            combinedInv = null;
+        }
     }
 
     @NotNull

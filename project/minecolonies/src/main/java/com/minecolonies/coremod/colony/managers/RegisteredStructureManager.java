@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
 import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -72,7 +73,7 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
      * List of building in the colony.
      */
     @NotNull
-    private ImmutableMap<BlockPos, IBuilding> buildings = ImmutableMap.of();
+    private Map<BlockPos, IBuilding> buildings = ImmutableMap.of();
 
     /**
      * List of fields of the colony.
@@ -136,7 +137,13 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     @Override
     public void read(@NotNull final CompoundTag compound)
     {
+        for (final IBuilding old : buildings.values()) ContainerUpdateHooks.track(old, false);
         buildings = ImmutableMap.of();
+        fields.clear();
+        wareHouses.clear();
+        mysticalSites.clear();
+        leisureSites = ImmutableList.of();
+        townHall = null;
         maxChunkX = colony.getCenter().getX() >> 4;
         minChunkX = colony.getCenter().getX() >> 4;
         maxChunkZ = colony.getCenter().getZ() >> 4;
@@ -159,15 +166,28 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
 
         //  Buildings
         final ListTag buildingTagList = compound.getList(TAG_BUILDINGS, Tag.TAG_COMPOUND);
-        for (int i = 0; i < buildingTagList.size(); ++i)
+        // Some modules look up previously restored buildings. Make those visible
+        // immediately, but freeze the completed map only once, not once per hut.
+        final Map<BlockPos, IBuilding> restored = new LinkedHashMap<>(buildingTagList.size());
+        buildings = Collections.unmodifiableMap(restored);
+        try
         {
-            final CompoundTag buildingCompound = buildingTagList.getCompound(i);
-            @Nullable final IBuilding b = IBuildingDataManager.getInstance().createFrom(colony, buildingCompound);
-            if (b != null)
+            for (int i = 0; i < buildingTagList.size(); ++i)
             {
-                addBuilding(b);
-                setMaxChunk(b);
+                final IBuilding building = IBuildingDataManager.getInstance().createFrom(colony, buildingTagList.getCompound(i));
+                if (building == null) continue;
+                if (restored.putIfAbsent(building.getID(), building) != null)
+                {
+                    Log.getLogger().warn("Duplicate building at {} in colony {}", building.getID(), colony.getID());
+                    continue;
+                }
+                onBuildingAdded(building);
+                setMaxChunk(building);
             }
+        }
+        finally
+        {
+            buildings = ImmutableMap.copyOf(restored);
         }
 
         if (compound.contains(TAG_LEISURE))
@@ -630,29 +650,28 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     @Override
     public void removeBuilding(@NotNull final IBuilding building, final Set<ServerPlayer> subscribers)
     {
-        if (buildings.containsKey(building.getID()))
+        if (buildings.get(building.getID()) != building) return;
+        ContainerUpdateHooks.track(building, false);
+        final ImmutableMap.Builder<BlockPos, IBuilding> builder = new ImmutableMap.Builder<>();
+        for (final IBuilding tbuilding : buildings.values())
         {
-            final ImmutableMap.Builder<BlockPos, IBuilding> builder = new ImmutableMap.Builder<>();
-            for (final IBuilding tbuilding : buildings.values())
+            if (tbuilding != building)
             {
-                if (tbuilding != building)
-                {
-                    builder.put(tbuilding.getID(), tbuilding);
-                }
+                builder.put(tbuilding.getID(), tbuilding);
             }
-
-            buildings = builder.build();
-
-            for (final ServerPlayer player : subscribers)
-            {
-                Network.getNetwork().sendToPlayer(new ColonyViewRemoveBuildingMessage(colony, building.getID()), player);
-            }
-
-            Log.getLogger().info(String.format("Colony %d - removed AbstractBuilding %s of type %s",
-              colony.getID(),
-              building.getID(),
-              building.getSchematicName()));
         }
+
+        buildings = builder.build();
+
+        for (final ServerPlayer player : subscribers)
+        {
+            Network.getNetwork().sendToPlayer(new ColonyViewRemoveBuildingMessage(colony, building.getID()), player);
+        }
+
+        Log.getLogger().info(String.format("Colony %d - removed AbstractBuilding %s of type %s",
+          colony.getID(),
+          building.getID(),
+          building.getSchematicName()));
 
         if (building instanceof BuildingTownHall)
         {
@@ -816,6 +835,12 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     private void addBuilding(@NotNull final IBuilding building)
     {
         buildings = new ImmutableMap.Builder<BlockPos, IBuilding>().putAll(buildings).put(building.getID(), building).build();
+        onBuildingAdded(building);
+    }
+
+    private void onBuildingAdded(final IBuilding building)
+    {
+        ContainerUpdateHooks.track(building, true);
 
         building.markDirty();
 
