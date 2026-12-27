@@ -66,7 +66,7 @@ public class PrivateWorkerCraftingProductionResolver extends AbstractCraftingPro
     {
         manager.updateRequestState(request.getId(), RequestState.FINALIZING);
 
-        final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(request.getRequest().getRecipeID());
+        final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipe(request.getRequest().getRecipeID());
 
         if (storage == null)
         {
@@ -82,7 +82,11 @@ public class PrivateWorkerCraftingProductionResolver extends AbstractCraftingPro
         }
         for (int i = 0; i < request.getRequest().getCount(); i++)
         {
-            module.fullFillRecipe(storage);
+            if (!module.fullFillRecipe(storage))
+            {
+                manager.updateRequestState(request.getId(), RequestState.FAILED);
+                return;
+            }
         }
 
         manager.updateRequestState(request.getId(), RequestState.RESOLVED);

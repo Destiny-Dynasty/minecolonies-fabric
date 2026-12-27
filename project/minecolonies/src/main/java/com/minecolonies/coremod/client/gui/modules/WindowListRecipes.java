@@ -106,6 +106,7 @@ public class WindowListRecipes extends AbstractModuleWindow
     private void toggleRecipe(final Button button)
     {
         final int row = recipeList.getListElementIndexByPane(button);
+        if (row < 0 || row >= module.getRecipes().size()) return;
         module.toggle(row);
         Network.getNetwork().sendToServer(new ToggleRecipeMessage(buildingView, row, module.getProducer().getRuntimeID()));
     }
@@ -118,6 +119,7 @@ public class WindowListRecipes extends AbstractModuleWindow
     {
         final boolean shift = InputConstants.isKeyDown(mc.getWindow().getWindow(), GLFW.GLFW_KEY_LEFT_SHIFT);
         final int row = recipeList.getListElementIndexByPane(button);
+        if (row < 0 || row >= module.getRecipes().size()) return;
         module.switchOrder(row, row + 1, shift);
         Network.getNetwork().sendToServer(new ChangeRecipePriorityMessage(buildingView, row, false, module.getProducer().getRuntimeID(), shift));
         recipeList.refreshElementPanes();
@@ -131,6 +133,7 @@ public class WindowListRecipes extends AbstractModuleWindow
     {
         final boolean shift = InputConstants.isKeyDown(mc.getWindow().getWindow(), GLFW.GLFW_KEY_LEFT_SHIFT);
         final int row = recipeList.getListElementIndexByPane(button);
+        if (row < 0 || row >= module.getRecipes().size()) return;
         module.switchOrder(row, row - 1, shift);
         Network.getNetwork().sendToServer(new ChangeRecipePriorityMessage(buildingView, row, true, module.getProducer().getRuntimeID(), shift));
         recipeList.refreshElementPanes();
@@ -143,6 +146,7 @@ public class WindowListRecipes extends AbstractModuleWindow
     private void removeClicked(final Button button)
     {
         final int row = recipeList.getListElementIndexByPane(button);
+        if (row < 0 || row >= module.getRecipes().size()) return;
         final IRecipeStorage data = module.getRecipes().get(row);
         module.removeRecipe(row);
         recipeList.refreshElementPanes();

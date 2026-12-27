@@ -95,7 +95,7 @@ public abstract class AbstractCraftingProductionResolver<C extends AbstractCraft
     @Override
     public List<IToken<?>> attemptResolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends C> request)
     {
-        final AbstractBuilding building = getBuilding(manager, request.getId()).map(r -> (AbstractBuilding) r).get();
+        if (!(getBuilding(manager, request.getId()).orElse(null) instanceof AbstractBuilding building)) return null;
         return attemptResolveForBuilding(manager, request, building);
     }
 
@@ -203,8 +203,14 @@ public abstract class AbstractCraftingProductionResolver<C extends AbstractCraft
     @Override
     public void resolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends C> request)
     {
-        final AbstractBuilding building = getBuilding(manager, request.getId()).map(r -> (AbstractBuilding) r).get();
-        resolveForBuilding(manager, request, building);
+        if (getBuilding(manager, request.getId()).orElse(null) instanceof AbstractBuilding building)
+        {
+            resolveForBuilding(manager, request, building);
+        }
+        else
+        {
+            manager.updateRequestState(request.getId(), RequestState.FAILED);
+        }
     }
 
     protected void onAssignedToThisResolverForBuilding(
@@ -226,8 +232,10 @@ public abstract class AbstractCraftingProductionResolver<C extends AbstractCraft
     @Override
     public void onRequestAssigned(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends C> request, final boolean simulation)
     {
-        final AbstractBuilding building = getBuilding(manager, request.getId()).map(r -> (AbstractBuilding) r).get();
-        onAssignedToThisResolverForBuilding(manager, request, simulation, building);
+        if (getBuilding(manager, request.getId()).orElse(null) instanceof AbstractBuilding building)
+        {
+            onAssignedToThisResolverForBuilding(manager, request, simulation, building);
+        }
     }
 
     /**
@@ -258,7 +266,11 @@ public abstract class AbstractCraftingProductionResolver<C extends AbstractCraft
         final int craftingCount = CraftingUtils.calculateMaxCraftingCount(request.getRequest().getCount(), storage);
         for (int i = 0; i < craftingCount; i++)
         {
-            module.fullFillRecipe(storage);
+            if (!module.fullFillRecipe(storage))
+            {
+                manager.updateRequestState(request.getId(), RequestState.FAILED);
+                return;
+            }
         }
 
         manager.updateRequestState(request.getId(), RequestState.RESOLVED);

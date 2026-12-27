@@ -44,13 +44,10 @@ public class CustomRecipeFactory implements IFactory<FactoryVoidInput, CustomRec
         {
             throw new IllegalArgumentException("Unsupported context - Invalid Crafter Recipe crafter");
         }
-        if (!(context[5] instanceof ResourceLocation) ||
-              !(context[6] instanceof ResourceLocation) ||
-              !(context[7] instanceof ResourceLocation))
-        {
-            throw new IllegalArgumentException("Unsupported context - Invalid ResourceLocation");
-        }
-        if(!(context[8] instanceof ResourceLocation))
+        if (!(context[5] instanceof ResourceLocation)
+              || (context[6] != null && !(context[6] instanceof ResourceLocation))
+              || (context[7] != null && !(context[7] instanceof ResourceLocation))
+              || (context[8] != null && !(context[8] instanceof ResourceLocation)))
         {
             throw new IllegalArgumentException("Unsupported context - Invalid ResourceLocation");
         }
@@ -113,7 +110,7 @@ public class CustomRecipeFactory implements IFactory<FactoryVoidInput, CustomRec
         // Be aware of the 2MB limit for CompoundTags if assigning a large number of these together into a listNBT.
         final CompoundTag compound = new CompoundTag();
         compound.putString(RECIPE_CRAFTER_PROP, recipe.getCrafter());
-        compound.putString(CUSTOM_RECIPE_ID_PROP, recipe.getRecipeStorage().getRecipeSource().toString());
+        compound.putString(CUSTOM_RECIPE_ID_PROP, recipe.getRecipeId().toString());
         if(recipe.getRequiredResearchId() != null)
         {
             compound.putString(RECIPE_RESEARCHID_PROP, recipe.getRequiredResearchId().toString());
@@ -167,52 +164,21 @@ public class CustomRecipeFactory implements IFactory<FactoryVoidInput, CustomRec
         return compound;
     }
 
+    private static ResourceLocation readOptionalId(final CompoundTag tag, final String name)
+    {
+        return tag.contains(name, Tag.TAG_STRING) ? ResourceLocation.tryParse(tag.getString(name)) : null;
+    }
+
     @NotNull
     @Override
     public CustomRecipe deserialize(@NotNull final IFactoryController controller, @NotNull final CompoundTag nbt)
     {
         final String crafter = nbt.getString(RECIPE_CRAFTER_PROP);
-        final ResourceLocation recipeId;
-        if(nbt.hasUUID(CUSTOM_RECIPE_ID_PROP))
-        {
-            recipeId = new ResourceLocation(nbt.getString(CUSTOM_RECIPE_ID_PROP));
-        }
-        else
-        {
-            recipeId = null;
-        }
-        final ResourceLocation researchReq;
-        if(nbt.hasUUID(RECIPE_RESEARCHID_PROP))
-        {
-            researchReq = new ResourceLocation(nbt.getString(RECIPE_RESEARCHID_PROP));
-        }
-        else
-        {
-            researchReq = null;
-        }
-        final ResourceLocation researchExclude;
-        if(nbt.hasUUID(RECIPE_EXCLUDED_RESEARCHID_PROP))
-        {
-             researchExclude = new ResourceLocation(nbt.getString(RECIPE_EXCLUDED_RESEARCHID_PROP));
-        }
-        else
-        {
-            researchExclude = null;
-        }
-        final ResourceLocation lootTable;
-        if(nbt.hasUUID(RECIPE_LOOTTABLE_PROP))
-        {
-            lootTable = new ResourceLocation(nbt.getAsString());
-        }
-        else
-        {
-            lootTable = null;
-        }
-        IToolType requiredTool = ToolType.NONE;
-        if(nbt.hasUUID(RECIPE_TOOL_PROP))
-        {
-            requiredTool = ToolType.getToolType(nbt.getAsString());
-        }
+        final ResourceLocation recipeId = new ResourceLocation(nbt.getString(CUSTOM_RECIPE_ID_PROP));
+        final ResourceLocation researchReq = readOptionalId(nbt, RECIPE_RESEARCHID_PROP);
+        final ResourceLocation researchExclude = readOptionalId(nbt, RECIPE_EXCLUDED_RESEARCHID_PROP);
+        final ResourceLocation lootTable = readOptionalId(nbt, RECIPE_LOOTTABLE_PROP);
+        final IToolType requiredTool = ToolType.getToolType(nbt.getString(RECIPE_TOOL_PROP));
         final int minBldgLevel = nbt.getInt(RECIPE_BUILDING_MIN_LEVEL_PROP);
         final int maxBldgLevel = nbt.getInt(RECIPE_BUILDING_MAX_LEVEL_PROP);
         final boolean mustExist = nbt.getBoolean(RECIPE_MUST_EXIST);
@@ -244,11 +210,11 @@ public class CustomRecipeFactory implements IFactory<FactoryVoidInput, CustomRec
         {
             if(alt instanceof CompoundTag)
             {
-                secondaryOutput.add(ItemStack.of((CompoundTag)alt));
+                altOutputs.add(ItemStack.of((CompoundTag)alt));
             }
         }
 
-        final Block intermediate = FabricRegistries.BLOCKS.getValue(new ResourceLocation(nbt.get(RECIPE_INTERMEDIATE_PROP).getAsString()));
+        final Block intermediate = FabricRegistries.BLOCKS.getValue(new ResourceLocation(nbt.getString(RECIPE_INTERMEDIATE_PROP)));
 
         return getNewInstance(crafter, minBldgLevel, maxBldgLevel, mustExist, showTooltip, recipeId, researchReq, researchExclude, lootTable, requiredTool, inputs, primaryOutput, secondaryOutput, altOutputs, intermediate);
     }
@@ -259,7 +225,7 @@ public class CustomRecipeFactory implements IFactory<FactoryVoidInput, CustomRec
         // This serialization is drastically more efficient: expect <150 bytes per recipes, avg, compared to 800 bytes for CompoundTag variant.
         // It also avoids populating the RecipeStorage cached inside the CustomRecipe.
         packetBuffer.writeUtf(recipe.getCrafter());
-        packetBuffer.writeResourceLocation(recipe.getRecipeStorage().getRecipeSource());
+        packetBuffer.writeResourceLocation(recipe.getRecipeId());
         packetBuffer.writeBoolean(recipe.getRequiredResearchId() != null);
         if(recipe.getRequiredResearchId() != null)
         {

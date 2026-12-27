@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.requestsystem.data;
 
+import java.util.HashSet;
 import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.requestsystem.StandardFactoryController;
 import com.minecolonies.api.colony.requestsystem.data.IRequestSystemCrafterJobDataStore;
@@ -54,6 +55,12 @@ public class StandardRequestSystemCrafterJobDataStore implements IRequestSystemC
         this.id = id;
         this.queue = queue;
         this.tasks = tasks;
+        if (!queue.isEmpty() || !tasks.isEmpty())
+        {
+            final var seen = new HashSet<IToken<?>>();
+            queue.removeIf(token -> token == null || !seen.add(token));
+            tasks.removeIf(token -> token == null || !seen.add(token));
+        }
     }
 
     /**

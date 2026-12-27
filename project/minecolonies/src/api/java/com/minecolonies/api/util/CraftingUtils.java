@@ -22,6 +22,38 @@ import java.util.stream.Collectors;
 public final class CraftingUtils
 {
 
+    /** Largest whole batch that fits both the input and output stacks in a worker inventory.
+     * A zero result means that even one operation will not fit. */
+    public static int fittingBatch(final IRecipeStorage recipe, final int operations, final int slots)
+    {
+        final var output = recipe.getPrimaryOutput();
+        if (operations <= 0 || slots <= 0 || output.isEmpty()) return 0;
+        final var returns = recipe.getCraftingToolsAndSecondaryOutputs();
+        int low = 0;
+        int high = operations;
+        while (low < high)
+        {
+            final int amount = low == 0 && high == operations ? high : low + (int) (((long) high - low + 1L) / 2L);
+            long needed = stacks(output.getCount(), amount, output.getMaxStackSize());
+            for (final var item : recipe.getCleanedInput())
+            {
+                if (item.getAmount() <= 0 || item.isEmpty()) return 0;
+                final var stack = item.getItemStack();
+                final boolean reusable = !returns.isEmpty() && ItemStackUtils.compareItemStackListIgnoreStackSize(returns, stack, false, !item.ignoreNBT());
+                needed += stacks(item.getAmount(), reusable ? 1 : amount, stack.getMaxStackSize());
+                if (needed > slots) break;
+            }
+            if (needed <= slots) low = amount;
+            else high = amount - 1;
+        }
+        return low;
+    }
+
+    private static long stacks(final int amount, final int times, final int limit)
+    {
+        return limit <= 0 ? Long.MAX_VALUE / 2 : ((long) amount * times + limit - 1) / limit;
+    }
+
     private CraftingUtils()
     {
         throw new IllegalStateException("Tried to initialize: CraftingUtils but this is a Utility class.");

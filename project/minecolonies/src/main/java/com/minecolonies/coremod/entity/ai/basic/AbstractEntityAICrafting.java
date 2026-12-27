@@ -4,17 +4,14 @@ import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.colony.buildings.modules.ICraftingBuildingModule;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.request.RequestState;
-import com.minecolonies.api.colony.requestsystem.requestable.Stack;
 import com.minecolonies.api.colony.requestsystem.requestable.crafting.PublicCrafting;
 import com.minecolonies.api.crafting.IRecipeStorage;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.crafting.RecipeStorage;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
-import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate;
-import com.minecolonies.api.inventory.InventoryCitizen;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.Tuple;
@@ -127,6 +124,25 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
     }
 
     @Override
+    @Nullable
+    protected IAIState initSafetyChecks()
+    {
+        final var state = super.initSafetyChecks();
+        if (state != null) return state;
+        // A cancellation may arrive during walking, gathering, furnace work or a dump.
+        // Never finish the new head with the old recipe, counter or deliveries.
+        if (currentRequest != null && !job.isCurrentTask(currentRequest))
+        {
+            currentRequest = null;
+            currentRecipeStorage = null;
+            needsCurrently = null;
+            resetValues();
+            return START_WORKING;
+        }
+        return null;
+    }
+
+    @Override
     protected void updateRenderMetaData()
     {
         worker.setRenderMetadata(getState() == CRAFT ? RENDER_META_WORKING : "");
@@ -140,7 +156,7 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
     protected IAIState decide()
     {
         worker.getCitizenData().setVisibleStatus(VisibleCitizenStatus.WORKING);
-        if (job.getTaskQueue().isEmpty())
+        if (!job.hasTask())
         {
             if (worker.getNavigation().isDone())
             {
@@ -254,7 +270,7 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
         final int currentCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, currentRecipeStorage.getPrimaryOutput()));
         final int inProgressCount = getExtendedCount(currentRecipeStorage.getPrimaryOutput());
 
-        final int countPerIteration = currentRecipeStorage.getPrimaryOutput().getCount();
+        final int countPerIteration = Math.max(1, currentRecipeStorage.getPrimaryOutput().getCount());
         final int doneOpsCount = currentCount / countPerIteration;
         final int progressOpsCount = inProgressCount / countPerIteration;
 
@@ -333,13 +349,15 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
     protected IAIState checkForItems(@NotNull final IRecipeStorage storage)
     {
         final int inProgressCount = getExtendedCount(currentRecipeStorage.getPrimaryOutput());
-        final int countPerIteration = currentRecipeStorage.getPrimaryOutput().getCount();
-        final int progressOpsCount = inProgressCount / Math.max(countPerIteration, 1);
+        final int countPerIteration = Math.max(1, currentRecipeStorage.getPrimaryOutput().getCount());
+        final int progressOpsCount = inProgressCount / countPerIteration;
 
         final List<ItemStorage> input = storage.getCleanedInput();
         for (final ItemStorage inputStorage : input)
         {
-            final Predicate<ItemStack> predicate = stack -> !ItemStackUtils.isEmpty(stack) && new Stack(stack, false).matches(inputStorage.getItemStack());
+            final ItemStack inputStack = inputStorage.getItemStack();
+            final Predicate<ItemStack> predicate = stack -> !stack.isEmpty()
+              && ItemStackUtils.compareItemStacksIgnoreStackSize(stack, inputStack, false, !inputStorage.ignoreNBT());
             final int invCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), predicate);
             final ItemStack container = ItemStackUtils.getCraftingRemainingItem(inputStorage.getItemStack());
             final int remaining;
@@ -380,12 +398,12 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
      */
     protected IAIState craft()
     {
-        if (currentRecipeStorage == null || job.getCurrentTask() == null)
+        if (currentRecipeStorage == null || !job.hasTask())
         {
             return START_WORKING;
         }
 
-        if (currentRequest == null && job.getCurrentTask() != null)
+        if (currentRequest == null)
         {
             return GET_RECIPE;
         }
@@ -416,9 +434,7 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
         hitBlockWithToolInHand(building.getPosition());
         Network.getNetwork().sendToTrackingEntity(new LocalizedParticleEffectMessage(worker.getMainHandItem(), building.getPosition().above()), worker);
 
-        currentRequest = job.getCurrentTask();
-
-        if (currentRequest != null && (currentRequest.getState() == RequestState.CANCELLED || currentRequest.getState() == RequestState.FAILED))
+        if (currentRequest == null || !job.isCurrentTask(currentRequest))
         {
             currentRequest = null;
             incrementActionsDone(getActionRewardForCraftingSuccess());
@@ -530,7 +546,7 @@ public abstract class AbstractEntityAICrafting<J extends AbstractJobCrafter<?, J
         if (job.getMaxCraftingCount() == 0 && job.getProgress() == 0 && job.getCraftCounter() == 0 && currentRequest != null)
         {
             // Fallback security blanket. Normally, the craft() method should have dealt with the request.
-            if (currentRequest.getState() == RequestState.IN_PROGRESS)
+            if (currentRequest.getState() == RequestState.IN_PROGRESS && job.isCurrentTask(currentRequest))
             {
                 worker.getCitizenColonyHandler().getColony().getStatisticsManager().incrementBy(ITEMS_CRAFTED, currentRequest.getRequest().getCount());
                 job.finishRequest(true);

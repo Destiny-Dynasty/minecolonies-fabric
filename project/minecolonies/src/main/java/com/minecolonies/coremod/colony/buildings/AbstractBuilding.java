@@ -1928,16 +1928,17 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             {
                 final AbstractJobCrafter<?, ?> crafterJob = citizenData.getJob(AbstractJobCrafter.class);
 
-                if (!crafterJob.getAssignedTasks().isEmpty())
+                final List<IToken<?>> assignedTasks = crafterJob.getAssignedTasks();
+                if (!assignedTasks.isEmpty())
                 {
-                    final List<IToken<?>> assignedTasks = crafterJob.getAssignedTasks();
                     final IRequest<? extends IDeliverable> deliverableChildRequest = assignedTasks
                       .stream()
                       .map(colony.getRequestManager()::getRequestForToken)
+                      .filter(java.util.Objects::nonNull)
                       .map(IRequest::getChildren)
                       .flatMap(Collection::stream)
                       .map(colony.getRequestManager()::getRequestForToken)
-                      .filter(iRequest -> iRequest.getRequest() instanceof IDeliverable)
+                      .filter(iRequest -> iRequest != null && iRequest.getRequest() instanceof IDeliverable)
                       .filter(iRequest -> ((IRequest<? extends IDeliverable>) iRequest).getRequest()
                         .matches(stack))
                       .findFirst()

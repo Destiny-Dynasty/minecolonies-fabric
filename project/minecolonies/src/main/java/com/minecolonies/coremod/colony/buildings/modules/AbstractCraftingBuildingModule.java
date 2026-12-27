@@ -44,7 +44,6 @@ import net.minecraft.util.Tuple;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import com.minecolonies.fabric.inventory.IItemHandler;
@@ -54,7 +53,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static com.minecolonies.api.research.util.ResearchConstants.RECIPES;
 import static com.minecolonies.api.util.constant.BuildingConstants.*;
@@ -182,7 +180,7 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
         final ItemStack one = storage.getPrimaryOutput();
         for (final CustomRecipe rec : crafterRecipes.values())
         {
-            final ItemStack two = rec.getRecipeStorage().getPrimaryOutput();
+            final ItemStack two = rec.getPrimaryOutput();
             if (ItemStackUtils.compareItemStacksIgnoreStackSize(one, two) && one.getCount() == two.getCount())
             {
                 return true;
@@ -194,20 +192,13 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public void serializeNBT(@NotNull final CompoundTag compound)
     {
-        @NotNull final ListTag recipesTagList = recipes.stream()
-                                                  .map(iToken -> StandardFactoryController.getInstance().serialize(iToken))
-                                                  .collect(NBTUtils.toListNBT());
-        compound.put(TAG_RECIPES, recipesTagList);
-
-        @NotNull final ListTag disabledRecipesTag = new ListTag();
-        for (@NotNull final IToken<?> recipe : disabledRecipes)
-        {
-            if (disabledRecipes.contains(recipe))
-            {
-                disabledRecipesTag.add(StandardFactoryController.getInstance().serialize(recipe));
-            }
-        }
-        compound.put(TAG_DISABLED_RECIPES, disabledRecipesTag);
+        final var factory = StandardFactoryController.getInstance();
+        final ListTag entries = new ListTag();
+        final ListTag disabled = new ListTag();
+        for (final var recipe : recipes) entries.add(factory.serialize(recipe));
+        for (final var recipe : disabledRecipes) disabled.add(factory.serialize(recipe));
+        compound.put(TAG_RECIPES, entries);
+        compound.put(TAG_DISABLED_RECIPES, disabled);
     }
 
     @Override
@@ -227,7 +218,7 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
         for (int i = 0; i < recipesTags.size(); i++)
         {
             final IToken<?> token = StandardFactoryController.getInstance().deserialize(recipesTags.getCompound(i));
-            if (!recipes.contains(token))
+            if (token != null && !recipes.contains(token))
             {
                 recipes.add(token);
                 IColonyManager.getInstance().getRecipeManager().registerUse(token);
@@ -240,7 +231,7 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
             for (int i = 0; i < disabledRecipeTag.size(); i++)
             {
                 final IToken<?> token = StandardFactoryController.getInstance().deserialize(disabledRecipeTag.getCompound(i));
-                if (!disabledRecipes.contains(token))
+                if (token != null && recipes.contains(token) && !disabledRecipes.contains(token))
                 {
                     disabledRecipes.add(token);
                 }
@@ -268,38 +259,34 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
             com.minecolonies.fabric.network.FabricBufUtils.writeRegistryIdUnsafe(buf, MinecoloniesAPIProxy.getInstance().getCraftingTypeRegistry(), type);
         }
 
-        final List<IRecipeStorage> storages = new ArrayList<>();
-        final List<IRecipeStorage> disabledStorages = new ArrayList<>();
-        final Map<ResourceLocation, CustomRecipe> crafterRecipes = CustomRecipeManager.getInstance().getAllRecipes().getOrDefault(getCustomRecipeKey(), Collections.emptyMap());
-        for (final IToken<?> token : new ArrayList<>(recipes))
+        final var manager = IColonyManager.getInstance().getRecipeManager();
+        final var crafterRecipes = CustomRecipeManager.getInstance().getAllRecipes().getOrDefault(getCustomRecipeKey(), Collections.emptyMap());
+        final var factory = StandardFactoryController.getInstance();
+        final List<CompoundTag> disabled = disabledRecipes.isEmpty() ? List.of() : new ArrayList<>(disabledRecipes.size());
+        final int countOffset = buf.writerIndex();
+        buf.writeInt(0);
+        int count = 0;
+        for (final Iterator<IToken<?>> it = recipes.iterator(); it.hasNext();)
         {
-            final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(token);
-
-            if (storage == null || (storage.getRecipeSource() != null && !crafterRecipes.containsKey(storage.getRecipeSource())) || (!isRecipeCompatibleWithCraftingModule(token) && !isPreTaughtRecipe(storage, crafterRecipes)))
+            final var token = it.next();
+            final IRecipeStorage storage = manager.getRecipe(token);
+            final boolean fromPack = storage != null && storage.getRecipeSource() != null;
+            if (storage == null || (fromPack && !crafterRecipes.containsKey(storage.getRecipeSource()))
+              || (!isPreTaughtRecipe(storage, crafterRecipes) && !isRecipeCompatibleWithCraftingModule(token)))
             {
-                removeRecipe(token);
+                it.remove();
+                disabledRecipes.remove(token);
+                markDirty();
+                continue;
             }
-            else
-            {
-                storages.add(storage);
-                if (disabledRecipes.contains(token))
-                {
-                    disabledStorages.add(storage);
-                }
-            }
+            final CompoundTag tag = factory.serialize(storage);
+            buf.writeNbt(tag);
+            ++count;
+            if (disabledRecipes.contains(token)) disabled.add(tag);
         }
-
-        buf.writeInt(storages.size());
-        for (final IRecipeStorage storage : storages)
-        {
-            buf.writeNbt(StandardFactoryController.getInstance().serialize(storage));
-        }
-
-        buf.writeInt(disabledStorages.size());
-        for (final IRecipeStorage storage : disabledStorages)
-        {
-            buf.writeNbt(StandardFactoryController.getInstance().serialize(storage));
-        }
+        buf.setInt(countOffset, count);
+        buf.writeInt(disabled.size());
+        for (final var tag : disabled) buf.writeNbt(tag);
 
         buf.writeInt(getMaxRecipes());
         buf.writeUtf(getId());
@@ -309,50 +296,34 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public Map<Predicate<ItemStack>, Tuple<Integer, Boolean>> getRequiredItemsAndAmount()
     {
-        final Map<ItemStorage, Tuple<Integer, Boolean>> requiredItems = new HashMap<>();
-        for (final Tuple<IRecipeStorage, Integer> recipeStorage : getPendingRequestQueueExcluding(null))
+        final Map<ItemStorage, Integer> required = new HashMap<>();
+        for (final var entry : getPendingRequestQueueExcluding(null))
         {
-            for (final ItemStorage itemStorage : recipeStorage.getA().getCleanedInput())
+            for (final ItemStorage item : entry.getA().getCleanedInput())
             {
-                int amount = itemStorage.getAmount() * recipeStorage.getB();
-                if (requiredItems.containsKey(itemStorage))
-                {
-                    amount += requiredItems.get(itemStorage).getA();
-                }
-                requiredItems.put(itemStorage, new Tuple<>(amount, false));
+                required.merge(item, item.getAmount() * entry.getB(), Integer::sum);
             }
-
-            final ItemStorage output = new ItemStorage(recipeStorage.getA().getPrimaryOutput());
-            int amount = output.getAmount() * recipeStorage.getB();
-            if (requiredItems.containsKey(output))
-            {
-                amount += requiredItems.get(output).getA();
-            }
-            requiredItems.put(output, new Tuple<>(amount, false));
+            final ItemStorage output = new ItemStorage(entry.getA().getPrimaryOutput());
+            required.merge(output, output.getAmount() * entry.getB(), Integer::sum);
         }
-
-        return new HashMap<>(requiredItems.entrySet()
-                               .stream()
-                               .collect(Collectors.toMap(key -> (stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, key.getKey().getItemStack(), false, true)), Map.Entry::getValue)));
+        final Map<Predicate<ItemStack>, Tuple<Integer, Boolean>> result = new HashMap<>();
+        required.forEach((item, count) -> result.put(
+          stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, item.getItemStack(), false, true), new Tuple<>(count, false)));
+        return result;
     }
 
     @Override
     public Map<ItemStorage, Integer> reservedStacksExcluding(@Nullable final IRequest<? extends IDeliverable> request)
     {
-        final Map<ItemStorage, Integer> recipeOutputs = new HashMap<>();
-        for (final Tuple<IRecipeStorage, Integer> recipeStorage : getPendingRequestQueueExcluding(request))
+        final Map<ItemStorage, Integer> reserved = new HashMap<>();
+        for (final var entry : getPendingRequestQueueExcluding(request))
         {
-            for (final ItemStorage itemStorage : recipeStorage.getA().getCleanedInput())
+            for (final ItemStorage item : entry.getA().getCleanedInput())
             {
-                int amount = itemStorage.getAmount() * recipeStorage.getB();
-                if (recipeOutputs.containsKey(itemStorage))
-                {
-                    amount += recipeOutputs.get(itemStorage);
-                }
-                recipeOutputs.put(itemStorage, amount);
+                reserved.merge(item, item.getAmount() * entry.getB(), Integer::sum);
             }
         }
-        return recipeOutputs;
+        return reserved;
     }
 
     /**
@@ -362,50 +333,40 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
      */
     private List<Tuple<IRecipeStorage, Integer>> getPendingRequestQueueExcluding(@Nullable final IRequest<? extends IDeliverable> excluded)
     {
-        final List<Tuple<IRecipeStorage, Integer>> recipes = new ArrayList<>();
+        final List<Tuple<IRecipeStorage, Integer>> pending = new ArrayList<>();
+        final var manager = building.getColony().getRequestManager();
+        final var registry = IColonyManager.getInstance().getRecipeManager();
+        final Set<IToken<?>> excludedParents = ancestors(manager, excluded);
         for (final ICitizenData citizen : building.getAssignedCitizenSnapshot())
         {
-            if (citizen.getJob() instanceof AbstractJobCrafter)
+            if (citizen.getJob() instanceof AbstractJobCrafter<?, ?> job)
             {
-                final List<IToken<?>> assignedTasks = new ArrayList<>(citizen.getJob(AbstractJobCrafter.class).getAssignedTasks());
-                assignedTasks.addAll(citizen.getJob(AbstractJobCrafter.class).getTaskQueue());
-
-                for (final IToken<?> taskToken : assignedTasks)
+                for (final IToken<?> token : job.getPendingTasks())
                 {
-                    final IRequest<? extends PublicCrafting> request = (IRequest<? extends PublicCrafting>) building.getColony().getRequestManager().getRequestForToken(taskToken);
-                    if (request == null || (excluded != null && anyChildRequestIs(building.getColony().getRequestManager(), request, excluded)))
+                    if (excludedParents.contains(token)) continue;
+                    final var request = manager.getRequestForToken(token);
+                    if (request == null || !(request.getRequest() instanceof PublicCrafting task)) continue;
+                    final IRecipeStorage storage = registry.getRecipe(task.getRecipeID());
+                    if (storage != null && holdsRecipe(task.getRecipeID()))
                     {
-                        continue;
-                    }
-
-                    final IRecipeStorage recipeStorage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(request.getRequest().getRecipeID());
-                    if (holdsRecipe(request.getRequest().getRecipeID()) && recipeStorage != null)
-                    {
-                        recipes.add(new Tuple<>(recipeStorage, request.getRequest().getCount()));
+                        pending.add(new Tuple<>(storage, task.getCount()));
                     }
                 }
             }
         }
-        return recipes;
+        return pending;
     }
 
-    private static boolean anyChildRequestIs(@NotNull final IRequestManager requestManager,
-                                             @NotNull final IRequest<?> parent,
-                                             @NotNull final IRequest<?> target)
+    /** Walk the excluded request's parent chain once, even if several workers share a workshop. */
+    private static Set<IToken<?>> ancestors(final IRequestManager manager, @Nullable IRequest<?> request)
     {
-        return parent.getChildren().stream().anyMatch(childToken ->
+        if (request == null || !request.hasParent()) return Collections.emptySet();
+        final Set<IToken<?>> parents = new HashSet<>();
+        while (request != null && request.hasParent() && parents.add(request.getParent()))
         {
-            final IRequest<?> childRequest = requestManager.getRequestForToken(childToken);
-            if (childRequest == target)
-            {
-                return true;
-            }
-            else if (childRequest != null)
-            {
-                return anyChildRequestIs(requestManager, childRequest, target);
-            }
-            return false;
-        });
+            request = manager.getRequestForToken(request.getParent());
+        }
+        return parents;
     }
 
     @Override
@@ -417,34 +378,38 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public boolean addRecipe(final IToken<?> token)
     {
-        if (canRecipeBeAdded(token))
+        if (token == null || recipes.contains(token) || !canRecipeBeAdded(token)) return false;
+        addRecipeToList(token, false);
+        markDirty();
+        if (!building.getAssignedCitizenSnapshot().isEmpty())
         {
-            addRecipeToList(token, false);
-            markDirty();
-
-            if (building.getAssignedCitizenSnapshot().isEmpty())
-            {
-                return true;
-            }
-
-            final IRecipeStorage recipeStorage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(token);
-            if (recipeStorage != null)
-            {
-                if (recipeStorage.getAlternateOutputs().isEmpty())
-                {
-                    building.getColony().getRequestManager().onColonyUpdate(request -> request.getRequest() instanceof IDeliverable iDeliverable && iDeliverable.matches(recipeStorage.getPrimaryOutput()));
-                    return true;
-                }
-
-                final Stream<ItemStack> allOutputs = Stream.concat(Stream.of(recipeStorage.getPrimaryOutput()),
-                    recipeStorage.getAlternateOutputs().stream()).filter(stack -> !stack.isEmpty());
-
-                building.getColony().getRequestManager().onColonyUpdate(request ->
-                                                                          request.getRequest() instanceof IDeliverable delivery && allOutputs.anyMatch(delivery::matches));
-            }
-            return true;
+            notifyAvailable(IColonyManager.getInstance().getRecipeManager().getRecipe(token));
         }
-        return false;
+        return true;
+    }
+
+    private void notifyAvailable(@Nullable final IRecipeStorage storage)
+    {
+        if (storage != null)
+        {
+            // A single colony update may evaluate this predicate against many requests.
+            building.getColony().getRequestManager().onColonyUpdate(request ->
+              request.getRequest() instanceof IDeliverable delivery && matchesOutput(storage, delivery::matches) != null);
+        }
+    }
+
+    @Nullable
+    private static ItemStack matchesOutput(final IRecipeStorage storage, final Predicate<ItemStack> matches)
+    {
+        final ItemStack primary = storage.getPrimaryOutput();
+        if ((!primary.isEmpty() || !(storage.getRecipeType() instanceof MultiOutputRecipe)) && matches.test(primary)) return primary;
+        final var alternates = storage.getAlternateOutputs();
+        for (int i = 0; i < alternates.size(); ++i)
+        {
+            final var output = alternates.get(i);
+            if (matches.test(output)) return output;
+        }
+        return null;
     }
 
     @Override
@@ -456,109 +421,95 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public void checkForWorkerSpecificRecipes()
     {
-        final IRecipeManager recipeManager = IColonyManager.getInstance().getRecipeManager();
-        for(final CustomRecipe newRecipe : CustomRecipeManager.getInstance().getRecipes(getCustomRecipeKey()))
+        final var customRecipes = CustomRecipeManager.getInstance().getRecipes(getCustomRecipeKey());
+        if (customRecipes.isEmpty()) return;
+        final IRecipeManager manager = IColonyManager.getInstance().getRecipeManager();
+        for (final CustomRecipe custom : customRecipes)
         {
-            final IRecipeStorage recipeStorage = newRecipe.getRecipeStorage();
-            final IToken<?> recipeToken = recipeManager.checkOrAddRecipe(recipeStorage);
-
-            if(newRecipe.isValidForBuilding(building))
+            final var candidate = custom.getRecipeStorage();
+            final var registered = manager.getRecipeId(candidate);
+            if (!custom.isValidForBuilding(building))
             {
-                IToken<?> duplicateFound = null;
-                boolean forceReplace = false;
-                for(IToken<?> token : recipes)
-                {
-                    if(token == recipeToken)
-                    {
-                        duplicateFound = token;
-                        break;
-                    }
-                    final IRecipeStorage storage = recipeManager.getRecipes().get(token);
+                if (registered != null) removeRecipe(registered);
+                continue;
+            }
 
-                    //Let's verify that this recipe doesn't exist in an improved form
-                    if(storage != null && ItemStack.isSameItemSameTags(storage.getPrimaryOutput(), recipeStorage.getPrimaryOutput()))
-                    {
-                        List<ItemStorage> recipeInput1 = storage.getCleanedInput();
-                        List<ItemStorage> recipeInput2 = recipeStorage.getCleanedInput();
-
-                        if(recipeInput1.size() != recipeInput2.size())
-                        {
-                            continue;
-                        }
-
-                        if(recipeInput1.size() > 1)
-                        {
-                            recipeInput1.sort(Comparator.comparing(item -> Objects.hash(item.hashCode(), item.getAmount())));
-                            recipeInput2.sort(Comparator.comparing(item -> Objects.hash(item.hashCode(), item.getAmount())));
-                        }
-
-                        boolean allMatch = true;
-                        for(int i=0; i<recipeInput1.size(); i++)
-                        {
-                            if(!recipeInput1.get(i).getItem().equals(recipeInput2.get(i).getItem()))
-                            {
-                                allMatch = false;
-                                break;
-                            }
-                        }
-                        if(allMatch)
-                        {
-                            duplicateFound = token;
-                            if(storage.getRecipeType() instanceof ClassicRecipe && recipeStorage.getRecipeType() instanceof MultiOutputRecipe)
-                            {
-                                //This catches the old custom recipes without a RecipeSource
-                                forceReplace = true;
-                            }
-                            if(storage.getRecipeSource() != null && storage.getRecipeSource().equals(recipeStorage.getRecipeSource()))
-                            {
-                                //This will only happen if the tokens don't match, aka: the recipe has changed.
-                                forceReplace = true;
-                            }
-                            break;
-                        }
-                    }
-                }
-                if(duplicateFound == null)
-                {
-                    addRecipeToList(recipeToken, true);
-                    building.getColony().getRequestManager().onColonyUpdate(request -> request.getRequest() instanceof IDeliverable iDeliverable && iDeliverable.matches(recipeStorage.getPrimaryOutput()));
-                    markDirty();
-                }
-                else if((forceReplace || newRecipe.getMustExist()) && !(duplicateFound.equals(recipeToken)))
-                {
-                    //We found the base recipe for a multi-recipe, replace it with the multi-recipe
-                    replaceRecipe(duplicateFound, recipeToken);
-                    building.getColony().getRequestManager().onColonyUpdate(request -> request.getRequest() instanceof IDeliverable iDeliverable && iDeliverable.matches(recipeStorage.getPrimaryOutput()));
-
-                    //Clean up old 'classic' recipes that the new multi-recipe replaces
-                    final List<ItemStack> alternates = recipeStorage.getAlternateOutputs();
-                    for(IToken<?> token : recipes)
-                    {
-                        final IRecipeStorage storage = recipeManager.getRecipes().get(token);
-                        if(storage.getRecipeType() instanceof ClassicRecipe && ItemStackUtils.compareItemStackListIgnoreStackSize(alternates, storage.getPrimaryOutput(), false, true))
-                        {
-                            removeRecipe(token);
-                        }
-                    }
-                    building.getColony().getRequestManager().onColonyUpdate(request -> request.getRequest() instanceof IDeliverable iDeliverable && iDeliverable.matches(recipeStorage.getPrimaryOutput()));
-                    markDirty();
-                }
+            if (registered != null && recipes.contains(registered)) continue;
+            final IToken<?> token = manager.checkOrAddRecipe(candidate);
+            final var duplicate = findEquivalentRecipe(manager, candidate);
+            if (duplicate == null)
+            {
+                addRecipeToList(token, true);
+                markDirty();
             }
             else
             {
-                if(recipes.contains(recipeToken))
+                final boolean upgrade = duplicate.getRecipeType() instanceof ClassicRecipe && candidate.getRecipeType() instanceof MultiOutputRecipe;
+                if (!upgrade && !custom.getMustExist() && !Objects.equals(duplicate.getRecipeSource(), candidate.getRecipeSource())) continue;
+                replaceRecipe(duplicate.getToken(), token);
+                // Replacing one multi-output recipe can subsume several independent entries.
+                final var alternates = candidate.getAlternateOutputs();
+                if (!alternates.isEmpty())
                 {
-                    removeRecipe(recipeToken);
-                    markDirty();
+                    for (int i = recipes.size() - 1; i >= 0; --i)
+                    {
+                        final var other = manager.getRecipe(recipes.get(i));
+                        if (other != null && other.getRecipeType() instanceof ClassicRecipe
+                          && ItemStackUtils.compareItemStackListIgnoreStackSize(alternates, other.getPrimaryOutput(), false, true))
+                        {
+                            removeRecipe(recipes.get(i));
+                        }
+                    }
                 }
             }
+            if (!isDisabled(token)) notifyAvailable(candidate);
         }
+    }
+
+    @Nullable
+    private IRecipeStorage findEquivalentRecipe(final IRecipeManager manager, final IRecipeStorage candidate)
+    {
+        for (final var existing : recipes)
+        {
+            final var storage = manager.getRecipe(existing);
+            if (storage == null) continue;
+            if (candidate.getRecipeSource() != null && candidate.getRecipeSource().equals(storage.getRecipeSource())) return storage;
+            if (!ItemStack.isSameItemSameTags(storage.getPrimaryOutput(), candidate.getPrimaryOutput())) continue;
+            final var left = storage.getCleanedInput();
+            final var right = candidate.getCleanedInput();
+            if (left.size() != right.size()) continue;
+            // Do not reorder the input of a recipe already used as a map key. A taught
+            // recipe may use fewer ingredients after skill improvements, so match kinds.
+            boolean same = true;
+            for (int i = 0; i < left.size(); ++i)
+            {
+                final var kind = left.get(i);
+                int balance = 0;
+                for (int j = 0; j < left.size(); ++j)
+                {
+                    if (kind.equals(left.get(j))) ++balance;
+                    if (kind.equals(right.get(j))) --balance;
+                }
+                if (balance != 0)
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return storage;
+        }
+        return null;
     }
 
     @Override
     public void clearRecipes()
     {
-        recipes.clear();
+        if (!recipes.isEmpty() || !disabledRecipes.isEmpty())
+        {
+            recipes.clear();
+            disabledRecipes.clear();
+            if (building != null) markDirty();
+        }
     }
 
     @Override
@@ -631,77 +582,75 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Nullable
     public IRecipeStorage getFirstRecipe(final Predicate<ItemStack> stackPredicate)
     {
-        IRecipeStorage foundRecipe = null;
-        final HashMap<IRecipeStorage, Integer> candidates = new HashMap<>();
-        //Scan through and collect all possible recipes that could fulfill this, taking special note of the first one
+        final var registry = IColonyManager.getInstance().getRecipeManager();
+        IRecipeStorage selected = null;
+        ItemStack result = null;
+        int best = -1;
         for (final IToken<?> token : recipes)
         {
-            if (disabledRecipes.contains(token))
+            if (isDisabled(token)) continue;
+            final var storage = registry.getRecipe(token);
+            if (storage == null) continue;
+            final ItemStack output = matchesOutput(storage, stackPredicate);
+            if (output == null) continue;
+            if (selected == null)
             {
+                selected = storage;
+                result = output;
                 continue;
             }
-            final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(token);
-            if (storage != null && (stackPredicate.test(storage.getPrimaryOutput()) || storage.getAlternateOutputs().stream().anyMatch(stackPredicate::test)))
+            // Consult warehouses only once there are two real candidates. Preserve the
+            // configured recipe order on equal stock instead of relying on hash order.
+            if (best == -1)
             {
-                if(foundRecipe == null)
-                {
-                    foundRecipe = storage;
-                }
-                candidates.put(storage, 0);
+                if (!building.hasModule(ISettingsModule.class)
+                  || !CrafterRecipeSetting.MAX_STOCK.equals(building.getSetting(RECIPE_MODE).getValue())) break;
+                best = stockForRecipe(selected);
+            }
+            final int stock = stockForRecipe(storage);
+            if (stock > best)
+            {
+                selected = storage;
+                result = output;
+                best = stock;
             }
         }
-
-        //If we have more than one possible recipe, let's choose the one with the most stock in the warehouses
-        if(candidates.size() > 1 && building.hasModule(ISettingsModule.class) && building.getSetting(RECIPE_MODE).getValue().equals(CrafterRecipeSetting.MAX_STOCK))
+        if (selected != null && selected.getRecipeType() instanceof MultiOutputRecipe)
         {
-            for(Map.Entry<IRecipeStorage, Integer> foo : candidates.entrySet())
-            {
-                final ItemStorage checkItem = foo.getKey().getCleanedInput().stream().max(Comparator.comparingInt(ItemStorage::getAmount)).get();
-                candidates.put(foo.getKey(), getWarehouseCount(checkItem));
-            }
-            foundRecipe = candidates.entrySet().stream().min(Map.Entry.comparingByValue(Comparator.reverseOrder())).get().getKey();
+            final var classic = selected.getClassicForMultiOutput(result);
+            return registry.getRecipe(registry.checkOrAddRecipe(classic));
         }
+        return selected;
+    }
 
-        if(foundRecipe != null && foundRecipe.getRecipeType() instanceof MultiOutputRecipe)
+    private int stockForRecipe(final IRecipeStorage storage)
+    {
+        ItemStorage largest = null;
+        for (final var item : storage.getCleanedInput())
         {
-            IToken<?> token = IColonyManager.getInstance().getRecipeManager().checkOrAddRecipe(foundRecipe.getClassicForMultiOutput(stackPredicate));
-            foundRecipe = IColonyManager.getInstance().getRecipeManager().getRecipes().get(token);
+            if (largest == null || largest.getAmount() < item.getAmount()) largest = item;
         }
-
-        return foundRecipe;
+        return largest == null ? 0 : getWarehouseCount(largest);
     }
 
     @Override
     public boolean holdsRecipe(final IToken<?> token)
     {
-        if (disabledRecipes.contains(token))
+        if (token == null || isDisabled(token)) return false;
+        if (recipes.contains(token)) return true;
+        final var registry = IColonyManager.getInstance().getRecipeManager();
+        final var wanted = registry.getRecipe(token);
+        if (wanted == null) return false;
+        for (final var localToken : recipes)
         {
-            return false;
-        }
-
-        if (recipes.contains(token))
-        {
-            return true;
-        }
-
-        final IRecipeStorage storageIn = IColonyManager.getInstance().getRecipeManager().getRecipe(token);
-        if (storageIn == null)
-        {
-            return false;
-        }
-
-        for (final IToken<?> localToken : recipes)
-        {
-            final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipe(localToken);
+            if (isDisabled(localToken)) continue;
+            final var storage = registry.getRecipe(localToken);
             if (storage != null && storage.getRecipeType() instanceof MultiOutputRecipe)
             {
-                if (storageIn.equals(storage.getClassicForMultiOutput(storageIn.getPrimaryOutput())))
-                {
-                    return true;
-                }
+                final var match = matchesOutput(storage, output -> ItemStack.matches(wanted.getPrimaryOutput(), output));
+                if (match != null && wanted.equals(storage.getClassicForMultiOutput(match))) return true;
             }
         }
-
         return false;
     }
 
@@ -723,27 +672,26 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public IRecipeStorage getFirstFulfillableRecipe(final Predicate<ItemStack> stackPredicate, final int count, final boolean considerReservation)
     {
-        for (final IToken<?> token : recipes)
+        final var registry = IColonyManager.getInstance().getRecipeManager();
+        List<IItemHandler> handlers = null;
+        Map<ItemStorage, Integer> reserved = Collections.emptyMap();
+        for (final var token : recipes)
         {
-            if (disabledRecipes.contains(token))
+            if (isDisabled(token)) continue;
+            final var storage = registry.getRecipe(token);
+            if (storage == null) continue;
+            final ItemStack output = matchesOutput(storage, stackPredicate);
+            if (output == null) continue;
+            if (handlers == null)
             {
-                continue;
+                final var workers = building.getAssignedCitizenSnapshot();
+                handlers = new ArrayList<>(workers.size());
+                for (final var worker : workers) handlers.add(worker.getInventory());
+                if (considerReservation) reserved = reservedStacks();
             }
-
-            final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(token);
-            if (storage != null && (stackPredicate.test(storage.getPrimaryOutput()) || storage.getAlternateOutputs().stream().anyMatch(i -> stackPredicate.test(i))))
-            {
-                final Set<IItemHandler> handlers = new HashSet<>();
-                for (final ICitizenData workerEntity : building.getAssignedCitizenSnapshot())
-                {
-                    handlers.add(workerEntity.getInventory());
-                }
-                IRecipeStorage toTest = storage.getRecipeType() instanceof MultiOutputRecipe ? storage.getClassicForMultiOutput(stackPredicate) : storage;
-                if (toTest.canFullFillRecipe(count, considerReservation ? reservedStacks() : Collections.emptyMap(), new ArrayList<>(handlers), building))
-                {
-                    return toTest;
-                }
-            }
+            final var candidate = storage.getRecipeType() instanceof MultiOutputRecipe
+              ? storage.getClassicForMultiOutput(output) : storage;
+            if (candidate.canFullFillRecipe(count, reserved, handlers, building)) return candidate;
         }
         return null;
     }
@@ -752,7 +700,8 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     public boolean fullFillRecipe(final IRecipeStorage storage)
     {
         final List<IItemHandler> handlers = building.getHandlers();
-        final ICitizenData data = building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getFirstCitizen();
+        final var workerModule = building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry);
+        final ICitizenData data = workerModule == null ? null : workerModule.getFirstCitizen();
 
         if (data == null || !data.getEntity().isPresent())
         {
@@ -803,45 +752,51 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public void updateWorkerAvailableForRecipes()
     {
-        for (final IToken<?> token : recipes)
+        final var registry = IColonyManager.getInstance().getRecipeManager();
+        final List<IRecipeStorage> active = new ArrayList<>(recipes.size());
+        for (final var token : recipes)
         {
-            if (disabledRecipes.contains(token))
-            {
-                continue;
-            }
-
-            final IRecipeStorage recipeStorage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(token);
-            if (recipeStorage != null)
-            {
-                building.getColony().getRequestManager().onColonyUpdate(request -> request.getRequest() instanceof IDeliverable iDeliverable && iDeliverable.matches(recipeStorage.getPrimaryOutput()));
-            }
+            if (isDisabled(token)) continue;
+            final var storage = registry.getRecipe(token);
+            if (storage != null) active.add(storage);
         }
+        if (active.isEmpty()) return;
+        building.getColony().getRequestManager().onColonyUpdate(request ->
+        {
+            if (request.getRequest() instanceof IDeliverable delivery)
+            {
+                final Predicate<ItemStack> test = delivery::matches;
+                for (int i = 0; i < active.size(); ++i)
+                {
+                    if (matchesOutput(active.get(i), test) != null) return true;
+                }
+            }
+            return false;
+        });
     }
 
     @Override
     public void replaceRecipe(final IToken<?> oldRecipe, final IToken<?> newRecipe)
     {
-        if (recipes.contains(oldRecipe))
+        final int index = recipes.indexOf(oldRecipe);
+        if (index < 0 || newRecipe == null || newRecipe.equals(oldRecipe)) return;
+        final boolean disabled = disabledRecipes.remove(oldRecipe);
+        if (recipes.contains(newRecipe)) recipes.remove(index);
+        else
         {
-            int oldIndex = recipes.indexOf(oldRecipe);
-            recipes.add(oldIndex, newRecipe);
-            recipes.remove(oldRecipe);
-            markDirty();
+            recipes.set(index, newRecipe);
+            if (disabled) disabledRecipes.add(newRecipe);
         }
+        markDirty();
     }
 
     @Override
     public void removeRecipe(final IToken<?> token)
     {
-        if(recipes.remove(token))
+        if (recipes.remove(token))
         {
             disabledRecipes.remove(token);
             markDirty();
-        }
-        else
-        {
-            Log.getLogger().warn("Failure to remove recipe, please tell the mod authors about this");
-            recipes.clear();
         }
     }
 
@@ -864,39 +819,28 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     @Override
     public void switchOrder(final int i, final int j, final boolean fullMove)
     {
+        if (i < 0 || i >= recipes.size() || j < 0 || j >= recipes.size() || i == j) return;
         if (fullMove)
         {
-            if (i > j)
-            {
-                recipes.add(0, recipes.remove(i));
-            }
-            else
-            {
-                recipes.add(recipes.remove(i));
-            }
+            final var recipe = recipes.remove(i);
+            if (i > j) recipes.add(0, recipe);
+            else recipes.add(recipe);
         }
-        else if (i < recipes.size() && j < recipes.size() && i >= 0 && j >= 0)
+        else
         {
-            final IToken<?> storage = recipes.get(i);
-            recipes.set(i, recipes.get(j));
-            recipes.set(j, storage);
-            markDirty();
+            java.util.Collections.swap(recipes, i, j);
         }
+        markDirty();
     }
 
     @Override
     public void toggle(int recipeLocation)
     {
+        if (recipeLocation < 0 || recipeLocation >= recipes.size()) return;
         final IToken<?> key = recipes.get(recipeLocation);
-        if (disabledRecipes.contains(key))
+        if (disabledRecipes.remove(key))
         {
-            disabledRecipes.remove(key);
-
-            final IRecipeStorage recipeStorage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(key);
-            if (recipeStorage != null)
-            {
-                building.getColony().getRequestManager().onColonyUpdate(request -> request.getRequest() instanceof IDeliverable iDeliverable && iDeliverable.matches(recipeStorage.getPrimaryOutput()));
-            }
+            notifyAvailable(IColonyManager.getInstance().getRecipeManager().getRecipe(key));
         }
         else
         {

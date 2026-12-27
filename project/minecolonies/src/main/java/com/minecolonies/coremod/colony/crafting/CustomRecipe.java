@@ -236,7 +236,7 @@ public class CustomRecipe
     /**
      * Cache of the recipe storage for performance
      */
-    private RecipeStorage cachedRecipeStorage;
+    private volatile RecipeStorage cachedRecipeStorage;
 
     /**
      * This class can only be created by the parse static
@@ -702,36 +702,12 @@ public class CustomRecipe
      */
     public boolean isValidForBuilding(IBuilding building)
     {
+        final int level = building.getBuildingLevel();
+        if (level < minBldgLevel || level > maxBldgLevel) return false;
         final IColony colony = building.getColony();
-        final boolean requiredEffectPresent;
-        if (researchId != null)
-        {
-            requiredEffectPresent = isUnlockEffectResearched(researchId, colony);
-        }
-        else
-        {
-            requiredEffectPresent = false;
-        }
-        final boolean excludedEffectPresent;
-        if (excludedResearchId != null)
-        {
-            excludedEffectPresent = isUnlockEffectResearched(excludedResearchId, colony);
-        }
-        else
-        {
-            excludedEffectPresent = false;
-        }
-        if (isPrecursorRecipeMissing(building))
-        {
-            return false;
-        }
-
-        final int bldgLevel = building.getBuildingLevel();
-
-        return (researchId == null || requiredEffectPresent)
-                 && (excludedResearchId == null || !excludedEffectPresent)
-                 && (bldgLevel >= minBldgLevel)
-                 && (bldgLevel <= maxBldgLevel);
+        return (researchId == null || isUnlockEffectResearched(researchId, colony))
+          && (excludedResearchId == null || !isUnlockEffectResearched(excludedResearchId, colony))
+          && !isPrecursorRecipeMissing(building);
     }
 
     /**
@@ -780,7 +756,11 @@ public class CustomRecipe
             {
                 for (IToken<?> recipeToken : module.getRecipes())
                 {
-                    final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipes().get(recipeToken);
+                    final IRecipeStorage storage = IColonyManager.getInstance().getRecipeManager().getRecipe(recipeToken);
+                    if (storage == null)
+                    {
+                        continue;
+                    }
                     if ((storage.getRecipeSource() != null && storage.getRecipeSource().equals(recipeSource)) || (
                       ItemStackUtils.compareItemStacksIgnoreStackSize(storage.getPrimaryOutput(), compareStorage.getPrimaryOutput(), false, true) &&
                         storage.getCleanedInput().containsAll(compareStorage.getCleanedInput())
@@ -803,49 +783,21 @@ public class CustomRecipe
      */
     public IRecipeStorage getRecipeStorage()
     {
-        if(cachedRecipeStorage == null)
+        final RecipeStorage storage = cachedRecipeStorage;
+        return storage == null ? createStorage() : storage;
+    }
+
+    // Recipe viewers can run on the integrated client. Only the server's workshop registers
+    // a token in the world manager, using checkOrAddRecipe when it actually needs this recipe.
+    private synchronized RecipeStorage createStorage()
+    {
+        if (cachedRecipeStorage == null)
         {
-            if(altOutputs.isEmpty())
-            {
-                cachedRecipeStorage = StandardFactoryController.getInstance().getNewInstance(
-                    TypeConstants.RECIPE,
-                    StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
-                    inputs,
-                    1,
-                    result,
-                    intermediate,
-                    this.getRecipeId(),
-                    ModRecipeTypes.CLASSIC_ID,
-                    null, //alternate outputs
-                    secondary, //secondary output
-                    lootTable,
-                    requiredTool
-                    );
-            }
-            else
-            {
-                cachedRecipeStorage = StandardFactoryController.getInstance().getNewInstance(
-                    TypeConstants.RECIPE,
-                    StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
-                    inputs,
-                    1,
-                    result,
-                    intermediate,
-                    this.getRecipeId(),
-                    ModRecipeTypes.MULTI_OUTPUT_ID,
-                    altOutputs, //alternate outputs
-                    secondary, //secondary output
-                    lootTable,
-                    requiredTool
-                    );
-            }
-            IRecipeManager recipeManager = IColonyManager.getInstance().getRecipeManager();
-            IToken<?> cachedRecipeToken = recipeManager.getRecipeId(cachedRecipeStorage);
-            if(cachedRecipeToken != null && !cachedRecipeToken.equals(cachedRecipeStorage.getToken()))
-            {
-                cachedRecipeStorage = (RecipeStorage) recipeManager.getRecipes().get(cachedRecipeToken);
-            }
-            recipeManager.registerUse(cachedRecipeStorage.getToken());
+            final var factory = StandardFactoryController.getInstance();
+            final IToken<?> token = factory.getNewInstance(TypeConstants.ITOKEN);
+            cachedRecipeStorage = factory.getNewInstance(TypeConstants.RECIPE, token, inputs, 1, result, intermediate,
+              recipeId, altOutputs.isEmpty() ? ModRecipeTypes.CLASSIC_ID : ModRecipeTypes.MULTI_OUTPUT_ID,
+              altOutputs.isEmpty() ? null : altOutputs, secondary, lootTable, requiredTool);
         }
         return cachedRecipeStorage;
     }
@@ -853,7 +805,7 @@ public class CustomRecipe
     @Override
     public int hashCode()
     {
-        return Objects.hash(result, researchId, excludedResearchId, lootTable, requiredTool, inputs);
+        return 31 * Objects.hashCode(crafter) + Objects.hashCode(recipeId);
     }
 
     @Override
@@ -871,7 +823,8 @@ public class CustomRecipe
         final CustomRecipe that = (CustomRecipe) o;
 
 
-        return ItemStackUtils.compareItemStacksIgnoreStackSize(result, that.result)
+        return Objects.equals(crafter, that.crafter) && Objects.equals(recipeId, that.recipeId)
+            && ItemStackUtils.compareItemStacksIgnoreStackSize(result, that.result)
             && Objects.equals(researchId, that.researchId)
             && Objects.equals(excludedResearchId, that.excludedResearchId)
             && Objects.equals(lootTable, that.lootTable)

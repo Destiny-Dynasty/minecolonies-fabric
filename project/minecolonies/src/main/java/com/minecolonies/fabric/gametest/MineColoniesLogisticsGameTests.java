@@ -1,5 +1,18 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.api.colony.requestsystem.requestable.Stack;
+import com.minecolonies.api.util.CraftingUtils;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingCrusher;
+import com.minecolonies.api.crafting.RecipeStorage;
+import com.minecolonies.api.util.constant.ToolType;
+import net.minecraft.resources.ResourceLocation;
+import com.minecolonies.coremod.colony.crafting.CustomRecipe;
+import com.minecolonies.coremod.colony.crafting.CustomRecipeManager;
+import com.minecolonies.coremod.colony.requestsystem.data.StandardRequestSystemCrafterJobDataStore;
+import net.minecraft.world.level.block.Blocks;
+import com.minecolonies.api.crafting.IRecipeStorage;
+import com.minecolonies.api.crafting.ItemStorage;
+import com.minecolonies.coremod.colony.requestsystem.management.manager.StandardRecipeManager;
 import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
 import com.minecolonies.coremod.colony.buildings.utils.BuilderMaterials;
 import com.minecolonies.coremod.colony.buildings.modules.BuildingResourcesModule;
@@ -616,6 +629,273 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
         {
             buffer.release();
         }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void customRecipeRoundTripsAndLookupAfterReload(final GameTestHelper helper)
+    {
+        final var manager = new CustomRecipeManager();
+        final var factory = StandardFactoryController.getInstance();
+        final var id = new ResourceLocation("minecolonies", "test_crushing");
+        final var recipe = new CustomRecipe("crushing", 2, 4, true, true, id,
+          new ResourceLocation("minecolonies", "start"), new ResourceLocation("minecolonies", "stop"),
+          new ResourceLocation("minecolonies", "bonus"), ToolType.PICKAXE,
+          List.of(new ItemStorage(new ItemStack(Items.COBBLESTONE, 2))), new ItemStack(Items.GRAVEL),
+          List.of(new ItemStack(Items.FLINT)), List.of(new ItemStack(Items.SAND, 2), new ItemStack(Items.SAND, 4)), Blocks.FURNACE);
+        final CompoundTag saved = factory.serialize(recipe);
+        final CustomRecipe restored = factory.deserialize(saved);
+        final FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try
+        {
+            factory.serialize(buffer, restored);
+            final CustomRecipe network = factory.deserialize(buffer);
+            helper.assertTrue(network != null && !buffer.isReadable() && saved.equals(factory.serialize(network))
+                && network.getRecipeId().equals(id) && network.getRequiredTool() == ToolType.PICKAXE
+                && network.getSecondaryOutput().size() == 1 && network.getSecondaryOutput().get(0).is(Items.FLINT)
+                && network.getAltOutputs().size() == 2 && network.getAltOutputs().get(1).getCount() == 4,
+              "Recipe save and packet differed on outputs, research, tool, or loot table");
+            manager.addRecipe(recipe);
+            final var snapshot = manager.getRecipes("crushing");
+            helper.assertTrue(snapshot.size() == 1 && snapshot == manager.getRecipes("crushing")
+              && manager.getRecipeByOutput(Items.SAND).size() == 1 && manager.getRecipeByOutput(new ItemStack(Items.SAND, 2)).size() == 1
+              && manager.getRecipeByOutput(new ItemStorage(new ItemStack(Items.SAND))).size() == 1
+              && manager.getRecipeByOutput(new ItemStack(Items.DIRT)).isEmpty(), "Incorrect or duplicated recipe index");
+            manager.addRecipe(network);
+            helper.assertTrue(manager.getRecipeByOutput(Items.GRAVEL).size() == 1 && manager.getRecipeByOutput(Items.GRAVEL).get(0) == network
+              && snapshot.iterator().next() == recipe, "Replacement leaked into old recipe view or retained old output");
+            manager.removeRecipe(id);
+            helper.assertTrue(manager.getRecipes("crushing").isEmpty() && manager.getRecipeByOutput(Items.SAND).isEmpty()
+              && manager.getAllRecipes().get("crushing").isEmpty(), "Removed recipe still advertised");
+            manager.reset();
+            manager.addRecipe(recipe);
+            helper.assertTrue(manager.getRecipes("crushing").size() == 1, "Removal survived datapack reload");
+        }
+        finally
+        {
+            buffer.release();
+        }
+        helper.succeed();
+    }
+
+    private static RecipeStorage testCraft(final ItemStack input, final ItemStack output, final ItemStack... returns)
+    {
+        final IToken<?> token = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
+        return new RecipeStorage(token, List.of(new ItemStorage(input)), 1, output,
+          Blocks.AIR, null, null, List.of(), List.of(returns), null, ToolType.NONE);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void craftingCommitsExactlyOnceOrRestoresSlots(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final var recipe = testCraft(new ItemStack(Items.COBBLESTONE, 2), new ItemStack(Items.STONE, 3));
+        final var limited = new ItemStackHandler(2)
+        {
+            @Override
+            public ItemStack extractItem(final int slot, final int amount, final boolean simulate)
+            {
+                return super.extractItem(slot, Math.min(1, amount), simulate);
+            }
+        };
+        limited.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 3));
+        helper.assertTrue(!recipe.fullFillRecipe(world, limited) && limited.getStackInSlot(0).getCount() == 3
+          && limited.getStackInSlot(1).isEmpty(), "Partial extraction paid for a full craft");
+        final var remainder = new ItemStackHandler(1);
+        remainder.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 1));
+        limited.setStackInSlot(1, new ItemStack(Items.STONE, 63));
+        helper.assertTrue(recipe.fullFillRecipe(world, limited, remainder) && limited.getStackInSlot(0).getCount() == 2
+          && limited.getStackInSlot(1).getCount() == 64 && ItemStack.matches(remainder.getStackInSlot(0), new ItemStack(Items.STONE, 2)),
+          "Merging a partial output across handlers duplicated or lost items");
+
+        final var changed = new ItemStackHandler(2)
+        {
+            @Override
+            public ItemStack insertItem(final int slot, final ItemStack stack, final boolean simulate)
+            {
+                if (slot == 0 && !simulate && stack.is(Items.STONE)) return stack;
+                return super.insertItem(slot, stack, simulate);
+            }
+        };
+        changed.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 2));
+        changed.setStackInSlot(1, new ItemStack(Items.STONE, 63));
+        helper.assertTrue(!recipe.fullFillRecipe(world, changed) && ItemStack.matches(changed.getStackInSlot(0), new ItemStack(Items.COBBLESTONE, 2))
+          && changed.getStackInSlot(1).getCount() == 63, "A refused insertion leaked part of the craft");
+
+        final var shortDebit = new ItemStackHandler(2)
+        {
+            @Override
+            public ItemStack extractItem(final int slot, final int amount, final boolean simulate)
+            {
+                return super.extractItem(slot, simulate ? amount : 1, simulate);
+            }
+        };
+        shortDebit.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 2));
+        helper.assertTrue(!recipe.fullFillRecipe(world, shortDebit) && shortDebit.getStackInSlot(0).getCount() == 2
+          && shortDebit.getStackInSlot(1).isEmpty(), "Inventory changed between extraction preview and commit");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void craftingReturnsContainersToolsAndDeferredLoot(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final var recipe = testCraft(new ItemStack(Items.WATER_BUCKET), new ItemStack(Items.CLAY));
+        final var single = new ItemStackHandler(1);
+        single.setStackInSlot(0, new ItemStack(Items.WATER_BUCKET));
+        helper.assertTrue(!recipe.fullFillRecipe(world, single) && single.getStackInSlot(0).is(Items.WATER_BUCKET),
+          "A full inventory consumed the bucket without room for both outputs");
+        final var returned = recipe.fullfillRecipeAndCopy(world, List.of(single), false);
+        helper.assertTrue(returned != null && returned.size() == 2 && returned.get(0).is(Items.CLAY)
+          && returned.get(1).is(Items.BUCKET) && single.getStackInSlot(0).isEmpty(),
+          "Deferred output required free slots or lost its container");
+        final var two = new ItemStackHandler(2);
+        two.setStackInSlot(0, new ItemStack(Items.WATER_BUCKET));
+        helper.assertTrue(recipe.fullFillRecipe(world, two) && two.getStackInSlot(0).is(Items.CLAY)
+          && two.getStackInSlot(1).is(Items.BUCKET), "Bucket not returned exactly once");
+        final var toolRecipe = testCraft(new ItemStack(Items.IRON_AXE), new ItemStack(Items.OAK_PLANKS), new ItemStack(Items.IRON_AXE));
+        two.setStackInSlot(0, new ItemStack(Items.IRON_AXE));
+        two.setStackInSlot(1, ItemStack.EMPTY);
+        helper.assertTrue(toolRecipe.fullFillRecipe(world, two) && two.getStackInSlot(0).is(Items.IRON_AXE)
+          && two.getStackInSlot(0).getDamageValue() == 1 && two.getStackInSlot(1).is(Items.OAK_PLANKS),
+          "Tool disappeared or skipped durability cost");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void workshopBatchFitsAndRequestCopiesKeepRestrictions(final GameTestHelper helper)
+    {
+        final var recipe = testCraft(new ItemStack(Items.COBBLESTONE, 2), new ItemStack(Items.STONE, 3));
+        helper.assertTrue(CraftingUtils.fittingBatch(recipe, 1, 1) == 0 && CraftingUtils.fittingBatch(recipe, 1, 2) == 1
+          && CraftingUtils.fittingBatch(recipe, 32, 2) == 21 && CraftingUtils.fittingBatch(recipe, 33, 3) == 32
+          && CraftingUtils.fittingBatch(recipe, Integer.MAX_VALUE, 5) == 64
+          && CraftingUtils.fittingBatch(recipe, 0, 20) == 0, "Batch sizing overflowed, stalled, or exceeded worker capacity");
+        final Stack first = new Stack(new ItemStack(Items.STONE), false, true, false, new ItemStack(Items.BUCKET), 45, 5, false);
+        final Stack copy = (Stack) first.copyWithCount(3);
+        final Stack other = new Stack(new ItemStack(Items.STONE), false, true, false, new ItemStack(Items.BUCKET), 3, 3);
+        helper.assertTrue(copy.getCount() == 3 && copy.getMinimumCount() == 3 && !copy.canBeResolvedByBuilding()
+          && first.equals(copy) && first.hashCode() == copy.hashCode() && other.getResult().is(Items.BUCKET)
+          && copy.getResult().is(Items.BUCKET) && copy.getResult() != first.getResult(), "Request copy lost result or building restriction");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void workshopRetainsOrderAndRestrictsMultiOutput(final GameTestHelper helper)
+    {
+        final var registry = com.minecolonies.api.colony.IColonyManager.getInstance().getRecipeManager();
+        final var workshop = new BuildingCrusher.CraftingModule(ModJobs.crusher.get());
+        final var recipe = new CustomRecipe("crushing", 1, 5, false, false,
+          new ResourceLocation("minecolonies", "test_multi"), null, null, null, ToolType.NONE,
+          List.of(new ItemStorage(new ItemStack(Items.COBBLESTONE))), new ItemStack(Items.GRAVEL), List.of(),
+          List.of(new ItemStack(Items.SAND, 2)), Blocks.AIR).getRecipeStorage();
+        final var multi = registry.checkOrAddRecipe(recipe);
+        final var stone = registry.checkOrAddRecipe(stoneRecipe(1));
+        final var other = registry.checkOrAddRecipe(stoneRecipe(2));
+        workshop.addRecipeToList(stone, false);
+        workshop.addRecipeToList(multi, false);
+        workshop.removeRecipe(other);
+        workshop.toggle(-1);
+        workshop.toggle(Integer.MAX_VALUE);
+        workshop.switchOrder(-1, 0, true);
+        workshop.switchOrder(2, 1, true);
+        helper.assertTrue(workshop.getRecipes().equals(List.of(stone, multi)), "Stale recipe action damaged unrelated recipes");
+        workshop.clearDirty();
+        workshop.switchOrder(1, 0, true);
+        final var result = workshop.getFirstRecipe(stack -> stack.is(Items.SAND));
+        helper.assertTrue(workshop.getRecipes().equals(List.of(multi, stone)) && workshop.checkDirty() && result != null
+          && result.getPrimaryOutput().getCount() == 2 && workshop.holdsRecipe(result.getToken()),
+          "Full reorder or valid multi-output selection failed");
+        final var foreign = registry.checkOrAddRecipe(recipe.getClassicForMultiOutput(new ItemStack(Items.DIAMOND)));
+        helper.assertTrue(!workshop.holdsRecipe(foreign), "Unlisted output matched a multi-output recipe");
+        workshop.toggle(0);
+        helper.assertTrue(!workshop.holdsRecipe(result.getToken()) && workshop.getFirstRecipe(s -> s.is(Items.SAND)) == null,
+          "Disabled recipe still accepted alternative outputs");
+        workshop.replaceRecipe(multi, other);
+        final var tag = new CompoundTag();
+        workshop.serializeNBT(tag);
+        final var restored = new BuildingCrusher.CraftingModule(ModJobs.crusher.get());
+        restored.deserializeNBT(tag);
+        helper.assertTrue(restored.getRecipes().equals(List.of(other, stone)) && restored.isDisabled(other)
+          && !restored.isDisabled(multi), "Replacement or reload lost the disabled state");
+        restored.clearRecipes();
+        helper.assertTrue(!restored.isDisabled(other) && restored.getRecipes().isEmpty(), "Clearing a recipe list retained disabled entries");
+        helper.succeed();
+    }
+
+    private static IRecipeStorage stoneRecipe(final int count)
+    {
+        final var factory = StandardFactoryController.getInstance();
+        final IToken<?> token = factory.getNewInstance(TypeConstants.ITOKEN);
+        return factory.getNewInstance(TypeConstants.RECIPE, token, List.of(new ItemStorage(new ItemStack(Items.COBBLESTONE))),
+          1, new ItemStack(Items.STONE, count), Blocks.FURNACE);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void recipeSnapshotsAcrossDimensionsAndWorlds(final GameTestHelper helper)
+    {
+        final var manager = new StandardRecipeManager();
+        final IRecipeStorage first = stoneRecipe(1);
+        final IRecipeStorage second = stoneRecipe(2);
+        final IRecipeStorage alias = stoneRecipe(1);
+        manager.addRecipe(first);
+        final var snapshot = manager.getRecipes();
+        helper.assertTrue(!first.equals(second) && first.equals(alias)
+          && first.getToken().equals(manager.checkOrAddRecipe(alias)), "Recipe identity ignores output count or includes token");
+        final CompoundTag one = new CompoundTag();
+        manager.write(one);
+        manager.reset();
+        final CompoundTag empty = new CompoundTag();
+        manager.write(empty);
+        helper.assertTrue(manager.getRecipeId(first) == null && manager.getRecipes().isEmpty() && empty.getList("recipes", 10).isEmpty()
+          && snapshot.size() == 1 && snapshot.get(first.getToken()) == first, "Recipe data escaped into another world");
+        manager.addRecipe(second);
+        manager.addRecipe(alias);
+        final CompoundTag two = new CompoundTag();
+        manager.write(two);
+        manager.reset();
+        manager.registerUse(first.getToken());
+        manager.read(one);
+        final var firstView = manager.getRecipes();
+        manager.registerUse(second.getToken());
+        manager.registerUse(alias.getToken());
+        manager.read(two);
+        manager.read(one);
+        manager.read(empty);
+        final CompoundTag both = new CompoundTag();
+        manager.write(both);
+        helper.assertTrue(firstView.size() == 1 && manager.getRecipes().size() == 3
+          && both.getList("recipes", 10).size() == 3 && one.getList("recipes", 10).size() == 1
+          && first.equals(manager.getRecipe(alias.getToken())) && second.equals(manager.getRecipe(second.getToken()))
+          && first.getToken().equals(manager.getRecipeId(alias)), "A dimension discarded or duplicated a referenced recipe");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void missingAndDuplicateWorkshopTasks(final GameTestHelper helper)
+    {
+        final var citizen = isolatedManager(helper).getColony().getCitizenManager().createAndRegisterCivilianData();
+        final JobBaker job = (JobBaker) ModJobs.baker.get().produceJob(citizen);
+        final var factory = StandardFactoryController.getInstance();
+        final IToken<?> first = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> second = factory.getNewInstance(TypeConstants.ITOKEN);
+        job.onTaskBeingScheduled(first);
+        job.onTaskBeingScheduled(first);
+        helper.assertTrue(job.getPendingTaskCount() == 1 && job.ownsTask(first) && !job.hasTask(), "Duplicate reservation");
+        job.onTaskBeingResolved(first);
+        job.addRequest(second);
+        job.onTaskBeingResolved(first);
+        job.onTaskBeingScheduled(second);
+        job.setProgress(12);
+        helper.assertTrue(job.getTaskQueue().equals(List.of(first, second)) && job.getAssignedTasks().isEmpty(), "Repeated callback changed task order");
+        job.finishRequest(false);
+        helper.assertTrue(job.getPendingTasks().equals(List.of(second)) && job.getProgress() == 0, "Finishing stale work touched the next job");
+        helper.assertTrue(job.getCurrentTask() == null && !job.hasTask(), "Missing last request stalled the queue");
+        final var saved = new StandardRequestSystemCrafterJobDataStore();
+        saved.getQueue().addAll(List.of(first, first));
+        saved.getAssignedTasks().addAll(List.of(first, second, second));
+        final StandardRequestSystemCrafterJobDataStore loaded = factory.deserialize(factory.serialize(saved));
+        helper.assertTrue(loaded.getQueue().equals(List.of(first)) && loaded.getAssignedTasks().equals(List.of(second)),
+          "Duplicate workshop assignments survived reload");
         helper.succeed();
     }
 

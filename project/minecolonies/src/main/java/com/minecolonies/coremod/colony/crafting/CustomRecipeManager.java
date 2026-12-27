@@ -22,8 +22,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * Manager class for tracking Custom recipes during load and use
@@ -41,16 +39,12 @@ public class CustomRecipeManager
      */
     private final Map<String, Map<ResourceLocation, CustomRecipe>> recipeMap = new HashMap<>();
 
-    /**
-     * The map of all loaded recipes by output.
-     */
-    private final Map<Item, List<CustomRecipe>> recipeOutputMap = new HashMap<>();
+    private final Set<ResourceLocation> removedRecipes = new HashSet<>();
+    private volatile RecipeIndex index;
 
-    /**
-     * The recipes that are marked for removal after loading all resource packs
-     * This list will be processed on first access of the custom recipe list after load, and will be emptied.
-     */
-    private final List<ResourceLocation> removedRecipes = new ArrayList<>();
+    private record RecipeIndex(Map<String, Map<ResourceLocation, CustomRecipe>> recipes,
+                               Map<String, Set<CustomRecipe>> byWorker,
+                               Map<Item, List<CustomRecipe>> byItem) {}
 
     /**
      * The collection of related loot table drops (for informational purposes, not loot gen).
@@ -62,7 +56,8 @@ public class CustomRecipeManager
      */
     private final Map<ResourceLocation, JsonObject> recipeTemplates = new HashMap<>();
 
-    private CustomRecipeManager()
+    @com.google.common.annotations.VisibleForTesting
+    public CustomRecipeManager()
     {
     }
 
@@ -80,40 +75,20 @@ public class CustomRecipeManager
      * Add recipe to manager.
      * @param recipe the recipe to add
      */
-    public void addRecipe(@NotNull final CustomRecipe recipe)
+    public synchronized void addRecipe(@NotNull final CustomRecipe recipe)
     {
-        if(!recipeMap.containsKey(recipe.getCrafter()))
-        {
-            recipeMap.put(recipe.getCrafter(), new HashMap<>());
-        }
-
-        recipeMap.get(recipe.getCrafter()).put(recipe.getRecipeId(), recipe);
-
-        if (!recipeOutputMap.containsKey(recipe.getPrimaryOutput().getItem()))
-        {
-            recipeOutputMap.put(recipe.getPrimaryOutput().getItem(), new ArrayList<>());
-        }
-        recipeOutputMap.get(recipe.getPrimaryOutput().getItem()).add(recipe);
-        for (final ItemStack item : recipe.getAltOutputs())
-        {
-            if (!recipeOutputMap.containsKey(item.getItem()))
-            {
-                recipeOutputMap.put(item.getItem(), new ArrayList<>());
-            }
-            recipeOutputMap.get(item.getItem()).add(recipe);
-        }
+        recipeMap.computeIfAbsent(recipe.getCrafter(), key -> new HashMap<>()).put(recipe.getRecipeId(), recipe);
+        index = null;
     }
 
     /**
      * Remove recipe
      * @param toRemove
      */
-    public void removeRecipe(@NotNull final ResourceLocation toRemove)
+    public synchronized void removeRecipe(@NotNull final ResourceLocation toRemove)
     {
-        if(!removedRecipes.contains(toRemove))
-        {
-            removedRecipes.add(toRemove);
-        }
+        removedRecipes.add(toRemove);
+        index = null;
     }
 
     /**
@@ -131,13 +106,13 @@ public class CustomRecipeManager
      * Reset the entire recipe map.
      * Should be run on Data Pack Reloads, to avoid transferring settings from another world.
      */
-    public void reset()
+    public synchronized void reset()
     {
-        recipeOutputMap.clear();
         recipeMap.clear();
         lootTables.clear();
         removedRecipes.clear();
         recipeTemplates.clear();
+        index = null;
     }
 
     /**
@@ -147,9 +122,7 @@ public class CustomRecipeManager
      */
     public Set<CustomRecipe> getRecipes(@NotNull final String crafter)
     {
-        removeRecipes();
-
-        return Collections.unmodifiableSet(new HashSet<>(recipeMap.getOrDefault(crafter, new HashMap<>()).values()));
+        return recipes().byWorker.getOrDefault(crafter, Collections.emptySet());
     }
 
     /**
@@ -157,7 +130,7 @@ public class CustomRecipeManager
      */
     public Map<String, Map<ResourceLocation, CustomRecipe>> getAllRecipes()
     {
-        return recipeMap;
+        return recipes().recipes;
     }
 
     /**
@@ -167,11 +140,7 @@ public class CustomRecipeManager
      */
     public List<CustomRecipe> getRecipeByOutput(final Item item)
     {
-        if(recipeOutputMap.containsKey(item))
-        {
-            return recipeOutputMap.get(item);
-        }
-        return Collections.emptyList();
+        return recipes().byItem.getOrDefault(item, List.of());
     }
 
     /**
@@ -181,23 +150,7 @@ public class CustomRecipeManager
      */
     public List<CustomRecipe> getRecipeByOutput(final ItemStack itemStack)
     {
-        List<CustomRecipe> returnList = new ArrayList<>();
-        for (CustomRecipe recipe : recipeOutputMap.get(itemStack.getItem()))
-        {
-            // ItemStacks don't override equals, so have to use the static methods.
-            if (ItemStack.matches(recipe.getPrimaryOutput(), itemStack))
-            {
-                returnList.add(recipe);
-            }
-            for (ItemStack output : recipe.getAltOutputs())
-            {
-                if (ItemStack.matches(output, itemStack))
-                {
-                    returnList.add(recipe);
-                }
-            }
-        }
-        return returnList;
+        return matchingOutputs(itemStack.getItem(), output -> ItemStack.matches(output, itemStack));
     }
 
     /**
@@ -207,16 +160,7 @@ public class CustomRecipeManager
      */
     public List<CustomRecipe> getRecipeByOutput(final ItemStorage itemStorage)
     {
-        List<CustomRecipe> returnList = new ArrayList<>();
-        for (CustomRecipe recipe : recipeOutputMap.get(itemStorage.getItem()))
-        {
-            // ItemStorage#equals does the actual comparison work for us, here.
-            if (recipe.getPrimaryOutput().equals(itemStorage) || recipe.getAltOutputs().contains(itemStorage))
-            {
-                returnList.add(recipe);
-            }
-        }
-        return returnList;
+        return matchingOutputs(itemStorage.getItem(), output -> itemStorage.equals(new ItemStorage(output)));
     }
 
     /**
@@ -233,40 +177,60 @@ public class CustomRecipeManager
         return lootTables.getOrDefault(lootTableId, Collections.emptyList());
     }
 
-    private void removeRecipes()
+    private List<CustomRecipe> matchingOutputs(final Item item, final java.util.function.Predicate<ItemStack> matches)
     {
-        if (!removedRecipes.isEmpty())
+        final List<CustomRecipe> results = new ArrayList<>();
+        for (final CustomRecipe recipe : getRecipeByOutput(item))
         {
-            for (final ResourceLocation toRemove : removedRecipes)
+            if (matches.test(recipe.getPrimaryOutput()) || recipe.getAltOutputs().stream().anyMatch(matches))
             {
-                recipeMap.values().stream()
-                    .filter(recipes -> recipes.containsKey(toRemove))
-                    .findFirst()
-                    .ifPresent(crafterRecipeMap ->
-                            {
-                                final List<CustomRecipe> emptyList = new ArrayList<>();
-                                final CustomRecipe recipe = crafterRecipeMap.remove(toRemove);
-                                if (recipe != null)
-                                {
-                                    recipeOutputMap.getOrDefault(recipe.getPrimaryOutput().getItem(), emptyList).remove(recipe);
-                                    for (final ItemStack item : recipe.getAltOutputs())
-                                    {
-                                        recipeOutputMap.getOrDefault(item.getItem(), emptyList).remove(recipe);
-                                    }
-                                }
-                            });
+                results.add(recipe);
             }
-
-            removedRecipes.clear();
         }
+        return results;
+    }
+
+    private RecipeIndex recipes()
+    {
+        final RecipeIndex current = index;
+        return current == null ? buildIndex() : current;
+    }
+
+    // Publish one immutable view for tooltips, recipe viewers, worker ticks and the network.
+    // A removal can target a template which is expanded only after tags have loaded.
+    private synchronized RecipeIndex buildIndex()
+    {
+        if (index != null) return index;
+        final Map<String, Map<ResourceLocation, CustomRecipe>> all = new HashMap<>();
+        final Map<String, Set<CustomRecipe>> workers = new HashMap<>();
+        final Map<Item, List<CustomRecipe>> items = new IdentityHashMap<>();
+        for (final var entry : recipeMap.entrySet())
+        {
+            final Map<ResourceLocation, CustomRecipe> visible = new HashMap<>(entry.getValue());
+            if (!removedRecipes.isEmpty()) visible.keySet().removeAll(removedRecipes);
+            all.put(entry.getKey(), Collections.unmodifiableMap(visible));
+            workers.put(entry.getKey(), Collections.unmodifiableSet(new LinkedHashSet<>(visible.values())));
+            for (final var recipe : visible.values())
+            {
+                addOutput(items, recipe.getPrimaryOutput(), recipe);
+                for (final ItemStack stack : recipe.getAltOutputs()) addOutput(items, stack, recipe);
+            }
+        }
+        items.replaceAll((item, recipes) -> List.copyOf(recipes));
+        index = new RecipeIndex(Collections.unmodifiableMap(all), workers, items);
+        return index;
+    }
+
+    private static void addOutput(final Map<Item, List<CustomRecipe>> items, final ItemStack stack, final CustomRecipe recipe)
+    {
+        final var recipes = items.computeIfAbsent(stack.getItem(), key -> new ArrayList<>());
+        if (recipes.isEmpty() || recipes.get(recipes.size() - 1) != recipe) recipes.add(recipe);
     }
 
     /**
-     * Resolve the {@link #recipeTemplates} into actual recipes.
-     *
-     * Must be called server-side-only after tags have been loaded and before we sync to client.
+     * Expand templates after tag binding.
      */
-    public void resolveTemplates()
+    public synchronized void resolveTemplates()
     {
         for (final Map.Entry<ResourceLocation, JsonObject> templateEntry : recipeTemplates.entrySet())
         {
@@ -284,6 +248,7 @@ public class CustomRecipeManager
         }
 
         recipeTemplates.clear();
+        index = null;
     }
 
     /**
@@ -295,8 +260,8 @@ public class CustomRecipeManager
     {
         final List<Animal> animals = RecipeAnalyzer.createAnimals(level);
 
-        final List<ResourceLocation> lootIds = new ArrayList<>();
-        for (final Map<ResourceLocation, CustomRecipe> recipes : recipeMap.values())
+        final Set<ResourceLocation> lootIds = new LinkedHashSet<>();
+        for (final Map<ResourceLocation, CustomRecipe> recipes : getAllRecipes().values())
         {
             for (final CustomRecipe recipe : recipes.values())
             {
@@ -337,11 +302,10 @@ public class CustomRecipeManager
         lootIds.addAll(ModLootTables.FISHERMAN_BONUS.values());
 
         lootTables.clear();
-        lootTables.putAll(lootIds.stream()
-                .filter(Objects::nonNull)   // just in case
-                .distinct()
-                .collect(Collectors.toConcurrentMap(Function.identity(),
-                        id -> LootTableAnalyzer.toDrops(lootTableManager, id))));
+        for (final ResourceLocation id : lootIds)
+        {
+            if (id != null) lootTables.put(id, LootTableAnalyzer.toDrops(lootTableManager, id));
+        }
     }
 
     /**
@@ -369,15 +333,15 @@ public class CustomRecipeManager
         // For safety with arbitrary data packs (or sets of data packs), we can not wrap the entire CustomRecipeManager into single ListNBT.
         // Including all recipes in transfer results in total transfer size around ~670KB for just Minecolonies + Structurize recipes.
         // See CustomRecipeFactory.serialize for last tested numbers and more precise breakdown.
-        recipeMgrFriendlyByteBuf.writeVarInt(recipeMap.size());
-        for (Map.Entry<String, Map<ResourceLocation, CustomRecipe>> crafter : recipeMap.entrySet())
+        final var available = getAllRecipes();
+        recipeMgrFriendlyByteBuf.writeVarInt(available.size());
+        for (Map.Entry<String, Map<ResourceLocation, CustomRecipe>> crafter : available.entrySet())
         {
             recipeMgrFriendlyByteBuf.writeVarInt(crafter.getValue().size());
             for (CustomRecipe recipe : crafter.getValue().values())
             {
                 StandardFactoryController.getInstance().serialize(recipeMgrFriendlyByteBuf, recipe);
                 //// NBT-based serialization for debugging/diagnosis only, as total packet size can be /very/ large.
-                //recipeMgrFriendlyByteBuf.writeCompoundTag(StandardFactoryController.getInstance().serialize(recipe));
             }
         }
 
@@ -407,7 +371,6 @@ public class CustomRecipeManager
             {
                 addRecipe(StandardFactoryController.getInstance().deserialize(buff));
                 //// NBT-based serialization for debugging/diagnostics only, as total packet size can be very large.
-                //addRecipe(StandardFactoryController.getInstance().deserialize(buff.readCompoundTag()));
             }
         }
 

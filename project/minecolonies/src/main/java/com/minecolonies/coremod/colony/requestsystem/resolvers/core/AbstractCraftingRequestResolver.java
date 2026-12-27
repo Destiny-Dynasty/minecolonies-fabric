@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers.core;
 
+import com.minecolonies.api.util.CraftingUtils;
 import com.google.common.collect.ImmutableList;
 import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.buildings.modules.ICraftingBuildingModule;
@@ -18,7 +19,6 @@ import com.minecolonies.api.crafting.IRecipeStorage;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.research.effects.AbstractResearchEffect;
 import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.WorkerBuildingModule;
 import com.minecolonies.coremod.colony.requestsystem.requesters.IBuildingBasedRequester;
@@ -27,7 +27,6 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
@@ -132,44 +131,46 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
      */
     public boolean canResolveForBuilding(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IDeliverable> request, @NotNull final AbstractBuilding building)
     {
-        if (building.getBuildingLevel() <= 0
-              || !building.hasModule(WorkerBuildingModule.class)
-              || building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignmentSnapshot().isEmpty())
-        {
-            return false;
-        }
+        return findCraftable(manager, request, building) != null;
+    }
 
-        if (createsCraftingCycle(manager, request, request.getRequest(), request))
-        {
-            return false;
-        }
+    @Nullable
+    private IRecipeStorage findCraftable(final IRequestManager manager, final IRequest<? extends IDeliverable> request,
+      final AbstractBuilding building)
+    {
+        if (building.getBuildingLevel() <= 0 || request.getRequest().getCount() <= 0) return null;
+        final var module = building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry);
+        if (module == null || module.getAssignmentSnapshot().isEmpty()
+              || createsCraftingCycle(manager, request, request.getRequest(), request)) return null;
 
-        final boolean isFood = request.getRequest() instanceof Food;
-        for (final ICraftingBuildingModule module : building.getModuleSnapshot(ICraftingBuildingModule.class))
+        final IDeliverable output = request.getRequest();
+        final Predicate<ItemStack> predicate = output::matches;
+        for (final var workshop : building.getModuleSnapshot(ICraftingBuildingModule.class))
         {
-            final IRecipeStorage recipe = module.getFirstRecipe(itemStack -> request.getRequest().matches(itemStack));
+            final var recipe = workshop.getFirstRecipe(predicate);
+            if (recipe == null || recipe.getPrimaryOutput().isEmpty() || (output instanceof Food && recipe.getIntermediate() == Blocks.FURNACE)
+              || !canBuildingCraftRecipe(building, recipe)) continue;
 
-            // If this building is resolving a generic food request, then only allow it to resolve non-smeltables.
-            if (recipe != null && (!isFood || recipe.getIntermediate() != Blocks.FURNACE) && canBuildingCraftRecipe(building, recipe))
+            final int times = operations(output.getCount(), recipe.getPrimaryOutput().getCount());
+            boolean cycle = false;
+            for (final ItemStorage ingredient : recipe.getCleanedInput())
             {
-                final int recipeCount = request.getRequest().getCount() / recipe.getPrimaryOutput().getCount();
-                boolean success = true;
-                for (final ItemStorage ingredient : recipe.getCleanedInput())
+                final long amount = (long) ingredient.getAmount() * times;
+                if (amount <= 0 || amount > Integer.MAX_VALUE || ingredient.isEmpty()
+                  || createsCraftingCycle(manager, request, new Stack(ingredient.getItemStack(), (int) amount, (int) amount), null))
                 {
-                    if (createsCraftingCycle(manager, request, new Stack(ingredient.getItemStack(), ingredient.getAmount() * recipeCount, ingredient.getAmount() * recipeCount), null))
-                    {
-                        success = false;
-                        break;
-                    }
-                }
-                if (success)
-                {
-                    return true;
+                    cycle = true;
+                    break;
                 }
             }
+            if (!cycle) return recipe;
         }
+        return null;
+    }
 
-        return false;
+    private static int operations(final int count, final int perRun)
+    {
+        return count <= 0 ? 0 : 1 + (count - 1) / perRun;
     }
 
     /**
@@ -223,7 +224,8 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
             return false;
         }
 
-        return createsCraftingCycle(manager, manager.getRequestForToken(request.getParent()), target, targetRequest, count + 1);
+        final var parent = manager.getRequestForToken(request.getParent());
+        return parent == null || createsCraftingCycle(manager, parent, target, targetRequest, count + 1);
     }
 
     /**
@@ -239,7 +241,7 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
     @Override
     public List<IToken<?>> attemptResolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IDeliverable> request)
     {
-        final AbstractBuilding building = getBuilding(manager, request.getId()).map(r -> (AbstractBuilding) r).get();
+        if (!(getBuilding(manager, request.getId()).orElse(null) instanceof AbstractBuilding building)) return null;
         return attemptResolveForBuilding(manager, request, building);
     }
 
@@ -249,11 +251,8 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
       @NotNull final IRequest<? extends IDeliverable> request,
       @NotNull final AbstractBuilding building)
     {
-        return attemptResolveForBuildingAndStack(manager,
-          building,
-          itemStack -> request.getRequest().matches(itemStack),
-          request.getRequest().getCount(),
-          request.getRequest().getMinimumCount());
+        final var recipe = findCraftable(manager, request, building);
+        return recipe == null ? null : createRequestsForRecipe(manager, recipe, request.getRequest().getCount(), request.getRequest().getMinimumCount());
     }
 
     @Nullable
@@ -267,7 +266,7 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
         for (final ICraftingBuildingModule module : building.getModuleSnapshot(ICraftingBuildingModule.class))
         {
             final IRecipeStorage craftableCrafting = module.getFirstRecipe(stackPrecicate);
-            if (craftableCrafting == null)
+            if (craftableCrafting == null || !canBuildingCraftRecipe(building, craftableCrafting))
             {
                 continue;
             }
@@ -293,52 +292,24 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
       final int count,
       final int minCount)
     {
-        final List<ItemStorage> inputs = recipeRequest.getCleanedInput();
-        final ItemStack requestStack = recipeRequest.getPrimaryOutput();
-        final List<ItemStack> secondaryStacks = recipeRequest.getCraftingToolsAndSecondaryOutputs();
-        final AbstractResearchEffect<Double> researchEffect =  manager.getColony().getResearchManager().getResearchEffects().getEffect(CITIZEN_INV_SLOTS, AbstractResearchEffect.class);
-        final int extraSlots = researchEffect != null ? researchEffect.getEffect().intValue() : 0;         
-        final int maxSlots = (27 + extraSlots) - (27 + extraSlots) % 8;  // retaining 1 slot per row for 'overhead'
+        final ItemStack result = recipeRequest.getPrimaryOutput();
+        if (result.isEmpty() || count <= 0) return null;
+        final AbstractResearchEffect<Double> effect = manager.getColony().getResearchManager().getResearchEffects().getEffect(CITIZEN_INV_SLOTS, AbstractResearchEffect.class);
+        final int slots = 27 + (effect == null ? 0 : effect.getEffect().intValue());
+        int remaining = operations(count, result.getCount());
+        int minimum = operations(minCount, result.getCount());
+        final int batch = CraftingUtils.fittingBatch(recipeRequest, remaining, slots - slots % 8);
+        if (batch <= 0) return null;
 
-        int recipeExecutionsCount = (int) Math.ceil((double) count / requestStack.getCount());
-        int minRecipeExecutionsCount = (int) Math.ceil((double) minCount / requestStack.getCount());
-        int batchSize = recipeExecutionsCount;
-        int totalSlots = Integer.MAX_VALUE;
-
-        //Calculate how many slots are needed, and figure out the maximum number of iterations we can load ingredients for into inventory
-        while (totalSlots > maxSlots)
+        final var requests = ImmutableList.<IToken<?>>builder();
+        while (remaining > 0)
         {
-            //Start with how much space needed for the output, it's a little naive, as it assumes we need full output and ingredients at the same time
-            int stacksNeeded = (int) Math.ceil((double)(requestStack.getCount() * batchSize) / requestStack.getMaxStackSize());
-            for(ItemStorage ingredient : inputs)
-            {
-                if(ItemStackUtils.compareItemStackListIgnoreStackSize(secondaryStacks, ingredient.getItemStack(), false, true))
-                {
-                    stacksNeeded += 1;
-                }
-                else
-                {
-                    stacksNeeded += (int) Math.ceil((double)(ingredient.getAmount() * batchSize) / ingredient.getItemStack().getMaxStackSize());
-                }
-            }
-            if (stacksNeeded > maxSlots)
-            {
-                //We can't fit everything into inventory. Reduce the batch size by the ratio of what we calculated and what we have available. 
-                batchSize = (int) Math.floor((double) batchSize * ((double) maxSlots / stacksNeeded));
-            }
-            totalSlots = Math.min(totalSlots, stacksNeeded);
+            final int size = Math.min(batch, remaining);
+            requests.add(manager.createRequest(this, createNewRequestableForStack(result.copy(), size, Math.max(1, Math.min(size, minimum)), recipeRequest.getToken())));
+            remaining -= size;
+            minimum = Math.max(0, minimum - size);
         }
-
-        //Create a crafting request for each batch needed to supply the full request
-        List<IToken<?>> requests = new ArrayList<>();
-        while(recipeExecutionsCount > 0)
-        {
-            requests.add(manager.createRequest(this, createNewRequestableForStack(requestStack.copy(), Math.min(batchSize, recipeExecutionsCount), Math.max(1, Math.min(batchSize, minRecipeExecutionsCount)),  recipeRequest.getToken())));
-            recipeExecutionsCount -= batchSize;
-            minRecipeExecutionsCount  = minRecipeExecutionsCount > batchSize ? minRecipeExecutionsCount - batchSize : 0; 
-        }
-
-        return ImmutableList.copyOf(requests);
+        return requests.build();
     }
 
     /**
@@ -354,8 +325,14 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
     @Override
     public void resolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IDeliverable> request)
     {
-        final AbstractBuilding building = getBuilding(manager, request.getId()).map(r -> (AbstractBuilding) r).get();
-        resolveForBuilding(manager, request, building);
+        if (getBuilding(manager, request.getId()).orElse(null) instanceof AbstractBuilding building)
+        {
+            resolveForBuilding(manager, request, building);
+        }
+        else
+        {
+            manager.updateRequestState(request.getId(), RequestState.FAILED);
+        }
     }
 
     /**

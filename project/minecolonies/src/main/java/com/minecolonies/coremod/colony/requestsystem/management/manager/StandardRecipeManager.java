@@ -1,14 +1,14 @@
 package com.minecolonies.coremod.colony.requestsystem.management.manager;
 
-import com.google.common.collect.BiMap;
-import com.google.common.collect.HashBiMap;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import com.google.common.collect.ImmutableMap;
 import com.minecolonies.api.colony.requestsystem.StandardFactoryController;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.crafting.IRecipeManager;
 import com.minecolonies.api.crafting.IRecipeStorage;
 import com.minecolonies.api.util.Log;
-import com.minecolonies.api.util.NBTUtils;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 
@@ -25,11 +25,10 @@ public class StandardRecipeManager implements IRecipeManager
      */
     private static final String TAG_RECIPES = "recipes";
 
-    /**
-     * Map of all recipes which have been discovered globally already.
-     * Initializing with 4096 as size since default is 16, and growth is costly
-     */
-    private final BiMap<IToken<?>, IRecipeStorage> recipes = HashBiMap.create(4096);
+    // Multiple dimensions can contain equivalent recipes with different persisted tokens.
+    // Look up either token, but use the first one when adding a new copy of the same recipe.
+    private final Map<IToken<?>, IRecipeStorage> recipes = new LinkedHashMap<>();
+    private final Map<IRecipeStorage, IToken<?>> ids = new HashMap<>();
 
     /**
      * Immutable cache.
@@ -70,11 +69,19 @@ public class StandardRecipeManager implements IRecipeManager
     @Override
     public IToken<?> addRecipe(final IRecipeStorage storage)
     {
-        recipes.put(storage.getToken(), storage);
-        registerUse(storage.getToken());
-        cache = null;
-        dirty = true;
-        return storage.getToken();
+        final IToken<?> token = storage.getToken();
+        if (recipes.putIfAbsent(token, storage) == null)
+        {
+            ids.putIfAbsent(storage, token);
+            cache = null;
+            dirty = true;
+        }
+        else if (!storage.equals(recipes.get(token)))
+        {
+            throw new IllegalArgumentException("Different recipes share a token " + token);
+        }
+        registerUse(token);
+        return token;
     }
 
     @Override
@@ -92,7 +99,7 @@ public class StandardRecipeManager implements IRecipeManager
     @Override
     public IToken<?> getRecipeId(final IRecipeStorage storage)
     {
-        return recipes.inverse().get(storage);
+        return ids.get(storage);
     }
 
     @Override
@@ -100,52 +107,65 @@ public class StandardRecipeManager implements IRecipeManager
     {
         if (dirty || nbtCache == null)
         {
-            nbtCache = recipes.entrySet().stream().filter(recipeEntry -> usedRecipes.contains(recipeEntry.getKey())).map(entry -> StandardFactoryController.getInstance().serialize(entry.getValue())).collect(NBTUtils.toListNBT());
-            Log.getLogger().warn("Writing Recipe Manager: " + recipes.size() + " recipes!");
+            final ListTag saved = new ListTag();
+            final var factory = StandardFactoryController.getInstance();
+            for (final var entry : recipes.entrySet())
+            {
+                // A manager-only load can precede the first building registering its recipes.
+                if (usedRecipes.isEmpty() || usedRecipes.contains(entry.getKey()))
+                {
+                    saved.add(factory.serialize(entry.getValue()));
+                }
+            }
+            nbtCache = saved;
+            dirty = false;
         }
-
         compound.put(TAG_RECIPES, nbtCache);
-        dirty = false;
     }
 
     @Override
     public void read(@NotNull final CompoundTag compound)
     {
         final ListTag list = compound.getList(TAG_RECIPES, Tag.TAG_COMPOUND);
+        final var factory = StandardFactoryController.getInstance();
         for (int i = 0; i < list.size(); i++)
         {
-            IRecipeStorage recipe = StandardFactoryController.getInstance().deserialize(list.getCompound(i));
-            if (recipe != null && !recipes.containsValue(recipe) && !recipe.getCleanedInput().isEmpty())
+            final IRecipeStorage recipe = factory.deserialize(list.getCompound(i));
+            if (recipe == null || recipe.getCleanedInput().isEmpty())
             {
-                try
-                {
-                    recipes.put(recipe.getToken(), recipe);
-                }
-                catch (Exception e)
-                {
-                    // Eat the exception
-                }
+                continue;
+            }
+            final var existing = recipes.putIfAbsent(recipe.getToken(), recipe);
+            if (existing == null)
+            {
+                ids.putIfAbsent(recipe, recipe.getToken());
+                cache = null;
+                dirty = true;
+            }
+            else if (!existing.equals(recipe))
+            {
+                Log.getLogger().warn("Conflicting recipe data for token {}, keeping the first definition", recipe.getToken());
             }
         }
-        cache = null;
-        nbtCache = list;
     }
 
     @Override
     public void reset()
     {
         recipes.clear();
+        ids.clear();
         usedRecipes.clear();
+        cache = null;
+        nbtCache = null;
+        dirty = false;
     }
 
     @Override
     public void registerUse(final IToken<?> token)
     {
-        if (usedRecipes.contains(token))
+        if (token != null && usedRecipes.add(token))
         {
-            return;
+            dirty = true;
         }
-        usedRecipes.add(token);
-        dirty = true;
     }
 }

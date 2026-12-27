@@ -184,20 +184,24 @@ public class AddRemoveRecipeMessage extends AbstractBuildingServerMessage<IBuild
             return;
         }
 
-        if (!(building.getModule(id) instanceof AbstractCraftingBuildingModule))
+        if (storage == null || storage.getToken() == null || !(building.getModule(id) instanceof AbstractCraftingBuildingModule module))
         {
             return;
         }
 
-        final AbstractCraftingBuildingModule module = (AbstractCraftingBuildingModule) building.getModule(id);
         if (remove)
         {
+            if (!module.getRecipes().contains(storage.getToken())) return;
             module.removeRecipe(storage.getToken());
             SoundUtils.playSuccessSound(player, player.blockPosition());
         }
         else
         {
-            final IToken<?> token = IColonyManager.getInstance().getRecipeManager().checkOrAddRecipe(storage);
+            final var manager = IColonyManager.getInstance().getRecipeManager();
+            final var existing = manager.getRecipe(storage.getToken());
+            if (storage.getCleanedInput().isEmpty() || storage.getPrimaryOutput().isEmpty()
+              || (existing != null && !existing.equals(storage))) return;
+            final IToken<?> token = manager.checkOrAddRecipe(storage);
             if (!module.addRecipe(token))
             {
                 SoundUtils.playErrorSound(player, player.blockPosition());

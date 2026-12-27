@@ -1,6 +1,5 @@
 package com.minecolonies.coremod.entity.ai.citizen.concrete;
 
-import com.minecolonies.api.colony.requestsystem.request.RequestState;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.ItemStackUtils;
@@ -57,7 +56,7 @@ public class EntityAIConcreteMixer extends AbstractEntityAICrafting<JobConcreteM
         // This needs to only run on concrete powder that isn't earmarked for delivery. 
         // We need an 'output' inventory to protect those from processing here. 
         /*
-        if (job.getTaskQueue().isEmpty())
+        if (!job.hasTask())
         {
             final IAIState state = mixConcrete();
             if (state != CRAFT)
@@ -193,9 +192,7 @@ public class EntityAIConcreteMixer extends AbstractEntityAICrafting<JobConcreteM
             return getState();
         }
 
-        currentRequest = job.getCurrentTask();
-
-        if (currentRequest != null && (currentRequest.getState() == RequestState.CANCELLED || currentRequest.getState() == RequestState.FAILED))
+        if (currentRequest == null || !job.isCurrentTask(currentRequest))
         {
             currentRequest = null;
             incrementActionsDone(getActionRewardForCraftingSuccess());

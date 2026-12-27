@@ -175,7 +175,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         if (!getExpectedBuildingClass().isInstance(worker.getCitizenData().getWorkBuilding()))
         {
             building = null;
-            worker.getCitizenData().setJob(null);
+            if (worker.getCitizenData().getJob() == job) worker.getCitizenData().setJob(null);
             Log.getLogger().error("Citizen: " + worker.getCitizenData().getId() + " got the wrong job for this building. Abort", new Exception());
             return;
         }
@@ -442,16 +442,17 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      * @return IDLE if all ready, else stay in INIT
      */
     @Nullable
-    private IAIState initSafetyChecks()
+    protected IAIState initSafetyChecks()
     {
         if (null == job || worker.getCitizenData() == null || building == null)
         {
             return INIT;
         }
 
-        if (worker.getCitizenData().getJob() != job || building != worker.getCitizenData().getWorkBuilding())
+        // A last tick of a detached AI must never fire the replacement worker.
+        if (worker.getCitizenData() != job.getCitizen() || worker.getCitizenData().getJob() != job
+              || building != worker.getCitizenData().getWorkBuilding())
         {
-            worker.getCitizenData().setJob(null);
             return INIT;
         }
 

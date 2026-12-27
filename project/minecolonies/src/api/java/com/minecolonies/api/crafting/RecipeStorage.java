@@ -14,13 +14,10 @@ import com.minecolonies.api.util.constant.IToolType;
 import com.minecolonies.api.util.constant.TypeConstants;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.storage.loot.LootContext;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParamSet;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
-import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.resources.ResourceLocation;
 import com.minecolonies.fabric.inventory.IItemHandler;
@@ -62,6 +59,7 @@ public class RecipeStorage implements IRecipeStorage
      */
     @NotNull
     private final ItemStack primaryOutput;
+    private RecipeStorage[] classicVariants;
 
     /**
      * Alternate output generated for the recipe.
@@ -112,11 +110,6 @@ public class RecipeStorage implements IRecipeStorage
     private int hash = 0;
 
     /**
-     * The cached loot table for possible outputs
-     */
-    private LootTable loot;
-
-    /**
      * The loot parameter set definition
      */
     public static final LootContextParamSet recipeLootParameters = (new LootContextParamSet.Builder())
@@ -145,11 +138,10 @@ public class RecipeStorage implements IRecipeStorage
      */
     public RecipeStorage(final IToken<?> token, final List<ItemStorage> input, final int gridSize, @NotNull final ItemStack primaryOutput, final Block intermediate, final ResourceLocation source, final ResourceLocation type, final List<ItemStack> altOutputs, final List<ItemStack> secOutputs, final ResourceLocation lootTable, final IToolType requiredTool)
     {
-        this.input = Collections.unmodifiableList(input);
-        this.cleanedInput = new ArrayList<>();
-        this.cleanedInput.addAll(this.calculateCleanedInput());
+        this.input = List.copyOf(input);
+        this.cleanedInput = List.copyOf(calculateCleanedInput());
         this.primaryOutput = primaryOutput;
-        this.alternateOutputs = altOutputs != null && !altOutputs.isEmpty() ? altOutputs : ImmutableList.of();
+        this.alternateOutputs = altOutputs != null ? List.copyOf(altOutputs) : List.of();
         this.secondaryOutputs = secOutputs != null && !secOutputs.isEmpty() ? secOutputs.stream().filter(i -> i.getItem() != ModItems.buildTool.get()).collect(Collectors.toList()): this.calculateSecondaryOutputs();
         this.gridSize = gridSize;
         this.intermediate = intermediate == null ? Blocks.AIR : intermediate;
@@ -200,9 +192,9 @@ public class RecipeStorage implements IRecipeStorage
             }
 
             ItemStorage storage = inputItem.copy();
-            if (items.contains(storage) )
+            final int index = items.indexOf(storage);
+            if (index >= 0)
             {
-                final int index = items.indexOf(storage);
                 ItemStorage tempStorage = items.remove(index);
                 tempStorage.setAmount(tempStorage.getAmount() + storage.getAmount());
                 if(!tempStorage.matchDefinitionEquals(storage))
@@ -289,13 +281,11 @@ public class RecipeStorage implements IRecipeStorage
     @Override
     public boolean canFullFillRecipe(final int qty, final Map<ItemStorage, Integer> existingRequirements, @NotNull final IItemHandler... inventories)
     {
-        final List<ItemStorage> items = getCleanedInput();
-
-        for (final ItemStorage storage : items)
+        final List<IItemHandler> handlers = Arrays.asList(inventories);
+        for (final ItemStorage storage : cleanedInput)
         {
             final ItemStack stack = storage.getItemStack();
-            final int availableCount = InventoryUtils.getItemCountInItemHandlers(
-              ImmutableList.copyOf(inventories),
+            final int availableCount = InventoryUtils.getItemCountInItemHandlers(handlers,
               itemStack -> !ItemStackUtils.isEmpty(itemStack)
                              && ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, false, !storage.ignoreNBT()));
 
@@ -318,7 +308,7 @@ public class RecipeStorage implements IRecipeStorage
             final int availableCount = InventoryUtils.getItemCountInItemHandlers(citizen,
               itemStack -> !ItemStackUtils.isEmpty(itemStack)
                              && ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, false, !storage.ignoreNBT()))
-                                         + InventoryUtils.getCountFromBuilding(building, storage);;
+                                         + InventoryUtils.getCountFromBuilding(building, storage);
 
             if (!canFulfillItemStorage(qty, existingRequirements, availableCount, storage))
             {
@@ -339,32 +329,10 @@ public class RecipeStorage implements IRecipeStorage
     private boolean canFulfillItemStorage(final int qty, final Map<ItemStorage, Integer> existingRequirements, int availableCount, final ItemStorage storage)
     {
         final ItemStack stack = storage.getItemStack();
-        final int neededCount;
-        if(!secondaryOutputs.isEmpty() || !tools.isEmpty())
-        {
-            if(!ItemStackUtils.compareItemStackListIgnoreStackSize(this.getCraftingToolsAndSecondaryOutputs(), stack, false, !storage.ignoreNBT()))
-            {
-                neededCount = storage.getAmount() * qty;
-            }
-            else
-            {
-                neededCount = storage.getAmount();
-            }
-        }
-        else
-        {
-            final ItemStack container = ItemStackUtils.getCraftingRemainingItem(stack);
-            if(ItemStackUtils.isEmpty(container) || !ItemStackUtils.compareItemStacksIgnoreStackSize(stack, container, false, !storage.ignoreNBT()))
-            {
-                neededCount = storage.getAmount() * qty;
-            }
-            else
-            {
-                neededCount = storage.getAmount();
-            }
-        }
-
-        return availableCount >= neededCount + existingRequirements.getOrDefault(storage, 0);
+        final boolean reused = ItemStackUtils.compareItemStackListIgnoreStackSize(secondaryOutputs, stack, false, !storage.ignoreNBT())
+          || ItemStackUtils.compareItemStackListIgnoreStackSize(tools, stack, false, !storage.ignoreNBT());
+        final long needed = (long) storage.getAmount() * (reused ? 1 : qty);
+        return availableCount >= needed + existingRequirements.getOrDefault(storage, 0);
     }
 
     @Override
@@ -382,6 +350,7 @@ public class RecipeStorage implements IRecipeStorage
         final RecipeStorage that = (RecipeStorage) o;
 
         if (gridSize != that.gridSize
+              || primaryOutput.getCount() != that.primaryOutput.getCount()
               || cleanedInput.size() != that.cleanedInput.size()
               || alternateOutputs.size() != that.alternateOutputs.size()
               || secondaryOutputs.size() != that.secondaryOutputs.size()
@@ -439,163 +408,70 @@ public class RecipeStorage implements IRecipeStorage
     @Override
     public int hashCode()
     {
-        if(hash == 0)
+        if (hash == 0)
         {
-            hash = Objects.hash(cleanedInput, 
-            primaryOutput.getItem(),
-            primaryOutput.getCount(),
-            intermediate,
-            gridSize,
-            requiredTool,
-            hashableItemStackList(alternateOutputs),
-            hashableItemStackList(secondaryOutputs),
-            hashableItemStackList(tools));
+            int value = cleanedInput.hashCode();
+            value = 31 * value + primaryOutput.getItem().hashCode();
+            value = 31 * value + primaryOutput.getCount();
+            value = 31 * value + intermediate.hashCode();
+            value = 31 * value + gridSize;
+            value = 31 * value + Objects.hashCode(requiredTool);
+            value = 31 * value + Objects.hashCode(recipeSource);
+            value = 31 * value + Objects.hashCode(lootTable);
+            value = 31 * value + recipeType.getId().hashCode();
+            value = hashStacks(value, alternateOutputs);
+            value = hashStacks(value, secondaryOutputs);
+            hash = hashStacks(value, tools);
         }
-
         return hash;
     }
 
-    /**
-     * Convert a list of itemstacks into something hashable
-     * @param items List of item stacks to convert
-     * @return hashtable of items and counts
-     */
-    private Map<Item, Integer> hashableItemStackList(List<ItemStack> items)
+    private static int hashStacks(int value, final List<ItemStack> items)
     {
-        Map<Item, Integer> hashableList = new HashMap<>();
-        for(ItemStack item: items)
+        for (int i = 0; i < items.size(); ++i)
         {
-            hashableList.put(item.getItem(), item.getCount());
+            final var item = items.get(i);
+            value = 31 * value + item.getItem().hashCode();
+            value = 31 * value + item.getCount();
         }
-        return hashableList;
+        return value;
     }
 
-    /**
-     * Check for free space in the handlers.
-     *
-     * @param handlers the handlers to check.
-     * @return true if enough space.
-     */
-    private boolean checkForFreeSpace(final List<IItemHandler> handlers)
-    {
-        final List<ItemStack> resultStacks = new ArrayList<>();
-        //Calculate space needed by the secondary outputs, but only if there is a primary output.
-        if(!secondaryOutputs.isEmpty() && !ItemStackUtils.isEmpty(getPrimaryOutput()))
-        {
-            resultStacks.addAll(secondaryOutputs);
-        }
-        else
-        {
-            for (final ItemStorage stack : input)
-            {
-            final ItemStack container = ItemStackUtils.getCraftingRemainingItem(stack.getItemStack());
-                if (!ItemStackUtils.isEmpty(container))
-                {
-                    container.setCount(stack.getAmount());
-                    resultStacks.add(container);
-                }
-            }
-        }
-        //Include the primary output in the space check
-        resultStacks.add(getPrimaryOutput());
-        if (resultStacks.size() > getInput().size())
-        {
-            int freeSpace = 0;
-            for (final IItemHandler handler : handlers)
-            {
-                freeSpace += handler.getSlots() - InventoryUtils.getAmountOfStacksInItemHandler(handler);
-            }
 
-            return freeSpace >= resultStacks.size() - getInput().size();
-        }
-        return true;
-    }
-
-    /**
-     * Check for space, remove items, and insert crafted items, returning a copy of the crafted items.
-     *
-     * @param context loot context
-     * @param handlers the handlers to use
-     * @return copy of the crafted items if successful, null on failure
-     */
     @Override
-    public List<ItemStack> fullfillRecipeAndCopy(final LootParams context, final List<IItemHandler> handlers, boolean doInsert)
+    public List<ItemStack> fullfillRecipeAndCopy(final LootParams context, final List<IItemHandler> handlers, final boolean doInsert)
     {
-        if (!checkForFreeSpace(handlers) || !canFullFillRecipe(1, Collections.emptyMap(), handlers.toArray(new IItemHandler[0])))
+        final CraftingInventory inventory = new CraftingInventory(handlers);
+        for (final ItemStorage input : cleanedInput)
         {
-            return null;
+            final boolean tool = !tools.isEmpty()
+              && ItemStackUtils.compareItemStackListIgnoreStackSize(tools, input.getItemStack(), false, !input.ignoreNBT());
+            if (!inventory.take(input, tool)) return null;
         }
+        if (!tools.isEmpty() && !inventory.prepareTools(context)) return null;
 
-        final AbstractEntityCitizen citizen = (AbstractEntityCitizen) context.getParamOrNull(LootContextParams.THIS_ENTITY);
-
-        for (final ItemStorage storage : getCleanedInput())
+        final List<ItemStack> results = new ArrayList<>(secondaryOutputs.size() + 1);
+        if (!primaryOutput.isEmpty()) results.add(primaryOutput.copy());
+        for (final var secondary : secondaryOutputs) results.add(secondary.copy());
+        if (lootTable != null)
         {
-            final ItemStack stack = storage.getItemStack();
-            int amountNeeded = storage.getAmount();
-
-            if (amountNeeded == 0)
+            // Respect datapack reloads. The level's loot manager already indexes tables by id.
+            final var loot = context.getLevel().getServer().getLootData().getLootTable(lootTable);
+            results.addAll(loot.getRandomItems(context));
+        }
+        if (doInsert)
+        {
+            for (final ItemStack stack : results)
             {
-                break;
-            }
-
-            for (final IItemHandler handler : handlers)
-            {
-                int slotOfStack =
-                  InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(handler, itemStack -> !ItemStackUtils.isEmpty(itemStack) && ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, false, !storage.ignoreNBT()));
-
-                while (slotOfStack != -1 && amountNeeded > 0)
-                {
-                    if(citizen != null && ItemStackUtils.compareItemStackListIgnoreStackSize(tools, stack, false, !storage.ignoreNBT()) && ItemStackUtils.getDurability(handler.getStackInSlot(slotOfStack)) > 0 )
-                    {
-                        ItemStack toDamage = handler.extractItem(slotOfStack,1, false);
-                        if (!ItemStackUtils.isEmpty(toDamage))
-                        {
-                            // The 4 parameter inner call from forge is for adding a callback to alter the damage caused,
-                            // but unlike its description does not actually damage the item(despite the same function name). So used to just calculate the damage.
-                            toDamage.hurtAndBreak(1, citizen, item -> item.broadcastBreakEvent(InteractionHand.MAIN_HAND));
-                        }
-                        if (!ItemStackUtils.isEmpty(toDamage))
-                        {
-                            handler.insertItem(slotOfStack, toDamage, false);
-                        }
-                        amountNeeded -= stack.getCount();
-                    }
-                    else
-                    {
-                        final int count = ItemStackUtils.getSize(handler.getStackInSlot(slotOfStack));
-                        final ItemStack extractedStack = handler.extractItem(slotOfStack, amountNeeded, false).copy();
-
-                        //This prevents the AI and for that matter the server from getting stuck in case of an emergency.
-                        //Deletes some items, but hey.
-                        if (ItemStackUtils.isEmpty(extractedStack))
-                        {
-                            handler.insertItem(slotOfStack, extractedStack, false);
-                            return null;
-                        }
-
-                        amountNeeded -= count;
-                        if (amountNeeded > 0)
-                        {
-                            slotOfStack = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(handler,
-                            itemStack -> !ItemStackUtils.isEmpty(itemStack) && ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, false, !storage.ignoreNBT()));
-                        }
-                    }
-                }
-
-                // stop looping handlers if we have what we need
-                if (amountNeeded <= 0)
-                {
-                    break;
-                }
-            }
-
-            if (amountNeeded > 0)
-            {
-                return null;
+                if (!inventory.put(stack)) return null;
             }
         }
-
-        return insertCraftedItems(handlers, getPrimaryOutput(), context, doInsert);
+        if (!inventory.commit()) return null;
+        if (inventory.brokeTool() && context.getParamOrNull(LootContextParams.THIS_ENTITY) instanceof AbstractEntityCitizen worker)
+        {
+            worker.broadcastBreakEvent(InteractionHand.MAIN_HAND);
+        }
+        return Collections.unmodifiableList(results);
     }
 
     @Override
@@ -604,77 +480,30 @@ public class RecipeStorage implements IRecipeStorage
         return token;
     }
 
-    /**
-     * Inserted the resulting items into the itemHandlers.
-     *
-     * @param handlers the handlers.
-     */
-    private List<ItemStack> insertCraftedItems(final List<IItemHandler> handlers, ItemStack outputStack, LootParams context, boolean doInsert)
-    {
-        final List<ItemStack> resultStacks = new ArrayList<>();
-        final List<ItemStack> secondaryStacks = new ArrayList<>();
-
-        if(!ItemStackUtils.isEmpty(outputStack))
-        {
-            resultStacks.add(outputStack.copy());
-            if(doInsert)
-            {
-                for (final IItemHandler handler : handlers)
-                {
-                    if (InventoryUtils.addItemStackToItemHandler(handler, outputStack.copy()))
-                    {
-                        break;
-                    }
-                }
-            }
-            secondaryStacks.addAll(secondaryOutputs);
-        }
-
-        if (loot == null && lootTable != null)
-        {
-            loot = context.getLevel().getServer().getLootData().getLootTable(lootTable);
-        }
-
-        if(loot != null && context != null)
-        {
-            secondaryStacks.addAll(loot.getRandomItems(context));
-        }
-
-        resultStacks.addAll(secondaryStacks.stream().map(ItemStack::copy).collect(Collectors.toList()));
-        if(doInsert)
-        {
-            for (final ItemStack stack : secondaryStacks)
-            {
-                for (final IItemHandler handler : handlers)
-                {
-                    if (InventoryUtils.addItemStackToItemHandler(handler, stack.copy()))
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-
-        return Collections.unmodifiableList(resultStacks);
-    }
-
     @Override
     public RecipeStorage getClassicForMultiOutput(final ItemStack requiredOutput)
     {
-        return new RecipeStorage(
-            StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
-            this.input,
-            this.gridSize,
-            requiredOutput,
-            intermediate,
-            this.recipeSource,
-            ModRecipeTypes.CLASSIC_ID,
-            null,                   // alternate outputs
-            this.secondaryOutputs,  // secondary output
-            this.lootTable,         // loot table
-            this.requiredTool
-            );
+        if (requiredOutput == primaryOutput) return classic(0, primaryOutput);
+        for (int i = 0; i < alternateOutputs.size(); ++i)
+        {
+            if (requiredOutput == alternateOutputs.get(i)) return classic(i + 1, requiredOutput);
+        }
+        // External callers may pass a custom output. Do not retain it in the shared recipe.
+        return newClassic(requiredOutput);
+    }
 
+    private synchronized RecipeStorage classic(final int index, final ItemStack output)
+    {
+        if (classicVariants == null) classicVariants = new RecipeStorage[alternateOutputs.size() + 1];
+        if (classicVariants[index] == null) classicVariants[index] = newClassic(output);
+        return classicVariants[index];
+    }
+
+    private RecipeStorage newClassic(final ItemStack output)
+    {
+        return new RecipeStorage(StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
+          input, gridSize, output, intermediate, recipeSource, ModRecipeTypes.CLASSIC_ID, null,
+          getCraftingToolsAndSecondaryOutputs(), lootTable, requiredTool);
     }
 
     @Override

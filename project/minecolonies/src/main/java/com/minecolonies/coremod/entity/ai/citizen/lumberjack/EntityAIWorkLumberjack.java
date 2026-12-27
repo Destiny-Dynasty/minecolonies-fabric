@@ -229,7 +229,7 @@ public class EntityAIWorkLumberjack extends AbstractEntityAICrafting<JobLumberja
         // This got moved downwards compared to the AICrafting-implementation,
         // because in this case waiting for dumping is more important
         // than restarting chopping
-        if (job.getTaskQueue().isEmpty())
+        if (!job.hasTask())
         {
             return LUMBERJACK_START_WORKING;
         }

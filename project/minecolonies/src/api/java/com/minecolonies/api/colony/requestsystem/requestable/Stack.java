@@ -12,7 +12,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -151,7 +150,7 @@ public class Stack implements IConcreteDeliverable
       final int count,
       final int minCount)
     {
-        this(stack, matchDamage, matchNBT, matchOreDic, ItemStackUtils.EMPTY, count, minCount, true);
+        this(stack, matchDamage, matchNBT, matchOreDic, result, count, minCount, true);
     }
 
     /**
@@ -288,7 +287,7 @@ public class Stack implements IConcreteDeliverable
     {
         if (matchOreDic)
         {
-            if (!Collections.disjoint(stack.getTags().toList(), theStack.getTags().toList()))
+            if (theStack.getTags().anyMatch(stack::is))
             {
                 return true;
             }
@@ -342,7 +341,7 @@ public class Stack implements IConcreteDeliverable
     @Override
     public IDeliverable copyWithCount(final int newCount)
     {
-        return new Stack(this.theStack, this.matchDamage, this.matchNBT, this.matchOreDic, this.result, newCount, this.minCount);
+        return new Stack(theStack, matchDamage, matchNBT, matchOreDic, result.copy(), newCount, Math.min(newCount, minCount), canBeResolvedByBuilding);
     }
 
     @NotNull
@@ -392,12 +391,12 @@ public class Stack implements IConcreteDeliverable
     @Override
     public int hashCode()
     {
-        int result1 = getStack().hashCode();
+        int result1 = theStack.getItem().hashCode();
         result1 = 31 * result1 + (matchDamage ? 1 : 0);
         result1 = 31 * result1 + (matchNBT ? 1 : 0);
         result1 = 31 * result1 + (matchOreDic ? 1 : 0);
         result1 = 31 * result1 + (canBeResolvedByBuilding ? 1 : 0);
-        result1 = 31 * result1 + getResult().hashCode();
+        result1 = 31 * result1 + result.getItem().hashCode();
         return result1;
     }
 

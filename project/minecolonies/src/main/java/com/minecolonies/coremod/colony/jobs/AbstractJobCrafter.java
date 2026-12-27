@@ -1,10 +1,9 @@
 package com.minecolonies.coremod.colony.jobs;
 
+import org.jetbrains.annotations.Nullable;
 import com.google.common.collect.ImmutableList;
-import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
 import com.minecolonies.api.client.render.modeltype.ModModelTypes;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.requestsystem.StandardFactoryController;
@@ -20,16 +19,11 @@ import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIBasic;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.LinkedList;
 import java.util.List;
 
-import static com.minecolonies.api.util.SoundUtils.PITCH;
-import static com.minecolonies.api.util.SoundUtils.VOLUME;
 import static com.minecolonies.api.util.constant.Suppression.UNCHECKED;
 
 /**
@@ -159,6 +153,12 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
      *
      * @return true if has currentTask, otherwise false.
      */
+    public boolean isCurrentTask(final IRequest<?> request)
+    {
+        return isPendingCraft(request) && request.getId().equals(getTaskQueueFromDataStore().peekFirst())
+          && getColony().getRequestManager().getRequestForToken(request.getId()) == request;
+    }
+
     public boolean hasTask()
     {
         return !getTaskQueueFromDataStore().isEmpty();
@@ -171,22 +171,22 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
      * @return {@link IRequest} of the current Task.
      */
     @SuppressWarnings(UNCHECKED)
+    @Nullable
     public <R extends PublicCrafting> IRequest<R> getCurrentTask()
     {
-        if (getTaskQueueFromDataStore().isEmpty())
+        final LinkedList<IToken<?>> queue = getTaskQueueFromDataStore();
+        while (!queue.isEmpty())
         {
-            return null;
+            final IToken<?> token = queue.getFirst();
+            final IRequest<?> request = token == null ? null : getColony().getRequestManager().getRequestForToken(token);
+            if (isPendingCraft(request))
+            {
+                return (IRequest<R>) request;
+            }
+            queue.removeFirst();
+            resetCraftingProgress();
         }
-
-        // This cleans up the state after something went wrong.
-        IRequest<R> request = (IRequest<R>) getColony().getRequestManager().getRequestForToken(getTaskQueueFromDataStore().peekFirst());
-        while (request == null)
-        {
-            getTaskQueueFromDataStore().remove(getTaskQueueFromDataStore().peekFirst());
-            request = (IRequest<R>) getColony().getRequestManager().getRequestForToken(getTaskQueueFromDataStore().peekFirst());
-        }
-
-        return request;
+        return null;
     }
 
     /**
@@ -196,7 +196,7 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
      */
     public void addRequest(@NotNull final IToken<?> token)
     {
-        getTaskQueueFromDataStore().add(token);
+        onTaskBeingResolved(token);
     }
 
     /**
@@ -206,14 +206,20 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
      */
     public void finishRequest(final boolean successful)
     {
-        if (getTaskQueueFromDataStore().isEmpty())
+        final IToken<?> token = getTaskQueueFromDataStore().peekFirst();
+        if (token == null)
         {
             return;
         }
-
-        final IToken<?> current = getTaskQueueFromDataStore().getFirst();
-
-        getColony().getRequestManager().updateRequestState(current, successful ? RequestState.RESOLVED : RequestState.FAILED);
+        final var manager = getColony().getRequestManager();
+        if (isPendingCraft(manager.getRequestForToken(token)))
+        {
+            manager.updateRequestState(token, successful ? RequestState.RESOLVED : RequestState.FAILED);
+        }
+        else
+        {
+            onTaskDeletion(token);
+        }
     }
 
     /**
@@ -223,25 +229,27 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
      */
     public void onTaskDeletion(@NotNull final IToken<?> token)
     {
-        if (getTaskQueueFromDataStore().contains(token))
-        {
-            getTaskQueueFromDataStore().remove(token);
-        }
-        else if (getAssignedTasksFromDataStore().contains(token))
-        {
-            getAssignedTasksFromDataStore().remove(token);
-        }
+        final var data = getDataStore();
+        if (token.equals(data.getQueue().peekFirst())) resetCraftingProgress();
+        // Older saves can contain the same token more than once or in both lists.
+        data.getQueue().removeIf(token::equals);
+        data.getAssignedTasks().removeIf(token::equals);
     }
 
     public void onTaskBeingScheduled(@NotNull final IToken<?> token)
     {
-        getAssignedTasksFromDataStore().add(token);
+        final var data = getDataStore();
+        if (!data.getQueue().contains(token) && !data.getAssignedTasks().contains(token))
+        {
+            data.getAssignedTasks().add(token);
+        }
     }
 
     public void onTaskBeingResolved(@NotNull final IToken<?> token)
     {
-        onTaskDeletion(token);
-        addRequest(token);
+        final var data = getDataStore();
+        data.getAssignedTasks().removeIf(token::equals);
+        if (!data.getQueue().contains(token)) data.getQueue().addLast(token);
     }
 
     /**
@@ -326,11 +334,49 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
         getColony().getRequestManager().getDataStoreManager().remove(this.rsDataStoreToken);
     }
 
+    private static boolean isPendingCraft(@Nullable final IRequest<?> request)
+    {
+        return request != null && request.getRequest() instanceof PublicCrafting && switch (request.getState())
+        {
+            case CREATED, REPORTED, ASSIGNING, ASSIGNED, IN_PROGRESS -> true;
+            default -> false;
+        };
+    }
+
+    private void resetCraftingProgress()
+    {
+        maxCraftingCount = 0;
+        craftCounter = 0;
+        progress = 0;
+    }
+
+    public int getPendingTaskCount()
+    {
+        final var data = getDataStore();
+        return data.getAssignedTasks().size() + data.getQueue().size();
+    }
+
+    public boolean ownsTask(final IToken<?> token)
+    {
+        final var data = getDataStore();
+        return data.getAssignedTasks().contains(token) || data.getQueue().contains(token);
+    }
+
+    public List<IToken<?>> getPendingTasks()
+    {
+        final var data = getDataStore();
+        if (data.getAssignedTasks().isEmpty()) return ImmutableList.copyOf(data.getQueue());
+        if (data.getQueue().isEmpty()) return ImmutableList.copyOf(data.getAssignedTasks());
+        return ImmutableList.<IToken<?>>builderWithExpectedSize(data.getAssignedTasks().size() + data.getQueue().size())
+          .addAll(data.getAssignedTasks()).addAll(data.getQueue()).build();
+    }
+
     private void cancelAssignedRequests()
     {
-        for (final IToken<?> t : getTaskQueue())
+        final var manager = getColony().getRequestManager();
+        for (final IToken<?> token : getPendingTasks())
         {
-            getColony().getRequestManager().updateRequestState(t, RequestState.FAILED);
+            if (isPendingCraft(manager.getRequestForToken(token))) manager.updateRequestState(token, RequestState.FAILED);
         }
     }
 

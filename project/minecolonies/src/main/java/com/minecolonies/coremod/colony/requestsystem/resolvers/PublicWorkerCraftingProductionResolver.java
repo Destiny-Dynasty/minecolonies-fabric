@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers;
 
+import com.minecolonies.api.colony.requestsystem.request.RequestState;
 import com.google.common.collect.Lists;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
@@ -13,7 +14,6 @@ import com.minecolonies.api.colony.requestsystem.requestable.crafting.PublicCraf
 import com.minecolonies.api.colony.requestsystem.requestable.deliveryman.Delivery;
 import com.minecolonies.api.colony.requestsystem.requester.IRequester;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
-import com.minecolonies.coremod.colony.Colony;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.CraftingWorkerBuildingModule;
 import com.minecolonies.coremod.colony.buildings.modules.WorkerBuildingModule;
@@ -26,7 +26,6 @@ import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Comparator;
 import java.util.List;
 
 import static com.minecolonies.api.colony.requestsystem.requestable.deliveryman.AbstractDeliverymanRequestable.getDefaultDeliveryPriority;
@@ -58,8 +57,7 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
     {
         if (!manager.getColony().getWorld().isClientSide)
         {
-            final Colony colony = (Colony) manager.getColony();
-            removeRequestFromTaskList(request, colony);
+            removeRequestFromTaskList(request, manager.getColony());
         }
     }
 
@@ -68,55 +66,49 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
     public List<IRequest<?>> getFollowupRequestForCompletion(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends PublicCrafting> completedRequest)
     {
         final IColony colony = manager.getColony();
-        if (colony instanceof Colony || !completedRequest.hasParent())
+        if (colony.getWorld().isClientSide) return null;
+        removeRequestFromTaskList(completedRequest, colony);
+        if (!completedRequest.hasParent()) return null;
+        final IRequest<?> parentRequest = manager.getRequestForToken(completedRequest.getParent());
+        if (parentRequest == null) return null;
+
+        final IRequester requester = parentRequest.getRequester();
+        if (requester.getLocation().equals(getLocation())) return null;
+        final List<IRequest<?>> deliveries = Lists.newArrayList();
+        parentRequest.addDelivery(completedRequest.getDeliveries());
+        for (final ItemStack stack : completedRequest.getDeliveries())
         {
-            //Remove it from the task list.
-            removeRequestFromTaskList(completedRequest, colony);
-
-            //This is the crafting that got completed.
-            //We go up the tree one level to get the actual request.
-            //Get the requester for that request and ask where he wants his stuff delivered.
-            final IRequest<?> parentRequest = manager.getRequestForToken(completedRequest.getParent());
-            final IRequester parentRequestRequester = parentRequest.getRequester();
-
-            if (parentRequestRequester.getLocation().equals(getLocation()))
-            {
-                return null;
-            }
-
-            final List<IRequest<?>> deliveries = Lists.newArrayList();
-
-            parentRequest.addDelivery(completedRequest.getDeliveries());
-            completedRequest.getDeliveries().forEach(itemStack -> {
-                final Delivery delivery = new Delivery(getLocation(), parentRequestRequester.getLocation(), itemStack, getDefaultDeliveryPriority(true));
-
-                final IToken<?> requestToken =
-                  manager.createRequest(this,
-                    delivery);
-
-                deliveries.add(manager.getRequestForToken(requestToken));
-            });
-
-            return deliveries;
+            final Delivery delivery = new Delivery(getLocation(), requester.getLocation(), stack, getDefaultDeliveryPriority(true));
+            deliveries.add(manager.getRequestForToken(manager.createRequest(this, delivery)));
         }
-        return null;
+        return deliveries;
     }
 
     private void removeRequestFromTaskList(@NotNull final IRequest<? extends PublicCrafting> completedRequest, final IColony colony)
     {
-        final ICitizenData holdingCrafter = colony.getCitizenManager().getCitizenSnapshot()
-                                              .stream()
-                                              .filter(c -> c.getJob() instanceof AbstractJobCrafter && (
-                                                ((AbstractJobCrafter<?, ?>) c.getJob()).getTaskQueue().contains(completedRequest.getId())
-                                                  || ((AbstractJobCrafter<?, ?>) c.getJob()).getAssignedTasks().contains(completedRequest.getId())))
-                                              .findFirst()
-                                              .orElse(null);
+        final var building = colony.getRequesterBuildingForPosition(getLocation().getInDimensionLocation());
+        if (building instanceof AbstractBuilding workshop && release(workshop.getAssignedCitizenSnapshot(), completedRequest.getId())) return;
+        // The workplace may already have been removed during cancellation.
+        release(colony.getCitizenManager().getCitizenSnapshot(), completedRequest.getId());
+    }
 
-        if (holdingCrafter != null)
+    private static boolean release(final Iterable<ICitizenData> workers, final IToken<?> id)
+    {
+        for (final ICitizenData citizen : workers)
         {
-            final AbstractJobCrafter<?, ?> job = (AbstractJobCrafter<?, ?>) holdingCrafter.getJob();
-            job.onTaskDeletion(completedRequest.getId());
+            if (citizen.getJob() instanceof AbstractJobCrafter<?, ?> job && job.ownsTask(id))
+            {
+                job.onTaskDeletion(id);
+                return true;
+            }
         }
+        return false;
+    }
+
+    private List<ICitizenData> workers(final AbstractBuilding building)
+    {
+        final var module = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry());
+        return module == null ? List.of() : module.getAssignmentSnapshot();
     }
 
     @Override
@@ -152,15 +144,12 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
     @Override
     protected boolean canBuildingCraftStack(@NotNull final IRequestManager manager, @NotNull final AbstractBuilding building, @NotNull final ItemStack stack)
     {
-        if (manager.getColony().getWorld().isClientSide)
+        if (manager.getColony().getWorld().isClientSide) return false;
+        for (final var citizen : workers(building))
         {
-            return false;
+            if (citizen.getJob() instanceof AbstractJobCrafter<?, ?>) return true;
         }
-
-        //Check if we even have a worker available
-        return building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignmentSnapshot()
-                 .stream()
-                 .anyMatch(c -> c.getJob() instanceof AbstractJobCrafter);
+        return false;
     }
 
     @Override
@@ -170,52 +159,38 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
       final boolean simulation,
       @NotNull final AbstractBuilding building)
     {
-        if (manager.getColony().getWorld().isClientSide)
+        if (simulation || manager.getColony().getWorld().isClientSide) return;
+        AbstractJobCrafter<?, ?> best = null;
+        int fewest = Integer.MAX_VALUE;
+        for (final var citizen : workers(building))
         {
-            return;
+            if (citizen.getJob() instanceof AbstractJobCrafter<?, ?> job)
+            {
+                if (job.ownsTask(request.getId())) return;
+                final int pending = job.getPendingTaskCount();
+                if (pending < fewest)
+                {
+                    fewest = pending;
+                    best = job;
+                }
+            }
         }
-
-        final ICitizenData freeCrafter = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignmentSnapshot()
-                                           .stream()
-                                           .filter(c -> c.getJob() instanceof AbstractJobCrafter)
-                                           .min(Comparator.comparing((ICitizenData c) -> ((AbstractJobCrafter<?, ?>) c.getJob()).getTaskQueue().size()
-                                                                                           + ((AbstractJobCrafter<?, ?>) c.getJob())
-                                                                                               .getAssignedTasks()
-                                                                                               .size()))
-                                           .orElse(null);
-
-        if (freeCrafter == null)
-        {
-            onAssignedRequestBeingCancelled(manager, request);
-            return;
-        }
-
-        final AbstractJobCrafter<?, ?> job = (AbstractJobCrafter<?, ?>) freeCrafter.getJob();
-        job.onTaskBeingScheduled(request.getId());
+        if (best != null) best.onTaskBeingScheduled(request.getId());
     }
 
     @Override
     public void resolveForBuilding(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends PublicCrafting> request, @NotNull final AbstractBuilding building)
     {
-        if (manager.getColony().getWorld().isClientSide)
+        if (manager.getColony().getWorld().isClientSide) return;
+        for (final var citizen : workers(building))
         {
-            return;
+            if (citizen.getJob() instanceof AbstractJobCrafter<?, ?> job && job.ownsTask(request.getId()))
+            {
+                job.onTaskBeingResolved(request.getId());
+                return;
+            }
         }
-
-        final ICitizenData freeCrafter = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignmentSnapshot()
-                                           .stream()
-                                           .filter(c -> c.getJob() instanceof AbstractJobCrafter && ((AbstractJobCrafter<?, ?>) c.getJob()).getAssignedTasks()
-                                                                                                      .contains(request.getId()))
-                                           .findFirst()
-                                           .orElse(null);
-
-        if (freeCrafter == null)
-        {
-            onAssignedRequestBeingCancelled(manager, request);
-            return;
-        }
-
-        final AbstractJobCrafter<?, ?> job = (AbstractJobCrafter<?, ?>) freeCrafter.getJob();
-        job.onTaskBeingResolved(request.getId());
+        // Losing the last worker while waiting for ingredients used to leave the parent in progress forever.
+        manager.updateRequestState(request.getId(), RequestState.FAILED);
     }
 }

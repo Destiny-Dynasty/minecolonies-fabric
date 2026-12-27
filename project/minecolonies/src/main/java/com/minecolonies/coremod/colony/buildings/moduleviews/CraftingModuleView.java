@@ -209,7 +209,7 @@ public class CraftingModuleView extends AbstractBuildingModuleView
      */
     public void removeRecipe(int index)
     {
-        recipes.remove(index);
+        if (index >= 0 && index < recipes.size()) disabledRecipes.remove(recipes.remove(index));
     }
 
     /**
@@ -219,22 +219,16 @@ public class CraftingModuleView extends AbstractBuildingModuleView
      */
     public void switchOrder(final int i, final int j, final boolean fullMove)
     {
+        if (i < 0 || i >= recipes.size() || j < 0 || j >= recipes.size() || i == j) return;
         if (fullMove)
         {
-            if (i > j)
-            {
-                recipes.add(0, recipes.remove(i));
-            }
-            else
-            {
-                recipes.add(recipes.remove(i));
-            }
+            final var recipe = recipes.remove(i);
+            if (i > j) recipes.add(0, recipe);
+            else recipes.add(recipe);
         }
-        else if (i < recipes.size() && j < recipes.size() && i >= 0 && j >= 0)
+        else
         {
-            final IRecipeStorage storage = recipes.get(i);
-            recipes.set(i, recipes.get(j));
-            recipes.set(j, storage);
+            java.util.Collections.swap(recipes, i, j);
         }
     }
 
@@ -256,6 +250,7 @@ public class CraftingModuleView extends AbstractBuildingModuleView
      */
     public void toggle(final int row)
     {
+        if (row < 0 || row >= recipes.size()) return;
         final IRecipeStorage storage = recipes.get(row);
         if (disabledRecipes.contains(storage))
         {

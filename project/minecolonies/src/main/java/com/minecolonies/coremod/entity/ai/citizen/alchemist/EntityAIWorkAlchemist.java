@@ -282,7 +282,7 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
     protected IAIState decide()
     {
         worker.getCitizenData().setVisibleStatus(VisibleCitizenStatus.WORKING);
-        if (job.getTaskQueue().isEmpty() || job.getCurrentTask() == null)
+        if (!job.hasTask() || job.getCurrentTask() == null)
         {
             if (worker.getNavigation().isDone())
             {
