@@ -672,22 +672,21 @@ public final class ColonyManager implements IColonyManager
             // An empty native save is still authoritative: never resurrect deleted
             // colonies or reset the manager from legacy files in another dimension.
             final net.minecraft.server.level.ServerLevel level = (net.minecraft.server.level.ServerLevel) world;
-            if (!com.minecolonies.fabric.capability.MinecoloniesColonySavedData.get(level).wasLoadedFromDisk())
+            final var savedData = com.minecolonies.fabric.capability.MinecoloniesColonySavedData.get(level);
+            if (!savedData.wasLoadedFromDisk())
             {
                 if (world.dimension() == Level.OVERWORLD)
                 {
                     BackUpHelper.loadManagerBackup();
                 }
                 BackUpHelper.loadMissingColonies(world.dimension());
-                com.minecolonies.fabric.capability.MinecoloniesColonySavedData.markDirty(level);
+                savedData.setDirty();
             }
             capLoaded = false;
 
-            for (@NotNull final IColony c : getColonies(world))
+            for (@NotNull final IColony c : getColonySnapshot(world))
             {
                 c.onWorldLoad(world);
-                final com.minecolonies.fabric.capability.MinecoloniesColonySavedData savedData =
-                  com.minecolonies.fabric.capability.MinecoloniesColonySavedData.get(level);
                 if (savedData.wasLoadedFromDisk() && savedData.needsClaimMigration())
                 {
                     // Old Fabric builds never persisted chunk capabilities. Recover
@@ -695,7 +694,7 @@ public final class ColonyManager implements IColonyManager
                     BackUpHelper.reclaimChunks(c);
                 }
             }
-            com.minecolonies.fabric.capability.MinecoloniesColonySavedData.get(level).finishClaimMigration();
+            savedData.finishClaimMigration();
 
             MinecraftForge.EVENT_BUS.post(new ColonyManagerLoadedEvent(this));
         }
@@ -725,7 +724,7 @@ public final class ColonyManager implements IColonyManager
         if (!world.isClientSide)
         {
             boolean hasColonies = false;
-            for (@NotNull final IColony c : getColonies(world))
+            for (@NotNull final IColony c : getColonySnapshot(world))
             {
                 hasColonies = true;
                 c.onWorldUnload(world);

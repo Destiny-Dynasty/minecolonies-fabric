@@ -1,5 +1,6 @@
 package com.minecolonies.coremod;
 
+import com.minecolonies.fabric.capability.MinecoloniesColonySavedData;
 import com.minecolonies.coremod.util.ChunkClaimBatch;
 import com.minecolonies.api.crafting.CountedIngredient;
 import com.minecolonies.apiimp.initializer.EntityInitializer;
@@ -201,7 +202,9 @@ public final class MineColoniesFabric implements ModInitializer
             MinecraftForge.EVENT_BUS.post(new TickEvent.ServerTickEvent(TickEvent.Phase.END));
             for (final net.minecraft.server.level.ServerLevel level : server.getAllLevels())
             {
-                com.minecolonies.fabric.capability.MinecoloniesColonySavedData.markDirty(level);
+                final var data = MinecoloniesColonySavedData.get(level);
+                data.tape().flush(level);
+                data.setDirty();
             }
             for (final net.minecraft.server.level.ServerPlayer player : server.getPlayerList().getPlayers())
             {
@@ -220,6 +223,7 @@ public final class MineColoniesFabric implements ModInitializer
             MinecraftForge.EVENT_BUS.post(new LevelEvent.Unload(level)));
         ServerChunkEvents.CHUNK_LOAD.register((level, chunk) ->
         {
+            MinecoloniesColonySavedData.get(level).tape().onLoad(chunk.getPos().toLong());
             MinecraftForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, level));
             // Defer until block entities and adjacent loaded chunks are available.
             // This also repairs existing malformed racks after installing the update.

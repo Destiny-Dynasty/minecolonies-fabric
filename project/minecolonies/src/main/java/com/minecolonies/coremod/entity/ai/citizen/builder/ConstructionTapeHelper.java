@@ -1,5 +1,14 @@
 package com.minecolonies.coremod.entity.ai.citizen.builder;
 
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.server.level.ServerLevel;
+import com.minecolonies.fabric.capability.MinecoloniesColonySavedData;
+import com.minecolonies.coremod.colony.buildings.AbstractSchematicProvider;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.util.BlockPosUtil;
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
+import com.minecolonies.api.colony.IColonyManager;
+import com.minecolonies.api.colony.IColony;
 import com.ldtteam.structurize.storage.ServerFutureProcessor;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.blocks.ModBlocks;
@@ -26,231 +35,183 @@ import org.jetbrains.annotations.Nullable;
 public final class ConstructionTapeHelper
 {
     public static final DirectionProperty FACING    = HorizontalDirectionalBlock.FACING;
-    public static final BooleanProperty   CORNER    = BooleanProperty.create("corner");
+    public static final BooleanProperty   CORNER    = BlockConstructionTape.CORNER;
 
     /**
      * Private Constructor to hide implicit one. Intentionally empty.
      */
     private ConstructionTapeHelper() {}
 
-    /**
-     * Calculates the borders for the workOrderBuildDecoration and sends it to the placement.
-     *
-     * @param workOrder the workOrder.
-     * @param world     the world.
-     */
-    public static void placeConstructionTape(@NotNull final IWorkOrder workOrder, @NotNull final Level world)
+    public static void placeConstructionTape(@NotNull final IWorkOrder order, @NotNull final Level world)
     {
-        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(workOrder.getBlueprintFuture(), world, (blueprint -> {
-            final Tuple<BlockPos, BlockPos> corners = ColonyUtils.calculateCorners(workOrder.getLocation(), world, blueprint, workOrder.getRotation(), workOrder.isMirrored());
-            placeConstructionTape(corners, world);
-        })));
+        final IColony colony = IColonyManager.getInstance().getIColony(world, order.getLocation());
+        if (colony != null) placeConstructionTape(order, colony);
     }
 
-    /**
-     * Calculates the borders for the workOrderBuildDecoration and sends it to the placement.
-     *
-     * @param building the building.
-     * @param world     the world.
-     */
+    public static void removeConstructionTape(@NotNull final IWorkOrder order, @NotNull final Level world)
+    {
+        final IColony colony = IColonyManager.getInstance().getIColony(world, order.getLocation());
+        if (colony != null) removeConstructionTape(order, colony);
+    }
+
+    public static void placeConstructionTape(@NotNull final IWorkOrder order, @NotNull final IColony colony)
+    {
+        if (MineColonies.getConfig().getServer().builderPlaceConstructionTape.get()) updateOrder(order, colony, true);
+    }
+
+    public static void removeConstructionTape(@NotNull final IWorkOrder order, @NotNull final IColony colony)
+    {
+        updateOrder(order, colony, false);
+    }
+
+    private static void updateOrder(final IWorkOrder order, final IColony colony, final boolean place)
+    {
+        if (!(colony.getWorld() instanceof ServerLevel world)) return;
+        final var pending = order.getBlueprintFuture();
+        if (pending == null) return;
+        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(pending, world, plan -> {
+            if (plan == null || colony.getWorld() != world) return;
+            if (place)
+            {
+                if (colony.getWorkManager().getWorkOrder(order.getID()) != order) return;
+            }
+            else
+            {
+                // A replacement at this site can complete its blueprint read before the cancelled job.
+                for (final IWorkOrder live : colony.getWorkManager().getWorkOrders().values())
+                {
+                    if (live.getLocation().equals(order.getLocation())) return;
+                }
+            }
+            final var bounds = ColonyUtils.calculateCorners(order.getLocation(), world, plan, order.getRotation(), order.isMirrored());
+            if (place) placeConstructionTape(bounds, world);
+            else removeConstructionTape(bounds, world);
+        }));
+    }
+
     public static void placeConstructionTape(@NotNull final IBuilding building, @NotNull final Level world)
     {
-        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(StructurePacks.getBlueprintFuture(building.getStructurePack(), building.getBlueprintPath()), world, (blueprint -> {
-            final Tuple<BlockPos, BlockPos> corners = ColonyUtils.calculateCorners(building.getPosition(), world, blueprint, building.getRotation(), building.isMirrored());
-            building.setCorners(corners.getA(), corners.getB());
-            placeConstructionTape(corners, world);
-        })));
+        final String pack = building.getStructurePack();
+        final String path = building.getBlueprintPath();
+        if (path == null || path.isEmpty() || pack == null || pack.isEmpty()) return;
+        final BlockPos anchor = building.getPosition();
+        final int level = building.getBuildingLevel();
+        final boolean mirrored = building.isMirrored();
+        final boolean built = building.isBuilt();
+        final var plan = StructurePacks.getBlueprintFuture(pack, path);
+        if (plan == null) return;
+        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(plan, world, blueprint -> {
+            if (blueprint == null || building.getColony().getWorld() != world || !WorldUtil.isBlockLoaded(world, anchor)
+                  || building.getColony().getBuildingManager().getBuilding(anchor) != building
+                  || level != building.getBuildingLevel() || mirrored != building.isMirrored() || built != building.isBuilt()
+                  || !pack.equals(building.getStructurePack()) || !path.equals(building.getBlueprintPath())) return;
+            final int rotation = TileEntityColonyBuilding.rotationFor(blueprint, world.getBlockState(anchor), mirrored);
+            final var placement = TileEntityColonyBuilding.Placement.of(anchor, blueprint,
+              BlockPosUtil.getRotationFromRotations(rotation < 0 ? building.getRotation() : rotation), mirrored ? Mirror.FRONT_BACK : Mirror.NONE);
+            if (building instanceof AbstractSchematicProvider schematic) schematic.usePlacement(placement);
+            else building.setCorners(placement.min(), placement.max());
+            placeConstructionTape(new Tuple<>(placement.min(), placement.max()), world);
+        }));
     }
 
-    /**
-     * Place construction tape.
-     *
-     * @param orgCorners the corner positions.
-     * @param world   the world.
-     */
-    public static void placeConstructionTape(final Tuple<BlockPos, BlockPos> orgCorners, @NotNull final Level world)
+    /** Visit each perimeter column once, including corners, even for reversed bounds. */
+    public static void placeConstructionTape(final Tuple<BlockPos, BlockPos> corners, @NotNull final Level world)
     {
-        if (!MineColonies.getConfig().getServer().builderPlaceConstructionTape.get())
+        if (!MineColonies.getConfig().getServer().builderPlaceConstructionTape.get()) return;
+        final BlockPos lo = corners.getA();
+        final BlockPos hi = corners.getB();
+        final int minX = Math.min(lo.getX(), hi.getX()) - 1;
+        final int maxX = Math.max(lo.getX(), hi.getX()) + 1;
+        final int minZ = Math.min(lo.getZ(), hi.getZ()) - 1;
+        final int maxZ = Math.max(lo.getZ(), hi.getZ()) + 1;
+        final int y = Math.max(lo.getY(), hi.getY());
+        final int height = y - Math.min(lo.getY(), hi.getY());
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final PendingTapeRemovals pending = world instanceof ServerLevel level ? MinecoloniesColonySavedData.get(level).tape() : null;
+        for (int x = minX; x <= maxX; ++x)
         {
-            return;
+            final boolean corner = x == minX || x == maxX;
+            place(world, cursor.set(x, y, minZ), height, corner, x == minX ? Direction.EAST : Direction.SOUTH, pending);
+            place(world, cursor.set(x, y, maxZ), height, corner, x == maxX ? Direction.WEST : Direction.NORTH, pending);
         }
-
-        final Tuple<BlockPos, BlockPos> corners = new Tuple<>(orgCorners.getA().offset(-1, 0, -1), orgCorners.getB().offset(1, 0, 1));
-        final BlockState constructionTape = ModBlocks.blockConstructionTape.defaultBlockState();
-
-        final int x = Math.min(corners.getA().getX(), corners.getB().getX());
-        final int y = Math.max(corners.getA().getY(), corners.getB().getY());
-        final int z = Math.min(corners.getA().getZ(), corners.getB().getZ());
-        final int sizeX = Math.abs(corners.getA().getX() - corners.getB().getX());
-        final int sizeZ = Math.abs(corners.getA().getZ() - corners.getB().getZ());
-        final int sizeY = Math.abs(corners.getA().getY() - corners.getB().getY());
-        BlockPos working;
-
-        for (BlockPos place = new BlockPos(x, y, z); place.getX() < x + sizeX || place.getZ() < z + sizeZ; )
+        for (int z = minZ + 1; z < maxZ; ++z)
         {
-
-            if (place.getX() < x + sizeX)
-            {
-                working = firstValidPosition(new BlockPos(place.getX(), y, z), world, sizeY);
-                if (working != null)
-                {
-                    world.setBlockAndUpdate(working, BlockConstructionTape.getPlacementState(constructionTape.setValue(CORNER, place.getX() == x), world, working, Direction.SOUTH));
-                }
-
-                working = firstValidPosition(new BlockPos(place.getX(), y, z + sizeZ), world, sizeY);
-                if (working != null)
-                {
-                    world.setBlockAndUpdate(working, BlockConstructionTape.getPlacementState(constructionTape.setValue(CORNER, place.getX() == x), world, working, Direction.NORTH));
-                }
-            }
-
-            if (place.getZ() < z + sizeZ)
-            {
-                working = firstValidPosition(new BlockPos(x, y, place.getZ()), world, sizeY);
-                if (working != null)
-                {
-                    world.setBlockAndUpdate(working, BlockConstructionTape.getPlacementState(constructionTape.setValue(CORNER, place.getZ() == z), world, working, Direction.EAST));
-                }
-
-                working = firstValidPosition(new BlockPos(x + sizeX, y, place.getZ()), world, sizeY);
-                if (working != null)
-                {
-                    world.setBlockAndUpdate(working,
-                      BlockConstructionTape.getPlacementState(constructionTape.setValue(CORNER, place.getZ() == z), world, working, place.getZ() == z ? Direction.SOUTH : Direction.WEST));
-                }
-            }
-
-            place = place.south().east();
-        }
-
-        working = firstValidPosition(new BlockPos(x + sizeX, y, z + sizeZ), world, sizeY);
-        if (working != null)
-        {
-            world.setBlockAndUpdate(working, BlockConstructionTape.getPlacementState(constructionTape.setValue(CORNER, true), world, working, Direction.WEST));
+            place(world, cursor.set(minX, y, z), height, false, Direction.EAST, pending);
+            place(world, cursor.set(maxX, y, z), height, false, Direction.WEST, pending);
         }
     }
 
-    /**
-     * Find and return the highest position that is directly above a non-replaceable block.
-     *
-     * @param target the target position for the block
-     * @param world  the world.
-     * @return The new block position or null if no valid one is found.
-     */
+    private static void place(final Level world, final BlockPos column, final int height, final boolean corner, final Direction face,
+      @Nullable final PendingTapeRemovals pending)
+    {
+        if (pending != null) pending.beforePlacement((ServerLevel) world, column);
+        final BlockPos pos = firstValidPosition(column, world, height);
+        if (pos == null) return;
+        final var tape = ModBlocks.blockConstructionTape.defaultBlockState().setValue(CORNER, corner);
+        world.setBlockAndUpdate(pos, BlockConstructionTape.getPlacementState(tape, world, pos, face));
+    }
+
     @Nullable
     public static BlockPos firstValidPosition(@NotNull final BlockPos target, @NotNull final Level world, final int height)
     {
-        for (int i = 0; i <= height + 5; i++)
+        if (!WorldUtil.isBlockLoaded(world, target)) return null;
+        final int top = Math.min(world.getMaxBuildHeight() - 2, target.getY());
+        final int min = Math.max(world.getMinBuildHeight(), target.getY() - height - 5);
+        final BlockPos.MutableBlockPos cursor = target.mutable().setY(top + 1);
+        BlockState above = world.getBlockState(cursor);
+        for (int y = top; y >= min; --y)
         {
-            final BlockPos tempTarget = new BlockPos(target.getX(), target.getY() - i, target.getZ());
-            final BlockState state = world.getBlockState(tempTarget);
-            final BlockState upState = world.getBlockState(tempTarget.above());
-
-            if (state.canOcclude() && !upState.canOcclude() && (upState.canBeReplaced() || upState.isAir()))
-            {
-                return tempTarget.above();
-            }
+            final BlockState state = world.getBlockState(cursor.setY(y));
+            if (state.canOcclude() && !above.canOcclude() && (above.canBeReplaced() || above.isAir())) return cursor.above();
+            above = state;
         }
-
         return null;
     }
 
-    /**
-     * Calculates the borders for the workOrderBuildDecoration and sends it to the removal.
-     *
-     * @param workOrder the workOrder.
-     * @param world     the world.
-     */
-    public static void removeConstructionTape(@NotNull final IWorkOrder workOrder, @NotNull final Level world)
+    public static void removeConstructionTape(final Tuple<BlockPos, BlockPos> corners, @NotNull final Level world)
     {
-        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(workOrder.getBlueprintFuture(), world, (blueprint -> {
-            final Tuple<BlockPos, BlockPos> corners = ColonyUtils.calculateCorners(workOrder.getLocation(), world, blueprint, workOrder.getRotation(), workOrder.isMirrored());
-            removeConstructionTape(corners, world);
-        })));
+        final BlockPos lo = corners.getA();
+        final BlockPos hi = corners.getB();
+        final int minX = Math.min(lo.getX(), hi.getX()) - 1;
+        final int maxX = Math.max(lo.getX(), hi.getX()) + 1;
+        final int minZ = Math.min(lo.getZ(), hi.getZ()) - 1;
+        final int maxZ = Math.max(lo.getZ(), hi.getZ()) + 1;
+        final int minY = Math.min(lo.getY(), hi.getY()) - 5;
+        final int maxY = Math.max(lo.getY(), hi.getY()) + 1;
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final Block tape = ModBlocks.blockConstructionTape;
+        for (int x = minX; x <= maxX; ++x)
+        {
+            removeTapeIfNecessary(world, cursor.set(x, 0, minZ), tape, minY, maxY);
+            removeTapeIfNecessary(world, cursor.set(x, 0, maxZ), tape, minY, maxY);
+        }
+        for (int z = minZ + 1; z < maxZ; ++z)
+        {
+            removeTapeIfNecessary(world, cursor.set(minX, 0, z), tape, minY, maxY);
+            removeTapeIfNecessary(world, cursor.set(maxX, 0, z), tape, minY, maxY);
+        }
     }
 
-    /**
-     * Remove construction tape.
-     *
-     * @param orgCorners the corner positions.
-     * @param world   the world.
-     */
-    public static void removeConstructionTape(final Tuple<BlockPos, BlockPos> orgCorners, @NotNull final Level world)
+    public static void removeTapeIfNecessary(@NotNull final Level world, @NotNull final BlockPos pos, @NotNull final Block tape,
+      final int minHeight, final int maxHeight)
     {
-        final Tuple<BlockPos, BlockPos> corners = new Tuple<>(orgCorners.getA().offset(-1, 0, -1), orgCorners.getB().offset(1, 0, 1));
-
-        final int x1 = corners.getA().getX();
-        final int x3 = corners.getB().getX();
-        final int z1 = corners.getA().getZ();
-        final int z3 = corners.getB().getZ();
-
-        final int minHeight = Math.min(corners.getB().getY(), corners.getA().getY()) - 5;
-        final int maxHeight = Math.max(corners.getB().getY(), corners.getA().getY()) + 1;
-
-        if (x1 < x3)
+        final int minY = Math.max(minHeight, world.getMinBuildHeight());
+        final int maxY = Math.min(maxHeight, world.getMaxBuildHeight() - 1);
+        if (minY > maxY) return;
+        if (!WorldUtil.isBlockLoaded(world, pos))
         {
-            for (int i = x1; i <= x3; i++)
+            if (world instanceof ServerLevel level && tape == ModBlocks.blockConstructionTape)
             {
-                final BlockPos block1 = new BlockPos(i, 0, z1);
-                final BlockPos block2 = new BlockPos(i, 0, z3);
-                removeTapeIfNecessary(world, block1, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-                removeTapeIfNecessary(world, block2, ModBlocks.blockConstructionTape, minHeight, maxHeight);
+                MinecoloniesColonySavedData.get(level).tape().defer(pos, minY, maxY);
             }
+            return;
         }
-        else
+        final BlockPos.MutableBlockPos cursor = pos.mutable();
+        for (int y = minY; y <= maxY; ++y)
         {
-            for (int i = x3; i <= x1; i++)
+            if (world.getBlockState(cursor.setY(y)).is(tape))
             {
-                final BlockPos block1 = new BlockPos(i, 0, z1);
-                final BlockPos block2 = new BlockPos(i, 0, z3);
-                removeTapeIfNecessary(world, block1, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-                removeTapeIfNecessary(world, block2, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-            }
-        }
-        if (z1 < z3)
-        {
-            for (int i = z1; i <= z3; i++)
-            {
-                final BlockPos block1 = new BlockPos(x1, 0, i);
-                final BlockPos block2 = new BlockPos(x3, 0, i);
-                removeTapeIfNecessary(world, block1, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-                removeTapeIfNecessary(world, block2, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-            }
-        }
-        else
-        {
-            for (int i = z3; i <= z1; i++)
-            {
-                final BlockPos block1 = new BlockPos(x1, 0, i);
-                final BlockPos block2 = new BlockPos(x3, 0, i);
-                removeTapeIfNecessary(world, block1, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-                removeTapeIfNecessary(world, block2, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-            }
-        }
-
-        final BlockPos corner1 = new BlockPos(x1, 0, z1);
-        final BlockPos corner2 = new BlockPos(x1, 0, z3);
-        final BlockPos corner3 = new BlockPos(x3, 0, z1);
-        final BlockPos corner4 = new BlockPos(x3, 0, z3);
-        removeTapeIfNecessary(world, corner1, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-        removeTapeIfNecessary(world, corner2, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-        removeTapeIfNecessary(world, corner3, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-        removeTapeIfNecessary(world, corner4, ModBlocks.blockConstructionTape, minHeight, maxHeight);
-    }
-
-    /**
-     * @param world            the world.
-     * @param block            the block.
-     * @param tapeOrTapeCorner Is the checked block supposed to be ConstructionTape or ConstructionTapeCorner.
-     */
-    public static void removeTapeIfNecessary(@NotNull final Level world, @NotNull final BlockPos block, @NotNull final Block tapeOrTapeCorner, final int minHeight, final int maxHeight)
-    {
-        for (int y = minHeight; y <= maxHeight; y++)
-        {
-            final BlockPos newBlock = new BlockPos(block.getX(), y, block.getZ());
-            if (world.getBlockState(newBlock).getBlock() == tapeOrTapeCorner)
-            {
-                world.removeBlock(newBlock, false);
+                world.removeBlock(cursor.immutable(), false);
                 break;
             }
         }

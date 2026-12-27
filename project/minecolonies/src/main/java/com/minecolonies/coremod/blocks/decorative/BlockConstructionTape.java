@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.blocks.decorative;
 
+import net.minecraft.server.level.ServerLevel;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.blocks.decorative.AbstractBlockMinecoloniesConstructionTape;
 import com.minecolonies.api.util.constant.Constants;
 import net.minecraft.resources.ResourceLocation;
@@ -7,7 +9,6 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.item.FallingBlockEntity;
-import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.block.state.StateDefinition;
@@ -27,7 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.Direction.Axis;
-import net.minecraft.core.Direction.Plane;
 
 import net.minecraft.world.level.block.state.BlockBehaviour.Properties;
 
@@ -40,6 +40,7 @@ public class BlockConstructionTape extends AbstractBlockMinecoloniesConstruction
      * This blocks name.
      */
     private static final String BLOCK_NAME = "blockconstructiontape";
+    private static final Direction[] SIDES = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
 
     /**
      * Constructor for the Construction Tape decoration.
@@ -109,7 +110,7 @@ public class BlockConstructionTape extends AbstractBlockMinecoloniesConstruction
     {
         if (stateIn.getValue(WATERLOGGED))
         {
-            worldIn.scheduleTick(pos, Fluids.WATER, Fluids.WATER.getTickDelay(worldIn));
+            worldIn.scheduleTick(currentPos, Fluids.WATER, Fluids.WATER.getTickDelay(worldIn));
         }
 
         return BlockConstructionTape.getPlacementState(
@@ -128,98 +129,73 @@ public class BlockConstructionTape extends AbstractBlockMinecoloniesConstruction
      */
     public static BlockState getPlacementState(@Nullable BlockState state, BlockGetter world, BlockPos pos, Direction face)
     {
-        Fluid fluid = world.getFluidState(pos).getType();
-        List<Direction> connections = getConnections(world, pos, face, state.getValue(CORNER));
-
-        return state
-                 .setValue(NORTH, connections.contains(Direction.NORTH))
-                 .setValue(EAST, connections.contains(Direction.EAST))
-                 .setValue(SOUTH, connections.contains(Direction.SOUTH))
-                 .setValue(WEST, connections.contains(Direction.WEST))
+        if (state == null || !(state.getBlock() instanceof BlockConstructionTape)) return state;
+        final int mask = connectionMask(world, pos, face, state.getValue(CORNER));
+        return state.setValue(NORTH, (mask & bit(Direction.NORTH)) != 0)
+                 .setValue(EAST, (mask & bit(Direction.EAST)) != 0)
+                 .setValue(SOUTH, (mask & bit(Direction.SOUTH)) != 0)
+                 .setValue(WEST, (mask & bit(Direction.WEST)) != 0)
                  .setValue(FACING, face)
-                 .setValue(WATERLOGGED, fluid == Fluids.WATER);
+                 .setValue(WATERLOGGED, world.getFluidState(pos).getType() == Fluids.WATER);
+    }
+
+    private static int bit(final Direction direction)
+    {
+        return 1 << direction.get2DDataValue();
+    }
+
+    private static int connectionMask(final BlockGetter world, final BlockPos pos, final Direction face, final boolean corner)
+    {
+        int mask = 0;
+        final var cursor = pos.mutable();
+        for (final Direction side : SIDES)
+        {
+            cursor.setWithOffset(pos, side);
+            if (hasTape(world, pos, cursor)) mask |= bit(side);
+        }
+        final int count = Integer.bitCount(mask);
+        if (corner && count < 2) return bit(face) | bit(face.getClockWise());
+        if (count == 0)
+        {
+            return face.getAxis() == Axis.X ? bit(Direction.SOUTH) | bit(Direction.NORTH) : bit(Direction.EAST) | bit(Direction.WEST);
+        }
+        if (count == 1)
+        {
+            final Direction only = Direction.from2DDataValue(Integer.numberOfTrailingZeros(mask));
+            return mask | bit(only.getOpposite());
+        }
+        if (count == 3)
+        {
+            final Direction stem = Direction.from2DDataValue(Integer.numberOfTrailingZeros(15 ^ mask)).getOpposite();
+            if (canRemoveTStem(world, pos, stem)) mask &= ~bit(stem);
+        }
+        return mask;
     }
 
     public static List<Direction> getConnections(BlockGetter world, BlockPos pos, Direction face, boolean corner)
     {
-        List<Direction> connections = new ArrayList<>();
-
-        for (Direction direction : Plane.HORIZONTAL)
-        {
-            if (canConnect(world, pos, direction))
-            {
-                connections.add(direction);
-            }
-        }
-
-        // When the tape is isolated, set it to its default orientation
-        // considering whether it is a corner
-        if (connections.size() == 0 || (connections.size() == 1 && corner))
-        {
-            if (corner)
-            {
-                connections.clear();
-                connections.add(face);
-                connections.add(face.getClockWise());
-            }
-            else
-            {
-                connections.add(face.getAxis() == Axis.X ? Direction.SOUTH : Direction.EAST);
-                connections.add(face.getAxis() == Axis.X ? Direction.NORTH : Direction.WEST);
-            }
-        }
-        else if (connections.size() == 1)
-        {
-            connections.add(connections.get(0).getOpposite());
-        }
-        else if (connections.size() == 3)
-        {
-            Direction stem = Direction.NORTH;
-
-            for (Direction direction : Plane.HORIZONTAL)
-            {
-                if (!connections.contains(direction))
-                {
-                    stem = direction.getOpposite();
-                }
-            }
-
-            // If the block in the direction of the stem also has three connections
-            // with it's stem facing this block, remove this block's stem
-            if (canRemoveTStem(world, pos, stem))
-            {
-                connections.remove(connections.indexOf(stem));
-            }
-        }
-
-        return connections;
+        final int mask = connectionMask(world, pos, face, corner);
+        final List<Direction> sides = new ArrayList<>(4);
+        for (final Direction side : SIDES) if ((mask & bit(side)) != 0) sides.add(side);
+        return sides;
     }
 
     protected static boolean canConnect(BlockGetter world, BlockPos pos, Direction face)
     {
-        BlockPos adjacent;
-        switch (face)
-        {
-            default:
-            case NORTH:
-                adjacent = pos.north();
-                break;
-            case EAST:
-                adjacent = pos.east();
-                break;
-            case SOUTH:
-                adjacent = pos.south();
-                break;
-            case WEST:
-                adjacent = pos.west();
-                break;
-        }
+        return hasTape(world, pos, pos.relative(face));
+    }
+
+    private static boolean hasTape(final BlockGetter world, final BlockPos pos, final BlockPos adjacent)
+    {
+        if (world instanceof ServerLevel level && ((pos.getX() >> 4) != (adjacent.getX() >> 4) || (pos.getZ() >> 4) != (adjacent.getZ() >> 4))
+              && !WorldUtil.isBlockLoaded(level, adjacent)) return false;
         return world.getBlockState(adjacent).getBlock() instanceof BlockConstructionTape;
     }
 
     protected static boolean canRemoveTStem(BlockGetter world, BlockPos pos, Direction face)
     {
-        BlockState neighbor = world.getBlockState(pos.relative(face));
+        final BlockState neighbor = world.getBlockState(pos.relative(face));
+        if (!(neighbor.getBlock() instanceof BlockConstructionTape)) return false;
         switch (face)
         {
             case NORTH:

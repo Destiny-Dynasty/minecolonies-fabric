@@ -1,12 +1,11 @@
 package com.minecolonies.coremod.colony;
 
+import net.minecraft.nbt.ListTag;
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Multimap;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.util.Log;
-import com.minecolonies.api.util.NBTUtils;
-import com.minecolonies.coremod.util.BackUpHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.core.Direction;
@@ -17,7 +16,6 @@ import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
 import java.util.List;
-import java.util.Objects;
 
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_COLONIES;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_COLONY_MANAGER;
@@ -142,7 +140,17 @@ public interface IColonyManagerCapability
         public static Tag writeNBT(@NotNull final Capability<IColonyManagerCapability> capability, @NotNull final IColonyManagerCapability instance, @Nullable final Direction side)
         {
             final CompoundTag compound = new CompoundTag();
-            compound.put(TAG_COLONIES, instance.getColonySnapshot().stream().map(IColony::getColonyTag).filter(Objects::nonNull).collect(NBTUtils.toListNBT()));
+            final ListTag colonies = new ListTag();
+            for (final var colony : instance.getColonySnapshot())
+            {
+                final var data = colony.getColonyTag();
+                if (data == null)
+                {
+                    throw new IllegalStateException("Refusing to omit colony " + colony.getID() + " from the world save");
+                }
+                colonies.add(data);
+            }
+            compound.put(TAG_COLONIES, colonies);
             final CompoundTag managerCompound = new CompoundTag();
             IColonyManager.getInstance().write(managerCompound);
             compound.put(TAG_COLONY_MANAGER, managerCompound);
