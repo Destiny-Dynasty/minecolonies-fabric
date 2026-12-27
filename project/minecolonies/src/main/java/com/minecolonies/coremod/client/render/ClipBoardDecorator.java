@@ -16,83 +16,74 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import com.minecolonies.fabric.client.IItemDecorator;
 
+import java.lang.ref.WeakReference;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static com.minecolonies.coremod.items.ItemClipboard.TAG_COLONY;
 
 public class ClipBoardDecorator implements IItemDecorator
 {
-    private static IColonyView colonyView;
-    private static boolean render = false;
-    private long lastChange;
+    private int cachedId;
+    private long cachedTick = Long.MIN_VALUE;
+    private WeakReference<IColonyView> cachedView = new WeakReference<>(null);
+    private Component label;
 
     @Override
-    public boolean render(GuiGraphics graphics, Font font, ItemStack stack, int xOffset, int yOffset)
+    public boolean render(final GuiGraphics graphics, final Font font, final ItemStack stack, final int xOffset, final int yOffset)
     {
-        final long gametime = Minecraft.getInstance().level.getGameTime();
+        final Minecraft client = Minecraft.getInstance();
+        final CompoundTag tag = stack.getTag();
+        if (client.level == null || tag == null) return false;
+        final long tick = client.level.getGameTime();
+        if ((tick / 40 & 1L) == 0L) return false;
 
-        if (lastChange != gametime && gametime % 40 == 0)
+        final int id = tag.getInt(TAG_COLONY);
+        final IColonyView colony = IColonyManager.getInstance().getColonyView(id, client.level.dimension());
+        if (colony == null) return false;
+        if (tick != cachedTick || id != cachedId || cachedView.get() != colony)
         {
-            lastChange = gametime;
-            render = !render;
+            final int count = countOutstanding(colony);
+            label = count == 0 ? null : Component.literal(Integer.toString(count));
+            cachedTick = tick;
+            cachedId = id;
+            if (cachedView.get() != colony) cachedView = new WeakReference<>(colony);
         }
-
-        if (render)
+        if (label == null) return false;
+        final PoseStack pose = graphics.pose();
+        pose.pushPose();
+        try
         {
-            final CompoundTag compoundTag = stack.getTag();
-            if (compoundTag != null)
-            {
-                final int colonyId = compoundTag.getInt(TAG_COLONY);
-                colonyView = IColonyManager.getInstance().getColonyView(colonyId, Minecraft.getInstance().level.dimension());
-
-                if (colonyView != null)
-                {
-                    final Set<IToken<?>> asyncRequest = new HashSet<>();
-                    for (final ICitizenDataView view : colonyView.getCitizens().values())
-                    {
-                        if (view.getJobView() != null)
-                        {
-                            asyncRequest.addAll(view.getJobView().getAsyncRequests());
-                        }
-                    }
-
-                    final IRequestManager requestManager = colonyView.getRequestManager();
-                    if (requestManager != null)
-                    {
-                        final IPlayerRequestResolver resolver = requestManager.getPlayerResolver();
-                        final IRetryingRequestResolver retryingRequestResolver = requestManager.getRetryingRequestResolver();
-
-                        final Set<IToken<?>> requestTokens = new HashSet<>();
-                        requestTokens.addAll(resolver.getAllAssignedRequests());
-                        requestTokens.addAll(retryingRequestResolver.getAllAssignedRequests());
-
-                        int count = 0;
-                        for (final IToken<?> reqId : requestTokens)
-                        {
-                            if (!asyncRequest.contains(reqId))
-                            {
-                                count++;
-                            }
-                        }
-
-                        if (count > 0)
-                        {
-                            final PoseStack ps = graphics.pose();
-                            ps.pushPose();
-                            ps.translate(0, 0, 500);
-                            graphics.drawCenteredString(font,
-                              Component.literal(count + ""),
-                              xOffset + 15,
-                              yOffset - 2,
-                              0xFF4500 | (255 << 24));
-                            ps.popPose();
-                            return true;
-                        }
-                    }
-                }
-            }
+            pose.translate(0, 0, 500);
+            graphics.drawCenteredString(font, label, xOffset + 15, yOffset - 2, 0xFFFF4500);
+            return true;
         }
-        return false;
+        finally
+        {
+            pose.popPose();
+        }
+    }
+
+    private static int countOutstanding(final IColonyView colony)
+    {
+        final IRequestManager manager = colony.getRequestManager();
+        if (manager == null) return 0;
+        final IPlayerRequestResolver player = manager.getPlayerResolver();
+        final IRetryingRequestResolver retrying = manager.getRetryingRequestResolver();
+        if (player == null || retrying == null) return 0;
+        final List<IToken<?>> assigned = player.getAllAssignedRequests();
+        final List<IToken<?>> retries = retrying.getAllAssignedRequests();
+        if (assigned.isEmpty() && retries.isEmpty()) return 0;
+
+        final Set<IToken<?>> pending = new HashSet<>(assigned);
+        pending.addAll(retries);
+        for (final ICitizenDataView citizen : colony.getCitizens().values())
+        {
+            if (citizen.getJobView() == null) continue;
+            pending.removeAll(citizen.getJobView().getAsyncRequests());
+            if (pending.isEmpty()) break;
+        }
+        return pending.size();
     }
 }

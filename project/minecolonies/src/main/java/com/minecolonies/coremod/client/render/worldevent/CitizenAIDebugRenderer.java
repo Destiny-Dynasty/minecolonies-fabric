@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.client.render.worldevent;
 
+import com.minecolonies.coremod.MineColonies;
 import com.ldtteam.structurize.util.WorldRenderMacros;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -9,7 +10,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -28,10 +28,18 @@ public final class CitizenAIDebugRenderer
     {
     }
 
+    static void cleanup()
+    {
+        cachedLevel = null;
+        lastEntityRefreshTick = Long.MIN_VALUE;
+        nearbyCitizens = List.of();
+    }
+
     static void render(final WorldEventContext ctx)
     {
-        if (ctx.clientLevel == null || ctx.clientPlayer == null)
+        if (!MineColonies.getConfig().getServer().citizenAiDebugOverlay.get() || ctx.clientLevel == null || ctx.clientPlayer == null)
         {
+            if (cachedLevel != null) cleanup();
             return;
         }
 
@@ -63,8 +71,8 @@ public final class CitizenAIDebugRenderer
         cachedLevel = ctx.clientLevel;
         lastEntityRefreshTick = gameTime;
         final AABB searchBounds = ctx.clientPlayer.getBoundingBox().inflate(RENDER_RANGE);
-        nearbyCitizens = new ArrayList<>(ctx.clientLevel.getEntitiesOfClass(EntityCitizen.class, searchBounds,
-          citizen -> !citizen.getAIDebugSummary().isEmpty()));
+        nearbyCitizens = ctx.clientLevel.getEntitiesOfClass(EntityCitizen.class, searchBounds,
+          citizen -> !citizen.getAIDebugSummary().isEmpty());
     }
 
     private static void renderNavigation(final EntityCitizen citizen, final WorldEventContext ctx)

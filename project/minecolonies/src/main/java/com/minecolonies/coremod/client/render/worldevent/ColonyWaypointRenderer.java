@@ -2,75 +2,57 @@ package com.minecolonies.coremod.client.render.worldevent;
 
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.client.BlueprintHandler;
-import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
 import com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData;
+import com.minecolonies.api.colony.IColonyView;
 import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
+import java.util.List;
 
 import static com.minecolonies.api.util.constant.CitizenConstants.WAYPOINT_STRING;
-import static com.minecolonies.api.util.constant.Constants.STORAGE_STYLE;
 
 public class ColonyWaypointRenderer
 {
-    /**
-     * Cached wayPointBlueprint.
-     */
-    private static BlueprintPreviewData wayPointTemplate;
+    private static final MarkerTemplate TEMPLATE = new MarkerTemplate("infrastructure/misc/waypoint.blueprint");
+    private static final List<BlockPos> points = new ArrayList<>();
+    private static IColonyView colony;
+    private static long lastTick;
 
-    /**
-     * Pending template to be loaded.
-     */
-    private static Future<Blueprint> pendingTemplate;
+    static void cleanup()
+    {
+        TEMPLATE.clear();
+        colony = null;
+        points.clear();
+    }
 
-    /**
-     * Renders waypoints of current colony.
-     * 
-     * @param ctx rendering context
-     */
     static void render(final WorldEventContext ctx)
     {
-        final Blueprint structure = RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getBlueprint();
-        if (structure != null && structure.getFilePath().toString().contains(WAYPOINT_STRING) && ctx.nearestColony != null)
+        final BlueprintPreviewData active = RenderingCache.getOrCreateBlueprintPreviewData("blueprint");
+        final Blueprint structure = active.getBlueprint();
+        if (structure == null || structure.getFilePath() == null || !structure.getFilePath().toString().contains(WAYPOINT_STRING)
+              || !ctx.hasNearestColony() || ctx.nearestColony.getWayPoints().isEmpty())
         {
-            if (wayPointTemplate == null && pendingTemplate == null)
+            if (colony != null)
             {
-                pendingTemplate = StructurePacks.getBlueprintFuture(STORAGE_STYLE, "infrastructure/misc/waypoint.blueprint");
+                colony = null;
+                points.clear();
             }
-
-            if (pendingTemplate != null)
-            {
-                if (pendingTemplate.isDone())
-                {
-                    try
-                    {
-                        final BlueprintPreviewData tempPreviewData = new BlueprintPreviewData();
-                        tempPreviewData.setBlueprint(pendingTemplate.get());
-                        tempPreviewData.setPos(BlockPos.ZERO);
-                        wayPointTemplate = tempPreviewData;
-                        pendingTemplate = null;
-                    }
-                    catch (InterruptedException | ExecutionException e)
-                    {
-                        e.printStackTrace();
-                    }
-                }
-                else
-                {
-                    return;
-                }
-            }
-
-            if (wayPointTemplate == null)
-            {
-                return;
-            }
-
-            BlueprintHandler.getInstance().drawAtListOfPositions(RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getBlueprint().hashCode() == wayPointTemplate.hashCode() ? RenderingCache.getOrCreateBlueprintPreviewData("blueprint")
-              : wayPointTemplate, new ArrayList<>(ctx.nearestColony.getWayPoints().keySet()), ctx.renderContext);
+            return;
         }
+
+        final BlueprintPreviewData marker = TEMPLATE.get();
+        if (marker == null) return;
+        final long tick = ctx.clientLevel.getGameTime();
+        if (colony != ctx.nearestColony || lastTick != tick)
+        {
+            points.clear();
+            colony = ctx.nearestColony;
+            points.addAll(colony.getWayPoints().keySet());
+            lastTick = tick;
+        }
+        // Structurize reuses its renderer by blueprint hash. Share the actively edited rotation in that case.
+        BlueprintHandler.getInstance().drawAtListOfPositions(structure.hashCode() == marker.getBlueprint().hashCode() ? active : marker,
+          points, ctx.renderContext);
     }
 }

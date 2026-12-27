@@ -1,5 +1,6 @@
 package com.minecolonies.coremod;
 
+import com.minecolonies.coremod.client.render.worldevent.ColonyBorderRenderer;
 import com.minecolonies.apiimp.initializer.ModContainerInitializers;
 import com.minecolonies.apiimp.initializer.ModParticleTypesInitializer;
 import com.minecolonies.api.items.ModItems;
@@ -84,6 +85,7 @@ public final class MineColoniesClientFabric implements ClientModInitializer
 
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) ->
           MinecraftForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, level)));
+        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> ColonyBorderRenderer.invalidate(chunk.getPos()));
         ClientTickEvents.START_CLIENT_TICK.register(client ->
           MinecraftForge.EVENT_BUS.post(new TickEvent.ClientTickEvent(TickEvent.Phase.START)));
         ClientTickEvents.END_CLIENT_TICK.register(client ->

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.event;
 
+import com.minecolonies.coremod.client.render.worldevent.WorldEventContext;
 import com.minecolonies.api.util.constant.Constants;
 import net.minecraft.server.packs.resources.SimplePreparableReloadListener;
 import net.minecraft.util.profiling.ProfilerFiller;
@@ -55,6 +56,7 @@ public class TextureReloadListener extends SimplePreparableReloadListener<Textur
     @Override
     protected void apply(@NotNull final TexturePacks packs, @NotNull final ResourceManager manager, @NotNull final ProfilerFiller profiler)
     {
+       WorldEventContext.INSTANCE.clear();
        TextureReloadListener.TEXTURE_PACKS.clear();
        TextureReloadListener.TEXTURE_PACKS.addAll(packs.packs);
     }

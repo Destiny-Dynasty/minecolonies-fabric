@@ -37,8 +37,16 @@ public class PathfindingDebugRenderer
      *
      * @param ctx rendering context
      */
+    static void cleanup()
+    {
+        lastDebugNodesVisited = new HashSet<>();
+        lastDebugNodesNotVisited = new HashSet<>();
+        lastDebugNodesPath = new HashSet<>();
+    }
+
     static void render(final WorldEventContext ctx)
     {
+        if (lastDebugNodesVisited.isEmpty() && lastDebugNodesNotVisited.isEmpty() && lastDebugNodesPath.isEmpty()) return;
         try
         {
             for (final MNode n : lastDebugNodesVisited)

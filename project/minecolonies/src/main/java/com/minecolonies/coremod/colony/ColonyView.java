@@ -220,7 +220,14 @@ public final class ColonyView implements IColonyView
      * Whether spies are active and highlight enemy positions.
      */
     private boolean   spiesEnabled;
-    private Set<Long> ticketedChunks = new HashSet<>();
+    private Set<Long> ticketedChunks = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+    private long previewRevision;
+
+    /** Changes to a building or work order can change a preview even without moving the camera. */
+    public long getPreviewRevision()
+    {
+        return previewRevision;
+    }
 
     /**
      * The texture style of the colony citizens.
@@ -819,6 +826,7 @@ public final class ColonyView implements IColonyView
         {
             citizens.clear();
             townHall = null;
+            ++previewRevision;
             buildings.clear();
         }
 
@@ -918,7 +926,7 @@ public final class ColonyView implements IColonyView
         final int ticketChunkCount = buf.readInt();
         if (ticketChunkCount != -1)
         {
-            ticketedChunks = new HashSet<>(ticketChunkCount);
+            ticketedChunks = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(ticketChunkCount);
             for (int i = 0; i < ticketChunkCount; i++)
             {
                 ticketedChunks.add(buf.readLong());
@@ -956,6 +964,7 @@ public final class ColonyView implements IColonyView
     @Nullable
     public IMessage handleColonyViewWorkOrderMessage(final FriendlyByteBuf buf)
     {
+        ++previewRevision;
         workOrders.clear();
         final int amount = buf.readInt();
         for (int i = 0; i < amount; i++)
@@ -1035,6 +1044,7 @@ public final class ColonyView implements IColonyView
     @Nullable
     public IMessage handleColonyViewRemoveBuildingMessage(final BlockPos buildingId)
     {
+        ++previewRevision;
         final IBuildingView building = buildings.remove(buildingId);
         if (townHall == building)
         {
@@ -1053,6 +1063,7 @@ public final class ColonyView implements IColonyView
     @Nullable
     public IMessage handleColonyViewRemoveWorkOrderMessage(final int workOrderId)
     {
+        ++previewRevision;
         workOrders.remove(workOrderId);
         return null;
     }
@@ -1068,6 +1079,7 @@ public final class ColonyView implements IColonyView
     @Nullable
     public IMessage handleColonyBuildingViewMessage(final BlockPos buildingId, @NotNull final FriendlyByteBuf buf)
     {
+        ++previewRevision;
         if (buildings.containsKey(buildingId))
         {
             //Read the string first to set up the buffer.

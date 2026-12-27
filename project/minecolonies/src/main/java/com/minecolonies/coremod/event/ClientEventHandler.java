@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.event;
 
+import com.minecolonies.coremod.client.render.worldevent.ColonyBorderRenderer;
+import com.minecolonies.api.colony.event.ClientChunkUpdatedEvent;
 import com.google.common.collect.ImmutableMap;
 import com.ldtteam.structurize.items.ModItems;
 import com.minecolonies.api.IMinecoloniesAPI;
@@ -16,7 +18,6 @@ import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.api.util.constant.TranslationConstants;
 import com.minecolonies.coremod.client.gui.WindowBuildingBrowser;
-import com.minecolonies.coremod.client.render.worldevent.ColonyBorderRenderer;
 import com.minecolonies.coremod.client.render.worldevent.WorldEventContext;
 import com.minecolonies.coremod.colony.crafting.CustomRecipe;
 import com.minecolonies.coremod.colony.crafting.CustomRecipeManager;
@@ -81,11 +82,17 @@ public class ClientEventHandler
     }
 
     @SubscribeEvent
+    public static void onChunkClaimsChanged(final ClientChunkUpdatedEvent event)
+    {
+        ColonyBorderRenderer.invalidate(event.getChunk().getPos());
+    }
+
+    @SubscribeEvent
     public static void onPlayerLogout(@NotNull final ClientPlayerNetworkEvent.LoggingOut event)
     {
         ChunkClientDataHelper.clear();
         IColonyManager.getInstance().resetColonyViews();
-        ColonyBorderRenderer.cleanup();
+        WorldEventContext.INSTANCE.clear();
         WindowBuildingBrowser.clearCache();
     }
 

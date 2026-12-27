@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.client.render.worldevent;
 
+import net.minecraft.world.level.Level;
+import net.minecraft.resources.ResourceKey;
+import com.minecolonies.api.items.IBlockOverlayItem;
 import com.ldtteam.structurize.util.WorldRenderMacros;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
@@ -38,6 +41,8 @@ public class WorldEventContext
     public ItemStack mainHandItem;
     @Nullable
     public IColonyView nearestColony;
+    private boolean resolvedColony;
+    private ResourceKey<Level> lastDimension;
 
     /**
      * In chunks
@@ -46,47 +51,92 @@ public class WorldEventContext
 
     public void renderWorldLastEvent(final RenderLevelStageEvent event)
     {
-        stageEvent = event;
-        renderContext = event.getWorldRenderContext();
-        bufferSource = WorldRenderMacros.getBufferSource();
-        poseStack = event.getPoseStack();
-        partialTicks = event.getPartialTick();
-        clientLevel = Minecraft.getInstance().level;
-        clientPlayer = Minecraft.getInstance().player;
-        mainHandItem = clientPlayer.getMainHandItem();
-        nearestColony = IColonyManager.getInstance().getClosestColonyView(clientLevel, clientPlayer.blockPosition());
-        clientRenderDist = Minecraft.getInstance().options.renderDistance().get();
-
-        final Vec3 cameraPos = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
-        poseStack.pushPose();
-        poseStack.translate(-cameraPos.x(), -cameraPos.y(), -cameraPos.z());
-
-        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_CUTOUT_MIPPED_BLOCKS_BLOCKS)
+        final Minecraft client = Minecraft.getInstance();
+        if (client.level == null || client.player == null || event.getPoseStack() == null) return;
+        if (lastDimension != client.level.dimension())
         {
-            ColonyBorderRenderer.render(this); // renders directly (not into bufferSource)
-            ColonyBlueprintRenderer.renderBlueprints(this);
-            ColonyWaypointRenderer.render(this);
-            ColonyPatrolPointRenderer.render(this);
-            GuardTowerRallyBannerRenderer.render(this);
-            PathfindingDebugRenderer.render(this);
-            CitizenAIDebugRenderer.render(this);
+            if (lastDimension != null) clear();
+            lastDimension = client.level.dimension();
+        }
+        final boolean overlays = event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRIPWIRE_BLOCKS;
+        final ItemStack held = client.player.getMainHandItem();
+        if (overlays && !(held.getItem() instanceof IBlockOverlayItem)
+              && !HighlightManager.hasHighlights() && !ColonyBlueprintRenderer.hasBoxes()) return;
 
+        final PoseStack stack = event.getPoseStack();
+        stack.pushPose();
+        try
+        {
+            stageEvent = event;
+            renderContext = event.getWorldRenderContext();
+            bufferSource = WorldRenderMacros.getBufferSource();
+            poseStack = stack;
+            partialTicks = event.getPartialTick();
+            clientLevel = client.level;
+            clientPlayer = client.player;
+            mainHandItem = held;
+            clientRenderDist = client.options.renderDistance().get();
+            final Vec3 cameraPos = client.gameRenderer.getMainCamera().getPosition();
+            stack.translate(-cameraPos.x(), -cameraPos.y(), -cameraPos.z());
+            if (overlays)
+            {
+                ColonyBlueprintRenderer.renderBoxes(this);
+                ItemOverlayBoxesRenderer.render(this);
+                HighlightManager.render(this);
+            }
+            else if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_CUTOUT_MIPPED_BLOCKS_BLOCKS)
+            {
+                ColonyBorderRenderer.render(this);
+                ColonyBlueprintRenderer.renderBlueprints(this);
+                ColonyWaypointRenderer.render(this);
+                ColonyPatrolPointRenderer.render(this);
+                GuardTowerRallyBannerRenderer.render(this);
+                PathfindingDebugRenderer.render(this);
+                CitizenAIDebugRenderer.render(this);
+            }
             bufferSource.endBatch();
         }
-        else if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRIPWIRE_BLOCKS)
+        finally
         {
-            ColonyBlueprintRenderer.renderBoxes(this);
-            ItemOverlayBoxesRenderer.render(this);
-            HighlightManager.render(this);
-
-            bufferSource.endBatch();
+            // INSTANCE survives disconnects. All frame-owned references must end here.
+            stageEvent = null;
+            renderContext = null;
+            bufferSource = null;
+            poseStack = null;
+            clientLevel = null;
+            clientPlayer = null;
+            mainHandItem = null;
+            nearestColony = null;
+            resolvedColony = false;
+            stack.popPose();
         }
+    }
 
-        poseStack.popPose();
+    public void clear()
+    {
+        lastDimension = null;
+        ColonyBorderRenderer.cleanup();
+        ColonyBlueprintRenderer.cleanup();
+        ColonyWaypointRenderer.cleanup();
+        ColonyPatrolPointRenderer.cleanup();
+        CitizenAIDebugRenderer.cleanup();
+        PathfindingDebugRenderer.cleanup();
+        HighlightManager.cleanup();
+    }
+
+    @Nullable
+    public IColonyView getNearestColony()
+    {
+        if (!resolvedColony && clientLevel != null && clientPlayer != null)
+        {
+            nearestColony = IColonyManager.getInstance().getClosestColonyView(clientLevel, clientPlayer.blockPosition());
+            resolvedColony = true;
+        }
+        return nearestColony;
     }
 
     boolean hasNearestColony()
     {
-        return nearestColony != null;
+        return getNearestColony() != null;
     }
 }

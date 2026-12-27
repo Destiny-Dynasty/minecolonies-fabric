@@ -20,6 +20,16 @@ public class HighlightManager
      *
      * @param context rendering context
      */
+    static boolean hasHighlights()
+    {
+        return !HIGHLIGHT_ITEMS.isEmpty();
+    }
+
+    static void cleanup()
+    {
+        HIGHLIGHT_ITEMS.clear();
+    }
+
     static void render(final WorldEventContext context)
     {
         if (HIGHLIGHT_ITEMS.isEmpty())

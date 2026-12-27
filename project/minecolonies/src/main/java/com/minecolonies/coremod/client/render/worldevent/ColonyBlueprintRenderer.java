@@ -5,8 +5,6 @@ import com.ldtteam.structurize.client.BlueprintHandler;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
 import com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData;
-import com.ldtteam.structurize.storage.rendering.types.BoxPreviewData;
-import com.ldtteam.structurize.util.PlacementSettings;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.buildings.ModBuildings;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
@@ -15,20 +13,20 @@ import com.minecolonies.api.colony.workorders.WorkOrderType;
 import com.minecolonies.api.items.ModItems;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.api.util.BlockPosUtil;
+import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.MathUtils;
+import com.minecolonies.coremod.colony.ColonyView;
 import com.minecolonies.coremod.colony.workorders.view.WorkOrderBuildingView;
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Tuple;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.function.Supplier;
 
 import static com.ldtteam.structurize.items.ModItems.buildTool;
 
@@ -37,247 +35,160 @@ import static com.ldtteam.structurize.items.ModItems.buildTool;
  */
 public class ColonyBlueprintRenderer
 {
-    /**
-     * An arbitrary not-null-but-invalid position.
-     */
-    private static final BlockPos INVALID_POS = BlockPos.ZERO.below(500);
+    private static final double CACHE_RESET_RANGE = 12.5;
+    private static final NearBuildPreview NEIGHBORS = new NearBuildPreview();
+    private static final BuildGoggles GOGGLES = new BuildGoggles();
+    private static final Map<BlockPos, Preview> previews = new LinkedHashMap<>();
+    private static BlockPos lastPlayer;
+    private static BlockPos lastAnchor;
+    private static Blueprint lastBlueprint;
+    private static int lastOrientation;
+    private static int lastColony;
+    private static long lastRevision;
+    private static long lastRefresh;
+    private static long lastPoll = Long.MIN_VALUE;
+    private static boolean lastGoggles;
 
-    /**
-     * Min distance for player to move before we recheck cache.
-     */
-    private static final double CACHE_RESET_RANGE = 12.5F;
-
-    /**
-     * The cached map of blueprints that are rendered.
-     */
-    private static Map<BlockPos, RenderData> blueprintCache = new HashMap<>();
-
-    private static BlockPos lastCacheRebuild = null;
-
-    /**
-     * Blueprints we're still loading.
-     */
-    private static final Queue<PendingRenderData> pendingBlueprints = new LinkedList<>();
-
-    /**
-     * Rendering rules.  Order matters.
-     */
-    private static final List<IRenderBlueprintRule> renderRules = new ArrayList<>();
-
-    static
+    private record Request(@Nullable String pack, @Nullable String path, int rotation, boolean mirror, boolean boxOnly, boolean anchor)
     {
-        renderRules.add(new NearBuildPreview());
-        renderRules.add(new BuildGoggles());
     }
 
-    /**
-     * Renders blueprints into the client.
-     *
-     * @param ctx rendering context
-     */
+    /** Keep the asynchronous result and its render data together. Dropping a request also
+     * drops its future, so a result from a previous world can never replace a new preview. */
+    private static final class Preview
+    {
+        private final Request request;
+        private final BlockPos position;
+        private final AABB anchor;
+        @Nullable private Future<Blueprint> pending;
+        @Nullable private BlueprintPreviewData data;
+        @Nullable private AABB bounds;
+
+        private Preview(final BlockPos position, final Request request)
+        {
+            this.position = position.immutable();
+            this.request = request;
+            anchor = request.anchor ? new AABB(position) : null;
+            if (request.pack != null && request.path != null && !request.path.isBlank())
+            {
+                pending = StructurePacks.getBlueprintFuture(request.pack, request.path);
+            }
+        }
+
+        private boolean finishIfReady()
+        {
+            if (pending == null || !pending.isDone()) return false;
+            try
+            {
+                final Blueprint blueprint = pending.get();
+                if (blueprint == null) return false;
+                final LocalBlueprintPreview preview = new LocalBlueprintPreview(blueprint, position,
+                  BlockPosUtil.getRotationFromRotations(request.rotation), request.mirror);
+                final BlockPos min = position.subtract(blueprint.getPrimaryBlockOffset());
+                bounds = new AABB(min, min.offset(blueprint.getSizeX(), blueprint.getSizeY(), blueprint.getSizeZ()));
+                if (!request.boxOnly) data = preview;
+                return true;
+            }
+            catch (final InterruptedException interrupted)
+            {
+                Thread.currentThread().interrupt();
+            }
+            catch (final ExecutionException | CancellationException failure)
+            {
+                Log.getLogger().warn("Could not load preview {} at {}", request.path, position, failure);
+            }
+            finally
+            {
+                pending = null;
+            }
+            return false;
+        }
+    }
+
+    static void cleanup()
+    {
+        previews.clear();
+        lastPlayer = null;
+        lastAnchor = null;
+        lastBlueprint = null;
+        lastPoll = Long.MIN_VALUE;
+    }
+
+    static boolean hasBoxes()
+    {
+        return !previews.isEmpty();
+    }
+
     static void renderBlueprints(final WorldEventContext ctx)
     {
-        if (!ctx.hasNearestColony())
+        final boolean neighbors = NEIGHBORS.isEnabled(ctx);
+        final boolean goggles = GOGGLES.isEnabled(ctx);
+        if ((!neighbors && !goggles) || !ctx.hasNearestColony())
         {
-            blueprintCache.clear();
-            lastCacheRebuild = null;
+            if (lastPlayer != null) cleanup();
             return;
         }
-
-        final List<IRenderBlueprintRule> activeRules = new ArrayList<>();
-        for (final IRenderBlueprintRule rule : renderRules)
+        final long tick = ctx.clientLevel.getGameTime();
+        final long revision = ctx.nearestColony instanceof ColonyView view ? view.getPreviewRevision() : 0L;
+        final BlockPos player = ctx.clientPlayer.blockPosition();
+        final BlueprintPreviewData tool = neighbors ? RenderingCache.getOrCreateBlueprintPreviewData("blueprint") : null;
+        final Blueprint blueprint = tool == null ? null : tool.getBlueprint();
+        final BlockPos anchor = tool == null ? null : tool.getPos();
+        final int orientation = tool == null ? 0 : 4 * tool.getMirror().ordinal() + tool.getRotation().ordinal();
+        if (lastPlayer == null || lastColony != ctx.nearestColony.getID() || lastGoggles != goggles || lastBlueprint != blueprint
+              || lastOrientation != orientation || !Objects.equals(lastAnchor, anchor) || !lastPlayer.closerThan(player, CACHE_RESET_RANGE)
+              || tick < lastRefresh || tick - lastRefresh >= 100 || (revision != lastRevision && tick - lastRefresh >= 5))
         {
-            if (rule.isEnabled(ctx))
+            final Map<BlockPos, Request> desired = goggles ? GOGGLES.getDesiredBlueprints(ctx) : new HashMap<>();
+            if (neighbors) desired.putAll(NEIGHBORS.getDesiredBlueprints(ctx));
+            previews.keySet().retainAll(desired.keySet());
+            desired.forEach((pos, request) ->
             {
-                activeRules.add(rule);
-            }
+                final Preview old = previews.get(pos);
+                if (old == null || !request.equals(old.request)) previews.put(pos.immutable(), new Preview(pos, request));
+            });
+            lastPlayer = player;
+            lastAnchor = anchor == null ? null : anchor.immutable();
+            lastBlueprint = blueprint;
+            lastOrientation = orientation;
+            lastColony = ctx.nearestColony.getID();
+            lastRevision = revision;
+            lastRefresh = tick;
+            lastGoggles = goggles;
         }
 
-        if (activeRules.isEmpty())
+        // Never wait for I/O on the render thread or let a slow first request block the rest.
+        boolean poll = tick != lastPoll;
+        lastPoll = tick;
+        for (final Preview preview : previews.values())
         {
-            blueprintCache.clear();
-            lastCacheRebuild = null;
-            return;
-        }
-
-        final BlockPos activePosition = ctx.clientPlayer.blockPosition();
-        if (lastCacheRebuild == null || !lastCacheRebuild.closerThan(activePosition, CACHE_RESET_RANGE))
-        {
-            rebuildCache(ctx, activeRules);
-            lastCacheRebuild = activePosition;
-        }
-
-        if (Minecraft.getInstance().level.getGameTime() % 20 == 0)
-        {
-            processPendingBlueprints();
-        }
-
-        for (final Map.Entry<BlockPos, RenderData> entry : blueprintCache.entrySet())
-        {
-            final RenderData buildingData = entry.getValue();
-            if (buildingData == null) { continue; }
-
-            final BlockPos position = entry.getKey();
-            if (buildingData.blueprint != null && buildingData.blueprint.getBlueprint() != null)
-            {
-                BlueprintHandler.getInstance().draw(buildingData.blueprint, position, ctx.renderContext);
-            }
+            if (poll && preview.finishIfReady()) poll = false;
+            if (preview.data != null) BlueprintHandler.getInstance().draw(preview.data, preview.position, ctx.renderContext);
         }
     }
 
-    /**
-     * Renders boxes into the client.  Must be called after {@link #renderBlueprints}.
-     *
-     * @param ctx rendering context
-     */
     static void renderBoxes(final WorldEventContext ctx)
     {
-        for (final Map.Entry<BlockPos, RenderData> entry : blueprintCache.entrySet())
+        if (previews.isEmpty()) return;
+        final boolean anchors = ctx.clientPlayer.isShiftKeyDown();
+        for (final Preview preview : previews.values())
         {
-            final RenderData buildingData = entry.getValue();
-            if (buildingData == null) { continue; }
-
-            if (buildingData.box().getPos1() != INVALID_POS)
+            if (preview.bounds != null)
             {
-                ColonyWorldRenderMacros.renderLineBox(ctx.poseStack, ctx.bufferSource,
-                        new AABB(buildingData.box().getPos1(), buildingData.box().getPos2().offset(1, 1, 1)),
-                        0.08f, 0xFF0000FF, false);
+                ColonyWorldRenderMacros.renderLineBox(ctx.poseStack, ctx.bufferSource, preview.bounds, 0.08f, 0xFF0000FF, false);
             }
-
-            buildingData.box().getAnchor().ifPresent(pos ->
+            if (anchors && preview.anchor != null)
             {
-                if (ctx.clientPlayer.isShiftKeyDown())
-                {
-                    ColonyWorldRenderMacros.renderLineBox(ctx.poseStack, ctx.bufferSource,
-                            new AABB(pos), 0.02f, 0xFFFF0000, true);
-                }
-            });
+                ColonyWorldRenderMacros.renderLineBox(ctx.poseStack, ctx.bufferSource, preview.anchor, 0.02f, 0xFFFF0000, true);
+            }
         }
-
         ColonyWorldRenderMacros.endRenderLineBox(ctx.bufferSource);
     }
 
-    private static void rebuildCache(final WorldEventContext ctx, final List<IRenderBlueprintRule> rules)
-    {
-        Collections.reverse(rules);   // so the first rule "wins"
-        final Map<BlockPos, Supplier<PendingRenderData>> desired = new HashMap<>();
-        for (final IRenderBlueprintRule rule : rules)
-        {
-            desired.putAll(rule.getDesiredBlueprints(ctx));
-        }
-
-        final Map<BlockPos, RenderData> newCache = new HashMap<>();
-        for (final Map.Entry<BlockPos, Supplier<PendingRenderData>> entry : desired.entrySet())
-        {
-            if (blueprintCache.containsKey(entry.getKey()))
-            {
-                newCache.put(entry.getKey(), blueprintCache.get(entry.getKey()));
-            }
-            else
-            {
-                newCache.put(entry.getKey(), null);
-                pendingBlueprints.add(entry.getValue().get());
-            }
-        }
-        blueprintCache = newCache;
-    }
-
-    private static void processPendingBlueprints()
-    {
-        while (!pendingBlueprints.isEmpty())
-        {
-            final PendingRenderData data = pendingBlueprints.peek();
-            if (data.blueprint() != null && !data.blueprint().isDone())
-            {
-                break;
-            }
-            try
-            {
-                pendingBlueprints.poll();
-                if (data.blueprint() == null)
-                {
-                    if (data.boxOnly() && data.hasAnchor())     // render only the anchor
-                    {
-                        final BoxPreviewData box = new BoxPreviewData(INVALID_POS, INVALID_POS, Optional.of(data.pos()));
-                        blueprintCache.put(data.pos(), new RenderData(null, box));
-                    }
-                    else
-                    {
-                        blueprintCache.remove(data.pos());
-                    }
-                    continue;
-                }
-                final Blueprint localBlueprint = data.blueprint().get();
-                if (localBlueprint == null)
-                {
-                    blueprintCache.remove(data.pos());
-                }
-                else if (blueprintCache.containsKey(data.pos()))
-                {
-                    final BlueprintPreviewData blueprintPreviewData = new BlueprintPreviewData();
-                    blueprintPreviewData.setBlueprint(localBlueprint);
-                    blueprintPreviewData.setPos(data.pos());
-                    blueprintPreviewData.rotate(data.settings().getRotation());
-                    if (data.settings().getMirror() != Mirror.NONE)
-                    {
-                        blueprintPreviewData.mirror();
-                    }
-
-                    final BlockPos primaryOffset = localBlueprint.getPrimaryBlockOffset();
-                    final BlockPos boxStartPos = data.pos().subtract(primaryOffset);
-                    final BlockPos size = new BlockPos(localBlueprint.getSizeX(), localBlueprint.getSizeY(), localBlueprint.getSizeZ());
-                    final BlockPos boxEndPos = boxStartPos.offset(size).offset(-1, -1, -1);
-                    final BoxPreviewData box = new BoxPreviewData(boxStartPos, boxEndPos, data.hasAnchor() ? Optional.of(data.pos()) : Optional.empty());
-
-                    localBlueprint.setRenderSource(data.pos());
-                    if (data.boxOnly())
-                    {
-                        blueprintCache.put(data.pos(), new RenderData(null, box));
-                    }
-                    else
-                    {
-                        blueprintCache.put(data.pos(), new RenderData(blueprintPreviewData, box));
-                    }
-
-                    // only process one real blueprint per call
-                    break;
-                }
-            }
-            catch (final InterruptedException | ExecutionException ex)
-            {
-                //Noop
-            }
-        }
-    }
-
-    /**
-     * Abstract rule for deciding which blueprints to render.
-     */
     private interface IRenderBlueprintRule
     {
-        /**
-         * Quick check if this rule applies
-         */
         boolean isEnabled(WorldEventContext ctx);
-
-        /**
-         * Report the complete list of locations that should render blueprints; if they're new then it will fetch the data.
-         */
-        Map<BlockPos, Supplier<PendingRenderData>> getDesiredBlueprints(WorldEventContext ctx);
-    }
-
-    /**
-     * Holds blueprint renderdata (loaded).
-     */
-    private record RenderData(BlueprintPreviewData blueprint, BoxPreviewData box)
-    {
-    }
-
-    /**
-     * Holds blueprint renderdata (pending load).
-     */
-    private record PendingRenderData(Future<Blueprint> blueprint, BlockPos pos, PlacementSettings settings, boolean boxOnly, boolean hasAnchor)
-    {
+        Map<BlockPos, Request> getDesiredBlueprints(WorldEventContext ctx);
     }
 
     /**
@@ -288,19 +199,19 @@ public class ColonyBlueprintRenderer
         @Override
         public boolean isEnabled(final WorldEventContext ctx)
         {
-            return RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getBlueprint() != null &&
-                    MinecoloniesAPIProxy.getInstance().getConfig().getClient().neighborbuildingrendering.get() &&
-                    ctx.mainHandItem.getItem() == buildTool.get();
+            return ctx.mainHandItem.getItem() == buildTool.get()
+              && MinecoloniesAPIProxy.getInstance().getConfig().getClient().neighborbuildingrendering.get()
+              && RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getBlueprint() != null;
         }
 
         @Override
-        public Map<BlockPos, Supplier<PendingRenderData>> getDesiredBlueprints(final WorldEventContext ctx)
+        public Map<BlockPos, Request> getDesiredBlueprints(final WorldEventContext ctx)
         {
-            final Map<BlockPos, Supplier<PendingRenderData>> desired = new HashMap<>();
+            final Map<BlockPos, Request> desired = new HashMap<>();
             final BlockPos activePosition = RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getPos();
             final Blueprint blueprint = RenderingCache.getOrCreateBlueprintPreviewData("blueprint").getBlueprint();
             final BlockPos zeroPos = activePosition.subtract(blueprint.getPrimaryBlockOffset());
-            final AABB blueprintAABB = new AABB(zeroPos, zeroPos.offset(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1))
+            final AABB blueprintAABB = new AABB(zeroPos, zeroPos.offset(blueprint.getSizeX(), blueprint.getSizeY(), blueprint.getSizeZ()))
                     .inflate(2 + MinecoloniesAPIProxy.getInstance().getConfig().getClient().neighborbuildingrange.get());
 
             for (final IBuildingView buildingView : ctx.nearestColony.getBuildings())
@@ -311,14 +222,13 @@ public class ColonyBlueprintRenderer
                 }
                 final BlockPos currentPosition = buildingView.getPosition();
 
-                final TileEntityColonyBuilding tileEntityColonyBuilding = (TileEntityColonyBuilding) ctx.clientLevel.getBlockEntity(buildingView.getPosition());
-                if (tileEntityColonyBuilding != null)
+                if (ctx.clientLevel.getBlockEntity(currentPosition) instanceof TileEntityColonyBuilding tileEntityColonyBuilding)
                 {
                     final Tuple<BlockPos, BlockPos> corners = tileEntityColonyBuilding.getInWorldCorners();
                     BlockPos cornerA = corners.getA();
                     BlockPos cornerB = corners.getB();
 
-                    if (blueprintAABB.intersects(new AABB(cornerA, cornerB)))
+                    if (blueprintAABB.intersects(new AABB(cornerA, cornerB).expandTowards(1, 1, 1)))
                     {
                         final String schemPath = getStructurePathAtMaxLevel(
                             buildingView.getStructurePath(), buildingView.getBuildingMaxLevel());
@@ -327,16 +237,8 @@ public class ColonyBlueprintRenderer
                             continue;
                         }
 
-                        desired.put(currentPosition, () ->
-                        {
-                            final String structurePack = buildingView.getStructurePack();
-
-                            final Future<Blueprint> localBlueprint = StructurePacks.getBlueprintFuture(structurePack, schemPath);
-                            return new PendingRenderData(localBlueprint, currentPosition,
-                                    new PlacementSettings(buildingView.isMirrored() ? Mirror.FRONT_BACK : Mirror.NONE, BlockPosUtil.getRotationFromRotations(buildingView.getRotation())),
-                                    buildingView.getBuildingLevel() >= buildingView.getBuildingMaxLevel(),
-                                    true);
-                        });
+                        desired.put(currentPosition, new Request(buildingView.getStructurePack(), schemPath,
+                          buildingView.getRotation(), buildingView.isMirrored(), buildingView.getBuildingLevel() >= buildingView.getBuildingMaxLevel(), true));
                     }
                 }
             }
@@ -384,26 +286,20 @@ public class ColonyBlueprintRenderer
         }
 
         @Override
-        public Map<BlockPos, Supplier<PendingRenderData>> getDesiredBlueprints(final WorldEventContext ctx)
+        public Map<BlockPos, Request> getDesiredBlueprints(final WorldEventContext ctx)
         {
             // ideally we'd check based on the bounding box, but we don't know that until we load the blueprints
             final double range = MathUtils.square(MinecoloniesAPIProxy.getInstance().getConfig().getClient().buildgogglerange.get());
 
             // show work orders
-            final Map<BlockPos, Supplier<PendingRenderData>> desired = new HashMap<>();
+            final Map<BlockPos, Request> desired = new HashMap<>();
             for (final IWorkOrderView workOrder : ctx.nearestColony.getWorkOrders())
             {
                 if (workOrder.getLocation().distSqr(ctx.clientPlayer.blockPosition()) < range)
                 {
-                    desired.put(workOrder.getLocation(), () ->
-                    {
-                        final Future<Blueprint> localBlueprint = StructurePacks.getBlueprintFuture(workOrder.getPackName(), workOrder.getStructurePath());
-                        return new PendingRenderData(localBlueprint, workOrder.getLocation(),
-                                new PlacementSettings(workOrder.isMirrored() ? Mirror.FRONT_BACK : Mirror.NONE,
-                                        BlockPosUtil.getRotationFromRotations(workOrder.getRotation())),
-                                workOrder.getWorkOrderType() == WorkOrderType.REMOVE,
-                                workOrder instanceof WorkOrderBuildingView);
-                    });
+                    desired.put(workOrder.getLocation(), new Request(workOrder.getPackName(), workOrder.getStructurePath(),
+                      workOrder.getRotation(), workOrder.isMirrored(), workOrder.getWorkOrderType() == WorkOrderType.REMOVE,
+                      workOrder instanceof WorkOrderBuildingView));
                 }
             }
 
@@ -415,9 +311,7 @@ public class ColonyBlueprintRenderer
                         building.getBuildingMaxLevel() > 0 &&
                         building.getPosition().distSqr(ctx.clientPlayer.blockPosition()) < range)
                 {
-                    desired.put(building.getPosition(), () ->
-                            new PendingRenderData(null, building.getPosition(), new PlacementSettings(),
-                                    true, true));
+                    desired.put(building.getPosition(), new Request(null, null, 0, false, true, true));
                 }
             }
 
