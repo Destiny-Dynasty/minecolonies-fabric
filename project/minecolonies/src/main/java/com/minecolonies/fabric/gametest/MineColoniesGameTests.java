@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingTownHall;
+import net.minecraft.world.item.MapItem;
 import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.inventory.TransientCraftingContainer;
@@ -8287,6 +8289,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         townHallHut.setSchematicName("townhall1");
         final IBuilding townHallBuilding = colony.getBuildingManager().addNewBuilding(townHallHut, level);
         helper.assertTrue(townHallBuilding != null, "S2C codec fixture Town Hall was not registered");
+        assertTownHallMapUpdates(helper, (BuildingTownHall) townHallBuilding);
 
         for (final boolean joining : new boolean[] {false, true})
         {
@@ -8566,6 +8569,56 @@ public final class MineColoniesGameTests implements FabricGameTest
         }
         helper.assertTrue(ClientMessageBridge.get() == null, "Dedicated server must not install client hooks");
         helper.succeed();
+    }
+
+    private static void assertTownHallMapUpdates(final GameTestHelper helper, final BuildingTownHall hall)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BlockPos pos = hall.getID();
+        final var view = ColonyView.createFromNetwork(hall.getColony().getID());
+        final var inventory = hall.getTileEntity().getInventory();
+        final ItemStack local = MapItem.create(level, pos.getX(), pos.getZ(), (byte) 0, true, false);
+        final ItemStack adjacent = MapItem.create(level, pos.getX() + 128, pos.getZ(), (byte) 0, true, false);
+        final ItemStack scaled = MapItem.create(level, pos.getX(), pos.getZ(), (byte) 1, true, false);
+        final ItemStack remote = MapItem.create(level.getServer().getLevel(Level.NETHER), 0, 0, (byte) 0, true, false);
+        final var data = MapItem.getSavedData(local, level);
+        data.setColor(0, 0, (byte) 12);
+        final FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try
+        {
+            inventory.setStackInSlot(0, local);
+            inventory.setStackInSlot(1, local.copy());
+            inventory.setStackInSlot(2, scaled);
+            inventory.setStackInSlot(3, remote);
+            inventory.setStackInSlot(4, adjacent);
+            inventory.setStackInSlot(5, new ItemStack(Items.FILLED_MAP));
+            hall.serializeToView(buffer);
+            view.handleColonyBuildingViewMessage(pos, buffer);
+            final BuildingTownHall.View client = (BuildingTownHall.View) view.getBuilding(pos);
+            final var first = client.getMapDataList();
+            helper.assertTrue(!buffer.isReadable() && first.size() == 2 && first.get(0).colors[0] == 12
+                && first.get(0).centerX + 128 == first.get(1).centerX,
+              "Map transfer included duplicates, stale maps, wrong scales or another dimension");
+
+            data.setColor(0, 0, (byte) 16);
+            inventory.setStackInSlot(4, ItemStack.EMPTY);
+            hall.serializeToView(buffer);
+            view.handleColonyBuildingViewMessage(pos, buffer);
+            helper.assertTrue(!buffer.isReadable() && client.getMapDataList().size() == 1
+                && client.getMapDataList().get(0).colors[0] == 16 && first.size() == 2 && first.get(0).colors[0] == 12,
+              "Map updates lost colors or mutated the previously published snapshot");
+
+            inventory.setStackInSlot(0, ItemStack.EMPTY);
+            inventory.setStackInSlot(1, ItemStack.EMPTY);
+            hall.serializeToView(buffer);
+            view.handleColonyBuildingViewMessage(pos, buffer);
+            helper.assertTrue(!buffer.isReadable() && client.getMapDataList().isEmpty(), "Removed maps remained visible");
+        }
+        finally
+        {
+            buffer.release();
+            for (int slot = 0; slot < 6; ++slot) inventory.setStackInSlot(slot, ItemStack.EMPTY);
+        }
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 200)

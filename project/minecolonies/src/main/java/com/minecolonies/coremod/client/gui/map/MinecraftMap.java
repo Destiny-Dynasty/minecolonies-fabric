@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.client.gui.map;
 
+import java.util.Arrays;
 import com.ldtteam.blockui.BOGuiGraphics;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.PaneParams;
@@ -14,6 +15,7 @@ import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 public class MinecraftMap extends Pane implements AutoCloseable
 {
     private DynamicTexture texture;
+    private byte[] colors;
     private ResourceLocation textureResLoc;
 
     /**
@@ -40,23 +42,28 @@ public class MinecraftMap extends Pane implements AutoCloseable
      */
     public void setMapData(final MapItemSavedData mapData)
     {
-        if (texture != null)
+        // A town hall update replaces every MapItemSavedData, even when only a permission changed.
+        if (Arrays.equals(colors, mapData.colors)) return;
+        if (texture == null)
         {
-            freeTexture();
+            texture = new DynamicTexture(128, 128, false);
         }
 
-        texture = new DynamicTexture(128, 128, false);
-
-        for (int y = 0; y < 128; ++y)
+        final var pixels = texture.getPixels();
+        for (int i = 0; i < 128 * 128; ++i)
         {
-            for (int x = 0; x < 128; ++x)
+            if (colors == null || colors[i] != mapData.colors[i])
             {
-                texture.getPixels().setPixelRGBA(x, y, MapColor.getColorFromPackedId(mapData.colors[x + y * 128]));
+                pixels.setPixelRGBA(i & 127, i >> 7, MapColor.getColorFromPackedId(mapData.colors[i]));
             }
         }
 
         texture.upload();
-        textureResLoc = mc.getTextureManager().register("minecolonies_map/" + id, texture);
+        if (textureResLoc == null)
+        {
+            textureResLoc = mc.getTextureManager().register("minecolonies_map", texture);
+        }
+        colors = mapData.colors.clone();
     }
 
     /**
@@ -74,21 +81,20 @@ public class MinecraftMap extends Pane implements AutoCloseable
         }
     }
 
-    private void freeTexture()
-    {
-        if (textureResLoc != null)
-        {
-            texture.close();
-            mc.getTextureManager().release(textureResLoc);
-
-            texture = null;
-            textureResLoc = null;
-        }
-    }
-
     @Override
     public void close()
     {
-        freeTexture();
+        if (textureResLoc != null)
+        {
+            // TextureManager.release also closes the registered dynamic texture.
+            mc.getTextureManager().release(textureResLoc);
+        }
+        else if (texture != null)
+        {
+            texture.close();
+        }
+        textureResLoc = null;
+        texture = null;
+        colors = null;
     }
 }

@@ -89,7 +89,8 @@ public final class ColonyView implements IColonyView
     private final Set<IField>                    fields      = new HashSet<>();
     //  Citizenry
     @NotNull
-    private final Map<Integer, ICitizenDataView> citizens    = new HashMap<>();
+    private final Map<Integer, ICitizenDataView> citizens = new HashMap<>();
+    private final Map<Integer, ICitizenDataView> citizenViews = Collections.unmodifiableMap(citizens);
     private       Map<Integer, IVisitorViewData> visitors    = new HashMap<>();
     private       String                         name        = "Unknown";
     private       ResourceKey<Level>                            dimensionId;
@@ -770,7 +771,7 @@ public final class ColonyView implements IColonyView
     @Override
     public Map<Integer, ICitizenDataView> getCitizens()
     {
-        return Collections.unmodifiableMap(citizens);
+        return citizenViews;
     }
 
     /**

@@ -1,5 +1,9 @@
 package com.minecolonies.coremod.client.gui.map;
 
+import com.minecolonies.coremod.colony.ColonyView;
+import java.util.Objects;
+import java.util.Set;
+import com.minecolonies.api.client.render.modeltype.ModModelTypes;
 import com.ldtteam.blockui.BOScreen;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.PaneBuilders;
@@ -8,7 +12,6 @@ import com.ldtteam.blockui.controls.Image;
 import com.ldtteam.blockui.controls.ItemIcon;
 import com.ldtteam.blockui.controls.Text;
 import com.ldtteam.blockui.views.View;
-import com.ldtteam.blockui.views.ZoomDragView;
 import com.ldtteam.structurize.util.LanguageHandler;
 import com.minecolonies.api.client.render.modeltype.ISimpleModelType;
 import com.minecolonies.api.client.render.modeltype.registry.IModelTypeRegistry;
@@ -51,372 +54,325 @@ public class WindowColonyMap extends AbstractWindowSkeleton
      */
     private static final double COLONY_DETAIL_SCALE = 0.3;
 
-    /**
-     * List of known colonies
-     */
-    private static List<ColonyListMessage.ColonyInfo> colonies = new ArrayList<>();
+    private record CitizenIcon(View pane, String name, String job, ResourceLocation texture, ResourceLocation interaction) {}
+    private record BuildingIcon(ItemIcon pane, int level, Set<Integer> assigned) {}
 
-    /**
-     * The position of the looker
-     */
     private final BlockPos playerPos;
+    private final ZoomDragMap dragView = new ZoomDragMap();
+    private final BuildingTownHall.View building;
+    private final Map<ICitizenDataView, CitizenIcon> citizens = new HashMap<>();
+    private final Map<IBuildingView, BuildingIcon> buildings = new HashMap<>();
+    private final List<View> colonyImages = new ArrayList<>();
+    private final List<MinecraftMap> maps = new ArrayList<>();
+    private final Image center = new Image();
+    private final DecimalFormat scaleFormat = new DecimalFormat("0.##");
 
-    /**
-     * The zoomable view
-     */
-    private final ZoomDragMap dragView;
+    private List<ColonyListMessage.ColonyInfo> colonies = List.of();
+    private List<MapItemSavedData> lastMaps;
+    private double currentScale;
+    private double units;
+    private long buildingRevision = -1;
 
-    /**
-     * Colony data beeing currently displayed
-     */
-    private Map<ICitizenDataView, Pane>             citizens       = new HashMap<>();
-    private Map<IBuildingView, ItemIcon>            buildings      = new HashMap<>();
-    private Map<ColonyListMessage.ColonyInfo, View> coloniesImages = new HashMap<>();
-    private List<MinecraftMap>                      maps           = new ArrayList<>();
-
-    /**
-     * building reference of the view
-     */
-    private IBuildingView building;
-
-    /**
-     * Scale formatting
-     */
-    private final DecimalFormat scaleformet = new DecimalFormat("##");
-
-    /**
-     * Scale of the map element
-     */
-    private double currentScale = 0;
-
-    /**
-     * Check if it has maps.
-     */
-    private boolean hasMaps = false;
-
-    /**
-     * Constructor for the skeleton class of the windows.
-     *
-     * @param building The building the info window is for.
-     */
     public WindowColonyMap(final IBuildingView building)
     {
         super(Constants.MOD_ID + WINDOW_RESOURCE);
-        this.building = building;
-        playerPos = new BlockPos(Minecraft.getInstance().player.blockPosition().getX(), 0, Minecraft.getInstance().player.blockPosition().getZ());
-        final ZoomDragView parent = findPaneOfTypeByID("dragView", ZoomDragView.class);
-        dragView = new ZoomDragMap();
+        this.building = (BuildingTownHall.View) building;
+        playerPos = mc.player.blockPosition();
+        final View parent = findPaneOfTypeByID("dragView", View.class);
         dragView.setSize(parent.getWidth(), parent.getHeight());
-        dragView.setPosition(parent.getX(), parent.getY());
-        dragView.enable();
-        dragView.setVisible(true);
-        dragView.setFocus();
-        dragView.setWindow(this);
         parent.addChild(dragView);
-        if (addMaps())
-        {
-            addCitizens(building.getColony());
-            addCenterPos();
-        }
+        center.setImage(new ResourceLocation(Constants.MOD_ID, "textures/gui/red_wax_home.png"), false);
+        center.setSize(16, 16);
+        dragView.addChild(center);
+        place(center, playerPos);
 
         registerButton(BUTTON_EXIT, () -> building.openGui(false));
-        registerButton(BUTTON_INVENTORY, this::inventoryClicked);
+        registerButton(BUTTON_INVENTORY, () -> Network.getNetwork().sendToServer(new OpenInventoryMessage(building)));
+    }
 
+    @Override
+    public void onOpened()
+    {
+        super.onOpened();
+        refreshMap();
         Network.getNetwork().sendToServer(new ColonyListMessage());
     }
 
-    /**
-     * Action when a button opening an inventory is clicked.
-     */
-    private void inventoryClicked()
-    {
-        Network.getNetwork().sendToServer(new OpenInventoryMessage(building));
-    }
-
-    /**
-     * Add the map. Return false if has no maps.
-     * @return true if so.
-     */
-    private boolean addMaps()
-    {
-        for (final MinecraftMap map : maps)
-        {
-            dragView.removeChild(map);
-            map.close();
-        }
-
-        maps.clear();
-
-        for (final MapItemSavedData mapData : ((BuildingTownHall.View) building).getMapDataList())
-        {
-            if (mapData.scale != 0)
-            {
-                continue;
-            }
-
-            hasMaps = true;
-
-            final MinecraftMap mapImage = new MinecraftMap();
-            mapImage.setPosition(worldPosToUIPos(new BlockPos(mapData.centerX - 64, 0, 0)).getX(), worldPosToUIPos(new BlockPos(0, 0, mapData.centerZ - 64)).getZ());
-            mapImage.setID("map" + mapData.centerX + "-" + mapData.centerZ);
-            mapImage.setMapData(mapData);
-            mapImage.setSize((int) (512*currentScale), (int) (512*currentScale));
-            dragView.addChildFirst(mapImage);
-            maps.add(mapImage);
-        }
-
-        findPaneByID("warning").setVisible(!hasMaps);
-        return hasMaps;
-    }
-
-    /**
-     * Set the known colonies with minimal info
-     *
-     * @param colonyInfo
-     */
+    /** Ignore late responses after closing the window or leaving the server. */
     public static void setColonies(final List<ColonyListMessage.ColonyInfo> colonyInfo)
     {
-        colonies = colonyInfo;
+        if (Minecraft.getInstance().screen instanceof BOScreen screen && screen.getWindow() instanceof WindowColonyMap map)
+        {
+            for (final View pane : map.colonyImages) map.removeIcon(pane);
+            map.colonyImages.clear();
+            map.colonies = List.copyOf(colonyInfo);
+            map.refreshColonies();
+        }
     }
 
     @Override
     public void onUpdate()
     {
         super.onUpdate();
+        refreshMap();
+    }
 
-        if (hasMaps)
+    private void refreshMap()
+    {
+        final IColonyView colony = building.getColony();
+        final List<MapItemSavedData> data = building.getMapDataList();
+        final boolean changed = data != lastMaps;
+        final boolean zoom = currentScale != dragView.getMapScale();
+        if (zoom)
         {
-            for (Map.Entry<ICitizenDataView, Pane> entry : citizens.entrySet())
+            currentScale = dragView.getMapScale();
+            units = 4 * currentScale / dragView.getScale();
+            findPaneOfTypeByID("scale", Text.class).setText(Component.literal(scaleFormat.format(1 / currentScale) + "x"));
+        }
+        if (changed || zoom)
+        {
+            layoutMaps(data, changed);
+            lastMaps = data;
+            refreshColonies();
+            if (maps.isEmpty() || currentScale < COLONY_DETAIL_SCALE)
             {
-                final EntityCitizen citizen = (EntityCitizen) building.getColony().getWorld().getEntity(entry.getKey().getEntityId());
-                if (citizen != null)
+                for (final CitizenIcon icon : citizens.values()) icon.pane.off();
+                for (final BuildingIcon icon : buildings.values()) icon.pane.off();
+                return;
+            }
+        }
+        if (maps.isEmpty() || currentScale < COLONY_DETAIL_SCALE) return;
+
+        final long revision = colony instanceof ColonyView view ? view.getPreviewRevision() : buildingRevision + 1;
+        if (zoom || changed || revision != buildingRevision)
+        {
+            refreshBuildings(colony);
+            buildingRevision = revision;
+        }
+        refreshCitizens(colony);
+    }
+
+    private void layoutMaps(final List<MapItemSavedData> data, final boolean changed)
+    {
+        int index = 0;
+        for (final MapItemSavedData map : data)
+        {
+            if (map.scale != 0 || !map.dimension.equals(mc.level.dimension())) continue;
+            if (index == maps.size())
+            {
+                final MinecraftMap tile = new MinecraftMap();
+                dragView.addChildFirst(tile);
+                maps.add(tile);
+            }
+            final MinecraftMap tile = maps.get(index++);
+            if (changed)
+            {
+                tile.setID("map" + map.centerX + "-" + map.centerZ);
+                tile.setMapData(map);
+            }
+            // Round shared edges only once so adjacent tiles stay contiguous at fractional zoom.
+            final int x = xAt(map.centerX - 64);
+            final int y = yAt(map.centerZ - 64);
+            tile.setPosition(x, y);
+            tile.setSize(xAt(map.centerX + 64) - x, yAt(map.centerZ + 64) - y);
+        }
+        while (maps.size() > index)
+        {
+            final MinecraftMap tile = maps.remove(maps.size() - 1);
+            dragView.removeChild(tile);
+            tile.close();
+        }
+        findPaneByID("warning").setVisible(maps.isEmpty());
+        center.setVisible(!maps.isEmpty());
+    }
+
+    private void refreshColonies()
+    {
+        if (maps.isEmpty() || currentScale >= COLONY_DETAIL_SCALE)
+        {
+            for (final View pane : colonyImages) pane.off();
+            return;
+        }
+        if (colonyImages.isEmpty())
+        {
+            for (final ColonyListMessage.ColonyInfo colonyInfo : colonies)
+            {
+                final View colonyPane = ColonySize.createViewForInfo(colonyInfo);
+                colonyPane.setID(colonyInfo.getId() + colonyInfo.getOwner());
+                dragView.addChild(colonyPane);
+                colonyImages.add(colonyPane);
+                PaneBuilders.tooltipBuilder().hoverPane(colonyPane)
+                  .append(Component.literal("Owner:" + colonyInfo.getOwner()))
+                  .appendNL(Component.literal("Coordinates: " + colonyInfo.getCenter().getX() + "X, " + colonyInfo.getCenter().getZ() + "Z"))
+                  .appendNL(Component.literal("Citizens: " + colonyInfo.getCitizencount()))
+                  .build();
+            }
+        }
+        for (int i = 0; i < colonyImages.size(); ++i)
+        {
+            final View pane = colonyImages.get(i);
+            place(pane, colonies.get(i).getCenter());
+            pane.on();
+        }
+    }
+
+    private void refreshBuildings(final IColonyView colony)
+    {
+        buildings.entrySet().removeIf(entry -> {
+            if (colony.getBuilding(entry.getKey().getID()) == entry.getKey()) return false;
+            removeIcon(entry.getValue().pane);
+            return true;
+        });
+        for (final IBuildingView view : colony.getBuildings())
+        {
+            final Set<Integer> assigned = view.getAllAssignedCitizens();
+            BuildingIcon icon = buildings.get(view);
+            if (icon == null || icon.level != view.getBuildingLevel() || !icon.assigned.equals(assigned))
+            {
+                if (icon != null) removeIcon(icon.pane);
+                icon = createBuildingIcon(view, assigned);
+                buildings.put(view, icon);
+            }
+            icon.pane.on();
+            place(icon.pane, view.getID());
+        }
+    }
+
+    private BuildingIcon createBuildingIcon(final IBuildingView buildingView, final Set<Integer> assigned)
+    {
+        final ItemIcon uiBuilding = new ItemIcon();
+
+        uiBuilding.setID(buildingView.getID().toShortString());
+        uiBuilding.setSize(11 + buildingView.getBuildingLevel(), 11 + buildingView.getBuildingLevel());
+        final ItemStack item = buildingView.getBuildingType().getBuildingBlock().asItem().getDefaultInstance();
+        uiBuilding.setItem(item);
+        dragView.addChild(uiBuilding);
+
+        AbstractTextBuilder.TooltipBuilder tooltip = PaneBuilders.tooltipBuilder();
+        tooltip.hoverPane(uiBuilding)
+          .append(BOScreen.getTooltipFromItem(mc, item).get(0)).append(Component.literal(" : " + buildingView.getBuildingLevel()))
+          .appendNL(Component.literal("Coordinates: " + buildingView.getID().getX() + "X, " + buildingView.getID().getZ() + "Z"))
+          .appendNL(Component.literal("Citizens: " + assigned.size()));
+
+        for (int id : assigned)
+        {
+            final ICitizenDataView dataView = building.getColony().getCitizen(id);
+            if (dataView != null)
+            {
+                tooltip.appendNL(Component.literal(dataView.getName()));
+            }
+        }
+        tooltip.build();
+
+        uiBuilding.setVisible(true);
+        return new BuildingIcon(uiBuilding, buildingView.getBuildingLevel(), assigned);
+    }
+
+    private void refreshCitizens(final IColonyView colony)
+    {
+        final var world = colony.getWorld();
+        final var residents = colony.getCitizens();
+        if (citizens.size() > 0)
+        {
+            final var iterator = citizens.entrySet().iterator();
+            while (iterator.hasNext())
+            {
+                final var entry = iterator.next();
+                if (residents.get(entry.getKey().getId()) != entry.getKey())
                 {
-                    entry.getValue().setPosition(worldPosToUIPos(citizen.blockPosition()).getX(), worldPosToUIPos(citizen.blockPosition()).getZ());
+                    removeIcon(entry.getValue().pane);
+                    iterator.remove();
                 }
             }
-
-            if (currentScale != dragView.getScale())
+        }
+        for (final ICitizenDataView data : residents.values())
+        {
+            CitizenIcon icon = citizens.get(data);
+            if (world == null || !(world.getEntity(data.getEntityId()) instanceof EntityCitizen citizen)
+                  || citizen.getCivilianID() != data.getId() || citizen.getCitizenColonyHandler().getColonyId() != colony.getID())
             {
-                currentScale = dragView.getScale();
-                updateScale();
+                if (icon != null) icon.pane.off();
+                continue;
             }
+            final ResourceLocation interaction = data.hasVisibleInteractions() ? data.getInteractionIcon() : null;
+            final ResourceLocation texture = citizen.getTexture();
+            if (icon == null || !Objects.equals(icon.interaction, interaction) || !Objects.equals(icon.texture, texture)
+                  || !Objects.equals(icon.job, data.getJob()) || !Objects.equals(icon.name, data.getName()))
+            {
+                if (icon != null) removeIcon(icon.pane);
+                icon = createCitizenIcon(data, citizen, texture, interaction);
+                citizens.put(data, icon);
+            }
+            icon.pane.on();
+            place(icon.pane, citizen.blockPosition());
         }
     }
 
-    /**
-     * Update elements to the new scaling factor
-     */
-    private void updateScale()
+    private CitizenIcon createCitizenIcon(final ICitizenDataView data, final EntityCitizen citizen,
+      final ResourceLocation texture, final ResourceLocation interaction)
     {
-        for (final ColonyListMessage.ColonyInfo info : colonies)
-        {
-            updateColonyInfoImage(info);
-        }
+        final View citizenView = new View();
 
-        for (final ColonyListMessage.ColonyInfo info : colonies)
-        {
-            updateColonyInfoImage(info);
-        }
-
-        for (final IBuildingView buildingView : building.getColony().getBuildings())
-        {
-            updateBuildingView(buildingView);
-        }
-
-        if (currentScale < COLONY_DETAIL_SCALE)
-        {
-            // Hide small icons
-            // show colony
-
-            for (Map.Entry<IBuildingView, ItemIcon> buildingEntry : buildings.entrySet())
-            {
-                buildingEntry.getValue().off();
-            }
-
-            for (Map.Entry<ICitizenDataView, Pane> citizenEntry : citizens.entrySet())
-            {
-                citizenEntry.getValue().off();
-            }
-        }
-        else
-        {
-            // Display small icons
-            for (Map.Entry<IBuildingView, ItemIcon> buildingEntry : buildings.entrySet())
-            {
-                buildingEntry.getValue().on();
-            }
-
-            for (Map.Entry<ICitizenDataView, Pane> citizenEntry : citizens.entrySet())
-            {
-                citizenEntry.getValue().on();
-            }
-
-            for (final Map.Entry<ColonyListMessage.ColonyInfo, View> colonyEntry : coloniesImages.entrySet())
-            {
-                colonyEntry.getValue().off();
-            }
-        }
-
-        addMaps();
-        findPaneOfTypeByID("scale", Text.class).setText(Component.literal(scaleformet.format(1 / currentScale) + "x"));
-    }
-
-    /**
-     * Adds a colony image for the given colony
-     *
-     * @param colonyInfo
-     */
-    private void updateColonyInfoImage(final ColonyListMessage.ColonyInfo colonyInfo)
-    {
-        View colonyPane = coloniesImages.get(colonyInfo);
-        if (colonyPane == null)
-        {
-            colonyPane = ColonySize.createViewForInfo(colonyInfo);
-            colonyPane.setID(colonyInfo.getId() + colonyInfo.getOwner());
-            dragView.addChild(colonyPane);
-            coloniesImages.put(colonyInfo, colonyPane);
-            PaneBuilders.tooltipBuilder().hoverPane(colonyPane)
-              .append(Component.literal("Owner:" + colonyInfo.getOwner()))
-              .appendNL(Component.literal("Coordinates: " + colonyInfo.getCenter().getX() + "X, " + colonyInfo.getCenter().getZ() + "Z"))
-              .appendNL(Component.literal("Citizens: " + colonyInfo.getCitizencount()))
-              .build();
-        }
-
-        if (currentScale < COLONY_DETAIL_SCALE)
-        {
-            colonyPane.setPosition(worldPosToUIPos(colonyInfo.getCenter()).getX() - colonyPane.getWidth() / 2,
-              worldPosToUIPos(colonyInfo.getCenter()).getZ() - colonyPane.getHeight() / 2);
-            colonyPane.on();
-        }
-        else
-        {
-            colonyPane.off();
-        }
-    }
-
-    /**
-     * Adds the central blob identifying the current position
-     */
-    private void addCenterPos()
-    {
         final Image citizenImage = new Image();
-        citizenImage.setImage(new ResourceLocation(Constants.MOD_ID, "textures/gui/red_wax_home.png"), false);
-        citizenImage.setSize(16, 16);
-        citizenImage.setPosition(worldPosToUIPos(playerPos).getX(), worldPosToUIPos(playerPos).getZ());
-        dragView.addChild(citizenImage);
-    }
+        final var type = IModelTypeRegistry.getInstance().getModelType(citizen.getModelType());
+        final var icon = type instanceof ISimpleModelType simple ? simple : (ISimpleModelType) ModModelTypes.SETTLER;
+        citizenImage.setImage(icon.getTextureIcon(citizen), false);
+        citizenImage.setSize(4, 4);
+        citizenView.addChild(citizenImage);
 
-    /**
-     * Generate a list of icons for the buildings
-     *
-     * @param buildingView
-     * @return
-     */
-    private void updateBuildingView(final IBuildingView buildingView)
-    {
-        ItemIcon uiBuilding = buildings.get(buildingView);
-        if (uiBuilding == null)
+        dragView.addChild(citizenView);
+        final AbstractTextBuilder.TooltipBuilder builder = PaneBuilders.tooltipBuilder().hoverPane(citizenView).paragraphBreak().append(citizen.getDisplayName());
+        if (!data.getJob().isEmpty())
         {
-            uiBuilding = new ItemIcon();
-
-            uiBuilding.setID(buildingView.getID().toShortString());
-            uiBuilding.setSize(11 + buildingView.getBuildingLevel(), 11 + buildingView.getBuildingLevel());
-            final ItemStack item = buildingView.getBuildingType().getBuildingBlock().asItem().getDefaultInstance();
-            uiBuilding.setItem(item);
-            dragView.addChild(uiBuilding);
-
-            AbstractTextBuilder.TooltipBuilder tooltip = PaneBuilders.tooltipBuilder();
-            tooltip.hoverPane(uiBuilding)
-              .append(BOScreen.getTooltipFromItem(mc, item).get(0)).append(Component.literal(" : " + buildingView.getBuildingLevel()))
-              .appendNL(Component.literal("Coordinates: " + buildingView.getID().getX() + "X, " + buildingView.getID().getZ() + "Z"))
-              .appendNL(Component.literal("Citizens: " + buildingView.getAllAssignedCitizens().size()));
-
-            for (int id : buildingView.getAllAssignedCitizens())
-            {
-                final ICitizenDataView dataView = building.getColony().getCitizen(id);
-                if (dataView != null)
-                {
-                    tooltip.appendNL(Component.literal(dataView.getName()));
-                }
-            }
-            tooltip.build();
-
-            uiBuilding.setVisible(true);
-
-            // This branch creates the first icon; there is no previous child to remove.
-            this.buildings.put(buildingView, uiBuilding);
+            citizenImage.setSize(8, 8);
+            builder.newLine().append(Component.translatable("com.minecolonies.coremod.gui.citizen.job.label", LanguageHandler.format(data.getJob())));
         }
+        builder.color(COLOR_TEXT_FULFILLED).build();
+        citizenView.setSize(citizenImage.getWidth(), citizenImage.getHeight());
 
-        uiBuilding.setPosition(worldPosToUIPos(buildingView.getID()).getX(), worldPosToUIPos(buildingView.getID()).getZ());
-    }
-
-    /**
-     * Adds all citizen icons
-     *
-     * @param colony
-     */
-    private void addCitizens(final IColonyView colony)
-    {
-        for (final ICitizenDataView data : colony.getCitizens().values())
+        if (interaction != null)
         {
-            final EntityCitizen citizen = (EntityCitizen) colony.getWorld().getEntity(data.getEntityId());
-            if (citizen != null)
-            {
-                final View citizenView = new View();
-                citizenView.setPosition(worldPosToUIPos(citizen.blockPosition()).getX(), worldPosToUIPos(citizen.blockPosition()).getZ());
-
-                final Image citizenImage = new Image();
-                citizenImage.setImage(((ISimpleModelType) IModelTypeRegistry.getInstance().getModelType(citizen.getModelType())).getTextureIcon(citizen), false);
-                citizenImage.setSize(4, 4);
-                citizenView.addChild(citizenImage);
-
-                dragView.addChild(citizenView);
-                final AbstractTextBuilder.TooltipBuilder builder = PaneBuilders.tooltipBuilder().hoverPane(citizenView).paragraphBreak().append(citizen.getDisplayName());
-                if (!data.getJob().isEmpty())
-                {
-                    citizenImage.setSize(8, 8);
-                    builder.newLine().append(Component.translatable("com.minecolonies.coremod.gui.citizen.job.label", LanguageHandler.format(data.getJob())));
-                }
-                builder.color(COLOR_TEXT_FULFILLED).build();
-                citizenView.setSize(citizenImage.getWidth(), citizenImage.getHeight());
-
-                if (data.hasVisibleInteractions())
-                {
-                    final Image interactionImage = new Image();
-                    interactionImage.setImage(data.getInteractionIcon(), false);
-                    interactionImage.setSize(6, 6);
-                    citizenImage.setPosition(5, 0);
-                    citizenView.addChild(interactionImage);
-                    citizenView.setSize(citizenView.getWidth() + 6, citizenView.getHeight() + 6);
-                }
-
-                final Pane previous = citizens.put(data, citizenView);
-                if (previous != null)
-                {
-                    dragView.removeChild(previous);
-                }
-            }
+            final Image interactionImage = new Image();
+            interactionImage.setImage(interaction, false);
+            interactionImage.setSize(6, 6);
+            citizenImage.setPosition(5, 0);
+            citizenView.addChild(interactionImage);
+            citizenView.setSize(citizenView.getWidth() + 6, citizenView.getHeight() + 6);
         }
+        return new CitizenIcon(citizenView, data.getName(), data.getJob(), texture, interaction);
     }
 
-    /**
-     * Scales the world pos to the UI pos, current scales positions which are farther out to display closer so you get a decent overview of nearby colonies which can be quite far away
-     *
-     * @param worldPos
-     * @return
-     */
-    private BlockPos worldPosToUIPos(final BlockPos worldPos)
+    private void removeIcon(final Pane pane)
     {
-        return BlockPos.containing(
-          dragView.getWidth() / 2.0 - ((playerPos.getX() - worldPos.getX()) * 4 / Math.max(1, Math.log(Math.abs(playerPos.getX() - worldPos.getX()) / 1000f))) * currentScale,
-          0,
-          dragView.getHeight() / 2.0 - ((playerPos.getZ() - worldPos.getZ()) * 4 / Math.max(1, Math.log(Math.abs(playerPos.getZ() - worldPos.getZ()) / 1000f))) * currentScale);
+        pane.setHoverPane(null);
+        dragView.removeChild(pane);
+    }
+
+    private void place(final Pane pane, final BlockPos pos)
+    {
+        pane.setPosition(xAt(pos.getX()) - pane.getWidth() / 2, yAt(pos.getZ()) - pane.getHeight() / 2);
+    }
+
+    private int xAt(final int x)
+    {
+        return dragView.getWidth() / 2 + (int) Math.round((x - playerPos.getX()) * units);
+    }
+
+    private int yAt(final int z)
+    {
+        return dragView.getHeight() / 2 + (int) Math.round((z - playerPos.getZ()) * units);
     }
 
     @Override
     public void onClosed()
     {
         super.onClosed();
-        maps.forEach(MinecraftMap::close);
+        for (final MinecraftMap tile : maps)
+        {
+            dragView.removeChild(tile);
+            tile.close();
+        }
+        maps.clear();
+        lastMaps = null;
     }
 }

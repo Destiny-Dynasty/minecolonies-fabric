@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.tileentities.TileEntityRack;
 import com.google.common.collect.ImmutableList;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.MinecoloniesAPIProxy;
@@ -10,7 +12,6 @@ import com.minecolonies.api.colony.buildings.workerbuildings.ITownHallView;
 import com.minecolonies.api.colony.colonyEvents.descriptions.IColonyEventDescription;
 import com.minecolonies.api.colony.colonyEvents.registry.ColonyEventDescriptionTypeRegistryEntry;
 import com.minecolonies.api.colony.permissions.PermissionEvent;
-import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.coremod.client.gui.townhall.WindowMainPage;
@@ -119,34 +120,36 @@ public class BuildingTownHall extends AbstractBuilding implements ITownHall
             event.serialize(buf);
         }
 
-        final List<ItemStack> maps = new ArrayList<>();
-        for (final ItemStack stack : InventoryUtils.getBuildingInventory(this))
-        {
-            if (!stack.isEmpty() && stack.getItem() == Items.FILLED_MAP)
-            {
-                maps.add(stack);
-            }
-        }
+        writeMaps(buf);
+    }
 
+    private void writeMaps(final FriendlyByteBuf buf)
+    {
+        // Includes the town hall itself. Do not load a chunk for a closed or distant rack.
         final Level level = colony.getWorld();
-
-        int validMapCount = 0;
-        for (final ItemStack stack : maps)
+        Map<Integer, MapItemSavedData> maps = null;
+        for (final BlockPos pos : getContainerSnapshot())
         {
-            if(MapItem.getSavedData(stack, level) != null)
+            if (!WorldUtil.isBlockLoaded(level, pos) || !(level.getBlockEntity(pos) instanceof TileEntityRack rack) || rack.isEmpty()) continue;
+            // Scan physical slots, not the combined inventory or item keys that may group different map tags.
+            final var inventory = rack.getInventory();
+            for (int slot = 0; slot < inventory.getSlots(); ++slot)
             {
-                validMapCount++;
+                final ItemStack stack = inventory.getStackInSlot(slot);
+                if (!stack.is(Items.FILLED_MAP)) continue;
+                final Integer id = MapItem.getMapId(stack);
+                if (id == null || (maps != null && maps.containsKey(id))) continue;
+                final MapItemSavedData map = MapItem.getSavedData(id, level);
+                if (map == null || map.scale != 0 || !level.dimension().equals(map.dimension)) continue;
+                if (maps == null) maps = new LinkedHashMap<>();
+                maps.put(id, map);
             }
         }
 
-        buf.writeInt(validMapCount);
-        for (final ItemStack stack : maps)
+        buf.writeInt(maps == null ? 0 : maps.size());
+        if (maps != null)
         {
-            final MapItemSavedData mapData = MapItem.getSavedData(stack, level);
-            if(mapData != null)
-            {
-                buf.writeNbt(mapData.save(new CompoundTag()));
-            }
+            for (final MapItemSavedData map : maps.values()) buf.writeNbt(map.save(new CompoundTag()));
         }
     }
 
@@ -200,7 +203,7 @@ public class BuildingTownHall extends AbstractBuilding implements ITownHall
         /**
          * List of mapdata.
          */
-        private List<MapItemSavedData> mapDataList = new ArrayList<>();
+        private List<MapItemSavedData> mapDataList = List.of();
 
         /**
          * Instantiates the view of the building.
@@ -252,12 +255,14 @@ public class BuildingTownHall extends AbstractBuilding implements ITownHall
             colonyEvents = ImmutableList.copyOf(tempEvents);
 
             final int size = buf.readInt();
-            mapDataList.clear();
+            final List<MapItemSavedData> maps = new ArrayList<>();
             for (int i = 0; i < size; i++)
             {
-                final MapItemSavedData mapData = MapItemSavedData.load(buf.readNbt());
-                mapDataList.add(mapData);
+                final CompoundTag tag = buf.readNbt();
+                if (tag != null) maps.add(MapItemSavedData.load(tag));
             }
+            // Observed by an open map window. Publish only after the entire packet has been decoded.
+            mapDataList = List.copyOf(maps);
         }
 
         @Override
