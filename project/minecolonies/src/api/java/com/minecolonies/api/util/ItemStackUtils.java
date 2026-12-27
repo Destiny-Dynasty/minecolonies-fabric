@@ -305,11 +305,7 @@ public final class ItemStackUtils
     @NotNull
     public static ItemStack getCraftingRemainingItem(@Nullable final ItemStack stack)
     {
-        if (isEmpty(stack) || !stack.getItem().hasCraftingRemainingItem())
-        {
-            return ItemStack.EMPTY;
-        }
-        return new ItemStack(stack.getItem().getCraftingRemainingItem());
+        return isEmpty(stack) ? ItemStack.EMPTY : stack.getRecipeRemainder();
     }
 
     public static boolean isNotEmpty(@Nullable final ItemStack stack)
@@ -1143,4 +1139,3 @@ public final class ItemStackUtils
         return allItems.stream().map(ItemStorage::getItemStack).collect(Collectors.toSet());
     }
 }
-

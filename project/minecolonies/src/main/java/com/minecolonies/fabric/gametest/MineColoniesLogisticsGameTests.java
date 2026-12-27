@@ -271,6 +271,16 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
     public void consumedBucketsReturnEmptyAndOverflowIsPreserved(final GameTestHelper helper)
     {
         final var inventory = new ItemStackHandler(1);
+        for (final var tool : List.of(com.ldtteam.structurize.items.ModItems.buildTool.get(), com.ldtteam.structurize.items.ModItems.shapeTool.get()))
+        {
+            final ItemStack selected = new ItemStack(tool);
+            selected.getOrCreateTag().putString("selection", "test");
+            final ItemStack remaining = com.minecolonies.api.util.ItemStackUtils.getCraftingRemainingItem(selected);
+            helper.assertTrue(ItemStack.matches(selected, remaining) && selected.getTag() != remaining.getTag(), "Worker lost the tool selection");
+            inventory.setStackInSlot(0, selected.copy());
+            com.ldtteam.structurize.util.InventoryUtils.consumeStack(selected, inventory);
+            helper.assertTrue(ItemStack.matches(selected, inventory.getStackInSlot(0)), "Placement lost the reusable tool");
+        }
         inventory.setStackInSlot(0, new ItemStack(Items.WATER_BUCKET));
         com.ldtteam.structurize.util.InventoryUtils.consumeStack(new ItemStack(Items.WATER_BUCKET), inventory);
         helper.assertTrue(inventory.getStackInSlot(0).is(Items.BUCKET), "Placed water returned a full bucket");

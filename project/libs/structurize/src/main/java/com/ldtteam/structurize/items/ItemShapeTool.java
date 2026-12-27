@@ -1,10 +1,8 @@
 package com.ldtteam.structurize.items;
 
 import com.ldtteam.structurize.Structurize;
-import com.ldtteam.structurize.api.util.ItemStackUtils;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.InteractionResult;
@@ -34,7 +32,7 @@ public class ItemShapeTool extends AbstractItemStructurize
         return InteractionResult.SUCCESS;
     }
 
-        @Override
+    @Override
     public InteractionResultHolder<ItemStack> use(final Level worldIn, final Player playerIn, final InteractionHand hand)
     {
         final ItemStack stack = playerIn.getItemInHand(hand);
@@ -47,11 +45,10 @@ public class ItemShapeTool extends AbstractItemStructurize
         return new InteractionResultHolder<>(InteractionResult.SUCCESS, stack);
     }
 
-
+    /** Fabric asks for the remainder of the actual stack. This tool has no static remainder item. */
     @Override
-    public boolean hasCraftingRemainingItem()
+    public ItemStack getRecipeRemainder(final ItemStack stack)
     {
-        //we want to return the shape tool when use for crafting
-        return true;
+        return stack.copyWithCount(1);
     }
 }

@@ -100,7 +100,10 @@ public class BuildingCook extends AbstractBuilding
     {
         super(c, l);
         keepX.put(this::isAllowedFood, new Tuple<>(STACKSIZE, true));
-        keepX.put(stack -> !ItemStackUtils.isEmpty(ItemStackUtils.getCraftingRemainingItem(stack)) && !ItemStackUtils.getCraftingRemainingItem(stack).getItem().equals(Items.BUCKET), new Tuple<>(STACKSIZE, false));
+        keepX.put(stack -> {
+            final ItemStack remainder = ItemStackUtils.getCraftingRemainingItem(stack);
+            return !remainder.isEmpty() && !remainder.is(Items.BUCKET);
+        }, new Tuple<>(STACKSIZE, false));
     }
 
     /**

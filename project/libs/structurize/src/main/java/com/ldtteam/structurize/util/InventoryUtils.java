@@ -103,11 +103,11 @@ public class InventoryUtils
                 final ItemStack taken = inventory.extractItem(slot, remaining, false);
                 if (taken.isEmpty()) continue;
                 remaining -= taken.getCount();
-                final var container = taken.getItem().getCraftingRemainingItem();
-                if (container != null)
+                final ItemStack container = taken.getRecipeRemainder();
+                if (!container.isEmpty())
                 {
                     if (returns == null) returns = new ArrayList<>();
-                    returns.add(new ItemStack(container, taken.getCount()));
+                    returns.add(taken.getCount() == 1 ? container : container.copyWithCount(container.getCount() * taken.getCount()));
                 }
             }
         }

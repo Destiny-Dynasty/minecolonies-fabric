@@ -1,5 +1,10 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.inventory.TransientCraftingContainer;
+import net.minecraft.world.inventory.ResultSlot;
+import net.minecraft.world.inventory.ResultContainer;
 import com.minecolonies.api.inventory.InventoryCitizen;
 import com.minecolonies.api.tileentities.TileEntityGrave;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -466,6 +471,45 @@ public final class MineColoniesGameTests implements FabricGameTest
 
     public MineColoniesGameTests()
     {
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_fabric_remainders")
+    public void craftedHutsReturnOneUnmodifiedBuildTool(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final var player = helper.makeMockServerPlayerInLevel();
+        final var tool = com.ldtteam.structurize.items.ModItems.buildTool.get();
+        int recipes = 0;
+        for (final var recipe : level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING))
+        {
+            if (!(recipe instanceof ShapedRecipe shaped) || !"minecolonies".equals(shaped.getId().getNamespace())) continue;
+            final var inputs = shaped.getIngredients();
+            final var grid = new TransientCraftingContainer(new OpeningDataMenu(0, 0), 3, 3);
+            int slot = -1;
+            for (int i = 0; i < inputs.size(); ++i)
+            {
+                final var options = inputs.get(i).getItems();
+                if (options.length == 0) continue;
+                final int cell = i % shaped.getWidth() + (i / shaped.getWidth()) * 3;
+                if (options[0].is(tool)) slot = cell;
+                grid.setItem(cell, options[0].copyWithCount(1));
+            }
+            if (slot < 0) continue;
+            ++recipes;
+            final ItemStack input = grid.getItem(slot);
+            input.getOrCreateTag().putString("fixture", shaped.getId().toString());
+            final ItemStack original = input.copy();
+            helper.assertTrue(shaped.matches(grid, level), "Cannot craft " + shaped.getId());
+            final ItemStack output = shaped.assemble(grid, level.registryAccess());
+            final ItemStack leftover = shaped.getRemainingItems(grid).get(slot);
+            helper.assertTrue(!output.isEmpty() && leftover != input && leftover.getTag() != input.getTag()
+              && ItemStack.matches(leftover, original) && ItemStack.matches(input, original), "Bad tool remainder for " + shaped.getId());
+            new ResultSlot(player, grid, new ResultContainer(), 0, 0, 0).onTake(player, output);
+            helper.assertTrue(ItemStack.matches(grid.getItem(slot), original) && player.getInventory().countItem(tool) == 0,
+              "Crafting dropped or duplicated the tool for " + shaped.getId());
+        }
+        helper.assertTrue(recipes == 63, "Unexpected number of build tool recipes: " + recipes);
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 200)
