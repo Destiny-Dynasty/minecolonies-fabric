@@ -27,7 +27,6 @@ import net.minecraft.world.level.block.Blocks;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -252,22 +251,22 @@ public class BuildingMiner extends AbstractBuildingStructureBuilder
     @Override
     public void searchWorkOrder()
     {
-        final ICitizenData citizen = getFirstModuleOccurance(WorkerBuildingModule.class).getFirstCitizen();
-        if (citizen == null)
+        final var module = getModuleMatching(WorkerBuildingModule.class, worker -> worker.getJobEntry() == ModJobs.miner.get());
+        final ICitizenData citizen = module == null ? null : module.getFirstCitizen();
+        if (citizen == null || citizen.isPaused() || !(citizen.getJob() instanceof JobMiner job) || job.hasWorkOrder()) return;
+        WorkOrderMiner best = null;
+        for (final var order : getColony().getWorkManager().getWorkOrders().values())
         {
-            return;
-        }
-
-        final List<WorkOrderMiner> list = getColony().getWorkManager().getOrderedList(WorkOrderMiner.class, getPosition());
-
-        for (final WorkOrderMiner wo : list)
-        {
-            if (this.getID().equals(wo.getMinerBuilding()))
+            if (order instanceof WorkOrderMiner mine && mine.belongsToMine(getID()) && (!mine.isClaimed() || mine.isClaimedBy(citizen))
+                  && (best == null || mine.getPriority() > best.getPriority()))
             {
-                citizen.getJob(JobMiner.class).setWorkOrder(wo);
-                wo.setClaimedBy(citizen);
-                return;
+                best = mine;
             }
+        }
+        if (best != null)
+        {
+            job.setWorkOrder(best);
+            best.setClaimedBy(citizen);
         }
     }
 

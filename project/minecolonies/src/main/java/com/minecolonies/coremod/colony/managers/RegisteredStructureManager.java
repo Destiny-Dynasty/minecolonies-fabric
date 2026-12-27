@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.api.colony.buildings.modules.IAssignsJob;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.coremod.colony.buildings.AbstractSchematicProvider;
 import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
@@ -86,6 +87,35 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
      */
     private final List<IWareHouse> wareHouses = new ArrayList<>();
 
+    // The first lookup after a staffing change indexes positive and negative answers for the whole colony.
+    private final Map<Class<? extends IAssignsJob>, Map<ICitizenData, IBuilding>> stations = new IdentityHashMap<>();
+
+    @Override
+    @Nullable
+    public IBuilding getWorkStation(final Class<? extends IAssignsJob> type, final ICitizenData citizen)
+    {
+        Map<ICitizenData, IBuilding> workers = stations.get(type);
+        if (workers == null)
+        {
+            workers = new IdentityHashMap<>();
+            for (final IBuilding station : buildings.values())
+            {
+                for (final IAssignsJob module : station.getModuleSnapshot(type))
+                {
+                    for (final ICitizenData member : module.getAssignmentSnapshot()) workers.putIfAbsent(member, station);
+                }
+            }
+            stations.put(type, workers);
+        }
+        return workers.get(citizen);
+    }
+
+    @Override
+    public void onWorkStationChanged(final Class<? extends IAssignsJob> type)
+    {
+        stations.remove(type);
+    }
+
     /**
      * The warehouse building position. Initially null.
      */
@@ -142,6 +172,7 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
         buildings = ImmutableMap.of();
         fields.clear();
         wareHouses.clear();
+        stations.clear();
         mysticalSites.clear();
         leisureSites = ImmutableList.of();
         townHall = null;
@@ -648,6 +679,7 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     public void removeBuilding(@NotNull final IBuilding building, final Set<ServerPlayer> subscribers)
     {
         if (buildings.get(building.getID()) != building) return;
+        stations.clear();
         ContainerUpdateHooks.track(building, false);
         final ImmutableMap.Builder<BlockPos, IBuilding> builder = new ImmutableMap.Builder<>();
         for (final IBuilding tbuilding : buildings.values())
@@ -837,6 +869,7 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
 
     private void onBuildingAdded(final IBuilding building)
     {
+        stations.clear();
         ContainerUpdateHooks.track(building, true);
 
         building.markDirty();

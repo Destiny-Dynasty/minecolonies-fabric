@@ -1322,6 +1322,59 @@ public final class MineColoniesGameTests implements FabricGameTest
         return new AssignedBuilder(colony, builder, citizen, job);
     }
 
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_builder_priority", timeoutTicks = 200)
+    public void busyManualAndPausedBuildersDoNotBlockJobs(final GameTestHelper helper)
+    {
+        final AssignedBuilder first = setupAssignedBuilder(helper);
+        final IColony colony = first.colony();
+        final var manager = colony.getWorkManager();
+        final var level = helper.getLevel();
+        final BlockPos pos = first.builder().getID().east(5);
+        level.setBlockAndUpdate(pos, ModBlocks.blockHutBuilder.defaultBlockState());
+        final TileEntityColonyBuilding hut = (TileEntityColonyBuilding) level.getBlockEntity(pos);
+        hut.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        hut.setBlueprintPath("fundamentals/builder1.blueprint");
+        hut.setSchematicName("builder1");
+        final BuildingBuilder second = (BuildingBuilder) colony.getBuildingManager().addNewBuilding(hut, level);
+        final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, pos.above());
+        helper.assertTrue(citizen != null && second.getFirstModuleOccurance(WorkerBuildingModule.class).assignCitizen(citizen),
+          "Could not assign the nearer builder");
+        final JobBuilder secondJob = citizen.getJob(JobBuilder.class);
+        citizen.setWorking(true);
+        first.citizen().setWorking(true);
+
+        final var order = WorkOrderBuilding.create(WorkOrderType.REPAIR, second);
+        manager.addWorkOrder(order, false);
+        helper.assertTrue(order.canBuild(first.citizen()) && order.canBuild(citizen), "Both builders must be able to repair the hut");
+        first.builder().searchWorkOrder();
+        helper.assertTrue(!first.job().hasWorkOrder(), "Skipped an available closer builder");
+        second.getSetting(BuildingBuilder.MODE).trigger();
+        helper.assertTrue(second.getManualMode(), "Could not activate manual assignment");
+        first.builder().searchWorkOrder();
+        helper.assertTrue(first.job().getWorkOrder() == order, "An idle manual builder blocked automatic repairs");
+        manager.removeWorkOrder(order);
+        first.job().setWorkOrder(null);
+        second.getSetting(BuildingBuilder.MODE).trigger();
+        citizen.setPaused(true);
+        final var repair = WorkOrderBuilding.create(WorkOrderType.REPAIR, second);
+        manager.addWorkOrder(repair, false);
+        first.builder().searchWorkOrder();
+        helper.assertTrue(first.job().getWorkOrder() == repair, "A paused builder blocked automatic repairs");
+        citizen.setPaused(false);
+        final var priority = WorkOrderBuilding.create(WorkOrderType.REMOVE, first.builder());
+        manager.addWorkOrder(priority, false);
+        first.builder().setWorkOrder(priority.getID());
+        first.builder().searchWorkOrder();
+        second.searchWorkOrder();
+        helper.assertTrue(first.job().getWorkOrder() == repair && priority.isClaimedBy(first.citizen()) && !secondJob.hasWorkOrder(),
+          "Reserving a second job replaced the active one or let another builder claim it");
+        manager.removeWorkOrder(repair);
+        first.job().setWorkOrder(null);
+        first.builder().searchWorkOrder();
+        helper.assertTrue(first.job().getWorkOrder() == priority, "Reserved job did not resume");
+        helper.succeed();
+    }
+
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_stale_plan", timeoutTicks = 200)
     public void obsoleteBlueprintCannotCancelNextOrder(final GameTestHelper helper)
     {
@@ -2808,8 +2861,11 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Deliveryman assignment did not create the deliveryman job");
 
         final CourierAssignmentModule couriers = warehouseBuilding.getFirstModuleOccurance(CourierAssignmentModule.class);
-        helper.assertTrue(couriers.assignCitizen(citizen),
-          "Warehouse courier module rejected the assigned deliveryman");
+        final JobDeliveryman stationJob = citizen.getJob(JobDeliveryman.class);
+        helper.assertTrue(stationJob.findWareHouse() == null && couriers.assignCitizen(citizen) && stationJob.findWareHouse() == warehouseBuilding,
+          "Warehouse courier module failed to invalidate the unassigned worker lookup");
+        helper.assertTrue(couriers.removeCitizen(citizen) && stationJob.findWareHouse() == null && couriers.assignCitizen(citizen)
+            && stationJob.findWareHouse() == warehouseBuilding, "A courier kept the previous warehouse after reattachment");
         helper.assertTrue(couriers.hasAssignedCitizen(citizen),
           "Warehouse courier module did not retain the assigned deliveryman");
         helper.assertTrue(((BuildingWareHouse) warehouseBuilding).canAccessWareHouse(citizen),
@@ -2852,6 +2908,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         final IBuilding secondOffice = colony.getBuildingManager().addNewBuilding(secondHut, level);
         final WorkerBuildingModule secondWork = secondOffice.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == ModJobs.delivery.get());
         final JobDeliveryman original = citizen.getJob(JobDeliveryman.class);
+        final var previousAI = original.getWorkerAI();
+        helper.assertTrue(previousAI != null, "Original worker AI missing");
         final var before = secondOffice.getAssignedCitizenSnapshot();
         final var first = original.getWorkBuilding();
         final var assignedBefore = first.getAssignedCitizenSnapshot();
@@ -2876,6 +2934,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             && assigned.getEntityData().get(AbstractEntityCitizen.DATA_JOB).equals(ModJobs.delivery.get().getKey().toString()),
           "A detached job sees the new AI, or the client sees a stale job");
         original.onRemoval();
+        for (int tick = 0; tick < 20; ++tick) previousAI.tick();
         helper.assertTrue(moved.getWorkerAI() == replacementAI && citizen.getJob() == moved && !courierWork.removeCitizen(citizen) && citizen.getJob() == moved,
           "A stale dismissal fired a new job");
         helper.assertTrue(secondWork.removeCitizen(citizen) && !secondWork.removeCitizen(citizen) && citizen.getJob() == null,
@@ -3472,6 +3531,17 @@ public final class MineColoniesGameTests implements FabricGameTest
         colony.getWorkManager().addWorkOrder(order, false);
         helper.assertTrue(order.getID() > 0, "Miner work order did not receive a persistent id");
         helper.assertTrue(order.canBeMadeBy(job), "Miner work order rejected the assigned miner job");
+        final WorkOrderMiner foreign = new WorkOrderMiner(
+          miner.getStructurePack(), "fundamentals/mine1.blueprint", "mine1", 0, minerPos.east(), false, minerPos.west());
+        foreign.setPriority(20);
+        colony.getWorkManager().addWorkOrder(foreign, false);
+        helper.assertTrue(!foreign.canBeMadeBy(job) && !foreign.isClaimed(),
+          "A miner accepted another mine's order");
+        final var quarry = new WorkOrderMiner(
+          miner.getStructurePack(), "fundamentals/mine1.blueprint", "mine1", 0, minerPos.below(2), false, miner.getID(), true);
+        quarry.setPriority(21);
+        colony.getWorkManager().addWorkOrder(quarry, false);
+        helper.assertTrue(!quarry.canBeMadeBy(job), "A miner accepted quarry work from the same hut");
 
         final EntityAIStructureMiner minerAI = job.getWorkerAI();
         helper.assertTrue(minerAI != null, "Miner assignment did not create the worker AI");
@@ -3483,8 +3553,10 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(job.hasWorkOrder() && job.getWorkOrder() == order,
           "Miner AI did not select the registered mine work order through its normal startup: state="
             + minerAI.getState());
-        helper.assertTrue(order.isClaimedBy(citizen),
-          "Miner did not persist the work-order claim for its citizen");
+        helper.assertTrue(order.isClaimedBy(citizen) && !foreign.isClaimed() && !quarry.isClaimed(),
+          "Miner claimed work from the wrong mine or quarry");
+        colony.getWorkManager().removeWorkOrder(foreign);
+        colony.getWorkManager().removeWorkOrder(quarry);
 
         final AbstractEntityCitizen minerCitizen = (AbstractEntityCitizen) citizen.getEntity().get();
         for (int slot = 0; slot < minerCitizen.getInventoryCitizen().getSlots(); slot++)
@@ -11149,12 +11221,18 @@ public final class MineColoniesGameTests implements FabricGameTest
         minerHut.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
         minerHut.setBlueprintPath("fundamentals/mine1.blueprint");
         minerHut.setSchematicName("mine1");
+        minerHut.setPositionedTags(new java.util.HashMap<>(Map.of(
+          BlockPos.ZERO, List.of("cobble"), new BlockPos(1, 0, 0), List.of("ladder"))));
         final IBuilding registered = colony.getBuildingManager().addNewBuilding(minerHut, level);
         helper.assertTrue(registered instanceof BuildingMiner,
           "C2S miner-level fixture registered the wrong building: " + registered);
         final BuildingMiner miner = (BuildingMiner) registered;
         final MinerLevelManagementModule levels = miner.getModule(BuildingModules.MINER_LEVELS);
         helper.assertTrue(levels != null, "C2S miner-level fixture did not register the level module");
+        levels.setCurrentLevel(-1);
+        levels.repairLevel(0);
+        helper.assertTrue(levels.getCurrentLevel() == null && levels.getActiveNode() == null, "An empty mine gained a phantom level");
+        for (int i = 0; i < 3; ++i) levels.addLevel(new MinerLevel(miner, level.getMinBuildHeight() + 20 - 6 * i, null));
         final CompoundTag before = new CompoundTag();
         levels.serializeNBT(before);
         helper.assertTrue(before.getInt("currentLevel") == 0,
@@ -11175,6 +11253,12 @@ public final class MineColoniesGameTests implements FabricGameTest
             levels.serializeNBT(after);
             helper.assertTrue(after.getInt("currentLevel") == 2,
               "MinerSetLevel message did not persist the selected level");
+            final var selected = levels.getCurrentLevel();
+            levels.setCurrentLevel(-1);
+            levels.setCurrentLevel(3);
+            levels.repairLevel(-1);
+            levels.repairLevel(3);
+            helper.assertTrue(selected != null && selected == levels.getCurrentLevel(), "Stale selections changed the active level");
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "MinerSetLevel envelope remained in the split-packet cache");
             helper.succeed();
@@ -11797,6 +11881,27 @@ public final class MineColoniesGameTests implements FabricGameTest
           "C2S quarry-hiring fixture did not register the quarry module");
         helper.assertTrue(quarryModule.getHiringMode() == HiringMode.DEFAULT,
           "C2S quarry-hiring fixture did not start in DEFAULT mode");
+        final BlockPos officePos = minerPos.east(5);
+        level.setBlockAndUpdate(officePos, ModBlocks.blockHutMiner.defaultBlockState());
+        final TileEntityColonyBuilding officeTile = (TileEntityColonyBuilding) level.getBlockEntity(officePos);
+        officeTile.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        officeTile.setBlueprintPath("fundamentals/mine1.blueprint");
+        officeTile.setSchematicName("mine1");
+        final BuildingMiner office = (BuildingMiner) colony.getBuildingManager().addNewBuilding(officeTile, level);
+        final ICitizenData quarrier = colony.getCitizenManager().spawnOrCreateCitizen(null, level, officePos.above());
+        helper.assertTrue(quarrier != null && !quarryModule.assignCitizen(quarrier)
+            && office.getModule(BuildingModules.QUARRIER_WORK).assignCitizen(quarrier), "Quarry accepted an untrained citizen or rejected a worker");
+        final var job = quarrier.getJob(com.minecolonies.coremod.colony.jobs.JobQuarrier.class);
+        helper.assertTrue(job != null && job.findQuarry() == null && quarryModule.assignCitizen(quarrier) && job.findQuarry() == registered,
+          "Quarry assignment did not invalidate a prior lookup");
+        final var saved = new net.minecraft.nbt.CompoundTag();
+        quarryModule.serializeNBT(saved);
+        helper.assertTrue(quarryModule.removeCitizen(quarrier) && job.findQuarry() == null, "Quarrier kept a detached station");
+        final BlockPos cursor = new BlockPos(1, 2, 1);
+        office.setProgressPos(cursor, BuildingStructureHandler.Stage.BUILD_SOLID);
+        quarryModule.deserializeNBT(saved);
+        helper.assertTrue(job.findQuarry() == registered && office.getProgress() != null && cursor.equals(office.getProgress().getA()),
+          "Quarry restoration lost its assignment or mining progress");
         ChunkDataHelper.staticClaimInRange(colony.getID(), true, townHall, 4, level, true);
 
         final MinecraftServer server = level.getServer();

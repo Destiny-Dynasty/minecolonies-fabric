@@ -140,8 +140,9 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
             }
 
             final Tuple<String, String> shaft = getShaftPath(quarry);
-            final WorkOrderMiner wo = new WorkOrderMiner(quarry.getStructurePack(), shaft.getA(), shaft.getB(), quarry.getRotation(), quarry.getPosition().below(2), false, building.getPosition());
+            final WorkOrderMiner wo = new WorkOrderMiner(quarry.getStructurePack(), shaft.getA(), shaft.getB(), quarry.getRotation(), quarry.getPosition().below(2), false, building.getPosition(), true);
             building.getColony().getWorkManager().addWorkOrder(wo, false);
+            wo.setClaimedBy(worker.getCitizenData());
             job.setWorkOrder(wo);
         }
 
@@ -183,8 +184,8 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
                     {
                         path = path.substring(0, path.lastIndexOf('/') + 1) + tag.substring(6);
                     }
+                    break;
                 }
-                break;
             }
 
             if (!path.endsWith(".blueprint"))
@@ -256,12 +257,10 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
 
         //Fill workFrom with the position from where the builder should build.
         //also ensure we are at that position.
-        final BlockPos progress = getProgressPos() == null ? NULL_POS : getProgressPos().getA();
+        final var savedProgress = getProgressPos();
+        final BlockPos progress = savedProgress == null ? NULL_POS : savedProgress.getA();
         final BlockPos worldPos = structurePlacer.getB().getProgressPosInWorld(progress);
-        if (getProgressPos() != null)
-        {
-            structurePlacer.getB().setStage(getProgressPos().getB());
-        }
+        if (savedProgress != null) structurePlacer.getB().setStage(savedProgress.getB());
 
         if (!progress.equals(NULL_POS) && !limitReached && (blockToMine == null ? !walkToConstructionSite(worldPos) : !walkToConstructionSite(blockToMine)))
         {
@@ -525,21 +524,25 @@ public class EntityAIQuarrier extends AbstractEntityAIStructureWithWorkOrder<Job
     @Override
     protected boolean checkIfCanceled()
     {
-        if (job.findQuarry() == null)
+        final IBuilding quarry = job.findQuarry();
+        if (quarry == null)
         {
             worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(QUARRY_MINER_NO_QUARRY), ChatPriority.BLOCKING));
             return true;
         }
-        else if (job.findQuarry().getFirstModuleOccurance(QuarryModule.class).isFinished())
+        else if (quarry.getFirstModuleOccurance(QuarryModule.class).isFinished())
         {
             worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(QUARRY_MINER_FINISHED_QUARRY), ChatPriority.BLOCKING));
             return true;
         }
-        else if(job.getWorkOrder() != null && !job.getWorkOrder().getLocation().equals(job.findQuarry().getPosition().below(2)))
+        final IWorkOrder order = job.getWorkOrder();
+        if (order != null && (!order.canBeMadeBy(job) || !order.getLocation().equals(quarry.getPosition().below(2))))
         {
-            blockToMine = null;
-            job.complete();
-            building.setProgressPos(null, null);
+            if (order.canBeMadeBy(job)) building.getColony().getWorkManager().removeWorkOrder(order);
+            job.setWorkOrder(null);
+            job.setBlueprint(null);
+            resetCurrentStructure();
+            building.cancelAllRequestsOfCitizen(worker.getCitizenData());
             return true;
         }
         return super.checkIfCanceled();

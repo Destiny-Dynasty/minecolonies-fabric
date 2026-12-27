@@ -310,7 +310,7 @@ public final class ColonyView implements IColonyView
 
         final Set<Block> freeBlocks = colony.getFreeBlocks();
         final Set<BlockPos> freePos = colony.getFreePositions();
-        final Map<BlockPos, BlockState> waypoints = colony.getWayPoints();
+        final Map<BlockPos, BlockState> waypoints = colony.getWayPointSnapshot();
 
         buf.writeInt(freeBlocks.size());
         for (final Block block : freeBlocks)

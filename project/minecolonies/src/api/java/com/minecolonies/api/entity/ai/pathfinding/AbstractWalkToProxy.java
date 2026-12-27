@@ -1,5 +1,6 @@
 package com.minecolonies.api.entity.ai.pathfinding;
 
+import java.util.ArrayDeque;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.EntityUtils;
 import net.minecraft.world.entity.Mob;
@@ -38,7 +39,7 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
     /**
      * List of proxies the entity has to follow.
      */
-    private final List<BlockPos> proxyList = new ArrayList<>();
+    private final ArrayDeque<BlockPos> proxyList = new ArrayDeque<>(2);
 
     /**
      * The current proxy the citizen paths to.
@@ -85,10 +86,10 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
         if (!target.equals(this.target))
         {
             this.resetProxyList();
-            this.target = target;
+            this.target = target.immutable();
         }
 
-        final BlockPos pos = BlockPos.containing(entity.getX(), entity.getY(), entity.getZ());
+        final BlockPos pos = entity.blockPosition();
         final double distanceToPath = careAboutY()
                                         ? BlockPosUtil.getDistanceSquared(pos, target) : BlockPosUtil.getDistanceSquared2D(pos, target);
 
@@ -114,9 +115,9 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
 
         final double distanceToProxy = BlockPosUtil.getDistanceSquared(pos, currentProxy);
         final double distanceToNextProxy = proxyList.isEmpty() ? BlockPosUtil.getDistanceSquared(pos, target)
-                                             : BlockPosUtil.getDistanceSquared(pos, proxyList.get(0));
+                                             : BlockPosUtil.getDistanceSquared(pos, proxyList.getFirst());
         final double distanceProxyNextProxy = proxyList.isEmpty() ? BlockPosUtil.getDistanceSquared(currentProxy, target)
-                                                : BlockPosUtil.getDistanceSquared(currentProxy, proxyList.get(0));
+                                                : BlockPosUtil.getDistanceSquared(currentProxy, proxyList.getFirst());
 
         if (distanceToProxy < MIN_DISTANCE || distanceToNextProxy < distanceProxyNextProxy)
         {
@@ -126,8 +127,7 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
                 return takeTheDirectPath(target, range, onMove);
             }
 
-            currentProxy = proxyList.get(0);
-            proxyList.remove(0);
+            currentProxy = proxyList.removeFirst();
         }
 
         if (currentProxy != null && !isLivingAtSiteWithMove(entity, currentProxy.getX(), currentProxy.getY(), currentProxy.getZ(), PROXY_RANGE))
@@ -156,7 +156,7 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
      */
     public void addToProxyList(final BlockPos pos)
     {
-        proxyList.add(pos);
+        if (!pos.equals(proxyList.peekLast())) proxyList.addLast(pos.immutable());
     }
 
     /**
@@ -200,7 +200,6 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
     private boolean takeTheDirectPath(@NotNull final BlockPos target, final int range, final boolean onMove)
     {
         final boolean arrived;
-        final BlockPos pos = BlockPos.containing(entity.getX(), entity.getY(), entity.getZ());
 
         if (onMove)
         {
@@ -231,17 +230,15 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
     private BlockPos fillProxyList(@NotNull final BlockPos target, final double distanceToPath)
     {
         @Nullable BlockPos proxyPoint = getSpecializedProxy(target, distanceToPath);
-        final BlockPos pos = BlockPos.containing(entity.getX(), entity.getY(), entity.getZ());
+        final BlockPos pos = entity.blockPosition();
 
         if (proxyPoint == null)
         {
             proxyPoint = getProxy(target, pos, distanceToPath);
         }
 
-        if (!proxyList.isEmpty())
-        {
-            proxyList.remove(0);
-        }
+        // A mine entry may precede the queued underground waypoints.
+        if (proxyPoint.equals(proxyList.peekFirst())) proxyList.removeFirst();
 
         return proxyPoint;
     }
@@ -266,43 +263,39 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
     @NotNull
     protected BlockPos getProxy(@NotNull final BlockPos target, @NotNull final BlockPos position, final double distanceToPath)
     {
-        double weight = Double.MAX_VALUE;
-        BlockPos proxyPoint = null;
-        double distance = Double.MAX_VALUE;
-
-        for (final BlockPos wayPoint : getWayPoints())
+        final var waypoints = getWayPoints();
+        final boolean useHeight = careAboutY();
+        BlockPos origin = position;
+        double remaining = distanceToPath;
+        while (!waypoints.isEmpty())
         {
-            final double simpleDistance = careAboutY() ? BlockPosUtil.getDistanceSquared(position, wayPoint) : BlockPosUtil.getDistanceSquared2D(position, wayPoint);
-            final double targetDistance = careAboutY() ? BlockPosUtil.getDistanceSquared(wayPoint, target) : BlockPosUtil.getDistanceSquared2D(wayPoint, target);
-            final double currentWeight = simpleDistance * simpleDistance + targetDistance + targetDistance;
-            if (currentWeight < weight
-                  && targetDistance * 1.5 < distanceToPath
-                  && simpleDistance > MIN_DISTANCE
-                  && simpleDistance < distanceToPath
-                  && !proxyList.contains(wayPoint))
+            double bestWeight = Double.MAX_VALUE;
+            BlockPos best = null;
+            double nextDistance = 0;
+            for (final BlockPos point : waypoints)
             {
-                proxyPoint = wayPoint;
-                weight = currentWeight;
-                distance = targetDistance;
+                final double leg = useHeight ? BlockPosUtil.getDistanceSquared(origin, point) : BlockPosUtil.getDistanceSquared2D(origin, point);
+                if (leg <= MIN_DISTANCE || leg >= remaining || leg * leg >= bestWeight) continue;
+                final double toTarget = useHeight ? BlockPosUtil.getDistanceSquared(point, target) : BlockPosUtil.getDistanceSquared2D(point, target);
+                final double weight = leg * leg + toTarget + toTarget;
+                if (weight < bestWeight && toTarget * 1.5 < remaining && !proxyList.contains(point))
+                {
+                    bestWeight = weight;
+                    best = point;
+                    nextDistance = toTarget;
+                }
             }
+            if (best == null) break;
+            proxyList.addLast(best);
+            remaining = nextDistance;
+            origin = best;
         }
+        return firstProxyOr(target);
+    }
 
-        if (proxyList.contains(proxyPoint))
-        {
-            return target;
-        }
-
-        if (proxyPoint != null)
-        {
-            proxyList.add(proxyPoint);
-
-            getProxy(target, proxyPoint, distance);
-
-            return proxyList.get(0);
-        }
-
-        //No proxy point exists.
-        return target;
+    protected final BlockPos firstProxyOr(final BlockPos fallback)
+    {
+        return proxyList.isEmpty() ? fallback : proxyList.getFirst();
     }
 
     @Override
@@ -314,6 +307,7 @@ public abstract class AbstractWalkToProxy implements IWalkToProxy
     @Override
     public void reset()
     {
+        resetProxyList();
         this.target = null;
     }
 }

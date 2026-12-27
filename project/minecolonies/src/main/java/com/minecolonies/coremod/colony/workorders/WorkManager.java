@@ -46,6 +46,8 @@ public class WorkManager implements IWorkManager
      */
     private final        Colony                   colony;
     @NotNull
+    private static final Comparator<IWorkOrder> PRIORITY = Comparator.comparingInt(IWorkOrder::getPriority).reversed();
+
     private final        Map<Integer, IWorkOrder> workOrders      = new LinkedHashMap<>();
     private              int                      topWorkOrderId  = 0;
     /**
@@ -357,10 +359,13 @@ public class WorkManager implements IWorkManager
     @Override
     public <W extends IWorkOrder> List<W> getOrderedList(Class<W> type, BlockPos builder)
     {
-        return getOrderedList(type::isInstance, builder)
-          .stream()
-          .map(m -> (W) m)
-          .collect(Collectors.toList());
+        final List<W> ordered = new ArrayList<>();
+        for (final IWorkOrder order : workOrders.values())
+        {
+            if ((!order.isClaimed() || builder.equals(order.getClaimedBy())) && type.isInstance(order)) ordered.add(type.cast(order));
+        }
+        if (ordered.size() > 1) ordered.sort(PRIORITY);
+        return ordered;
     }
 
     /**
@@ -373,11 +378,13 @@ public class WorkManager implements IWorkManager
     @Override
     public List<IWorkOrder> getOrderedList(@NotNull Predicate<IWorkOrder> predicate, final BlockPos builder)
     {
-        return workOrders.values().stream()
-          .filter(o -> (!o.isClaimed() || o.getClaimedBy().equals(builder)))
-          .filter(predicate)
-          .sorted(Comparator.comparingInt(IWorkOrder::getPriority).reversed())
-          .collect(Collectors.toList());
+        final List<IWorkOrder> ordered = new ArrayList<>();
+        for (final IWorkOrder order : workOrders.values())
+        {
+            if ((!order.isClaimed() || builder.equals(order.getClaimedBy())) && predicate.test(order)) ordered.add(order);
+        }
+        if (ordered.size() > 1) ordered.sort(PRIORITY);
+        return ordered;
     }
 
     /**

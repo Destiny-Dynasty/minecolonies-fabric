@@ -835,15 +835,8 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
      */
     public IWareHouse findWareHouse()
     {
-        for (final IWareHouse building : getColony().getBuildingManager().getWareHouses())
-        {
-            if (building.getFirstModuleOccurance(CourierAssignmentModule.class).hasAssignedCitizen(getCitizen()))
-            {
-                return building;
-            }
-        }
-
-        return null;
+        final var station = getColony().getBuildingManager().getWorkStation(CourierAssignmentModule.class, getCitizen());
+        return station instanceof IWareHouse warehouse ? warehouse : null;
     }
 
     /**

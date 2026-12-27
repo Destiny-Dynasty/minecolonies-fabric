@@ -32,6 +32,7 @@ public class QuarryModule extends AbstractAssignedCitizenModule implements IAssi
      * If the quarry was finished.
      */
     private boolean isFinished = false;
+    private boolean restoring;
 
     /**
      * The height of the quarry.
@@ -48,26 +49,22 @@ public class QuarryModule extends AbstractAssignedCitizenModule implements IAssi
     }
 
     @Override
+    public boolean assignCitizen(final ICitizenData citizen)
+    {
+        return citizen != null && citizen.getJob() instanceof JobQuarrier job && job.findQuarry() == null && super.assignCitizen(citizen);
+    }
+
+    @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
-        // If we have no active worker, grab one from the Colony
-        if (!isFull() && (this.getHiringMode() == HiringMode.DEFAULT && !building.getColony().isManualHiring() || this.getHiringMode() == HiringMode.AUTO))
+        for (final ICitizenData data : getAssignmentSnapshot())
         {
-            for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
-            {
-                if (data.getJob() instanceof JobQuarrier && !hasAssignedCitizen(data) && ((JobQuarrier) data.getJob()).findQuarry() == null)
-                {
-                    assignCitizen(data);
-                }
-            }
+            if (!(data.getJob() instanceof JobQuarrier job) || job.findQuarry() != building) removeCitizen(data);
         }
-
-        for (final ICitizenData citizenData : getAssignmentSnapshot())
+        if (isFinished || isFull() || !(getHiringMode() == HiringMode.AUTO || getHiringMode() == HiringMode.DEFAULT && !colony.isManualHiring())) return;
+        for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
         {
-            if (!(citizenData.getJob() instanceof JobQuarrier))
-            {
-                removeCitizen(citizenData);
-            }
+            if (data.getJob() instanceof JobQuarrier && !hasAssignedCitizen(data) && assignCitizen(data) && isFull()) break;
         }
     }
 
@@ -81,14 +78,19 @@ public class QuarryModule extends AbstractAssignedCitizenModule implements IAssi
             compound = compound.getCompound(getModuleSerializationIdentifier());
         }
 
-        final int[] residentIds = compound.getIntArray(TAG_MINERS);
-        for (final int citizenId : residentIds)
+        // Building/job restoration order varies. Preserve the persisted mining cursor during reattachment.
+        restoring = true;
+        try
         {
-            final ICitizenData citizen = building.getColony().getCitizenManager().getCivilian(citizenId);
-            if (citizen != null)
+            for (final int id : compound.getIntArray(TAG_MINERS))
             {
-                assignCitizen(citizen);
+                final ICitizenData citizen = building.getColony().getCitizenManager().getCivilian(id);
+                if (citizen != null) super.assignCitizen(citizen);
             }
+        }
+        finally
+        {
+            restoring = false;
         }
         this.isFinished = compound.getBoolean(TAG_IS_FINISHED);
     }
@@ -113,19 +115,21 @@ public class QuarryModule extends AbstractAssignedCitizenModule implements IAssi
     @Override
     public void onRemoval(final ICitizenData citizen)
     {
-        resetProgress(citizen);
+        building.getColony().getBuildingManager().onWorkStationChanged(QuarryModule.class);
+        if (!restoring) resetProgress(citizen);
     }
 
     @Override
     public void onAssignment(final ICitizenData citizen)
     {
-        resetProgress(citizen);
+        building.getColony().getBuildingManager().onWorkStationChanged(QuarryModule.class);
+        if (!restoring) resetProgress(citizen);
     }
 
     private void resetProgress(final ICitizenData citizen)
     {
         final @Nullable IBuilding building = citizen.getWorkBuilding();
-        if (building instanceof BuildingMiner)
+        if (citizen.getJob() instanceof JobQuarrier && building instanceof BuildingMiner)
         {
             ((BuildingMiner) building).setProgressPos(null, null);
         }

@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.workorders;
 
+import com.minecolonies.coremod.colony.buildings.modules.QuarryModule;
+import com.minecolonies.coremod.colony.jobs.JobQuarrier;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.util.IOPool;
@@ -27,7 +29,9 @@ public class WorkOrderMiner extends AbstractWorkOrder
     /**
      * Position of the issuer of the order.
      */
+    private static final String TAG_QUARRY_ORDER = "quarryOrder";
     private BlockPos minerBuilding;
+    private boolean quarry;
 
     /**
      * Unused constructor for reflection.
@@ -57,40 +61,53 @@ public class WorkOrderMiner extends AbstractWorkOrder
       final boolean mirror,
       final BlockPos minerBuilding)
     {
+        this(packName, structureName, workOrderName, rotation, location, mirror, minerBuilding, false);
+    }
+
+    public WorkOrderMiner(final String packName, final String structureName, final String workOrderName, final int rotation,
+      final BlockPos location, final boolean mirror, final BlockPos minerBuilding, final boolean quarry)
+    {
         super(packName, structureName, workOrderName, WorkOrderType.BUILD, location, rotation, mirror, 0, 1);
+        this.quarry = quarry;
         this.minerBuilding = minerBuilding;
     }
 
     @Override
     public Future<Blueprint> getBlueprintFuture()
     {
-        return IOPool.submit(() ->
-        {
-            Blueprint blueprint = StructurePacks.getBlueprint(getStructurePack(), getStructurePath(), true);
-            if (blueprint == null)
-            {
-                // automatic fallback to default style
-                blueprint = StructurePacks.getBlueprint(STORAGE_STYLE, getStructurePath());
-                if (blueprint != null)
-                {
-                    packName = STORAGE_STYLE;
-                    changed = true;
-                }
-            }
-            return blueprint;
+        final String pack = getStructurePack();
+        final String path = getStructurePath();
+        return IOPool.submit(() -> {
+            final Blueprint blueprint = StructurePacks.getBlueprint(pack, path, true);
+            return blueprint == null && !STORAGE_STYLE.equals(pack) ? StructurePacks.getBlueprint(STORAGE_STYLE, path) : blueprint;
         });
+    }
+
+    /** Apply a fallback style only on the server thread after checking the live order. */
+    public void resolvedBlueprint(final Blueprint blueprint)
+    {
+        if (!STORAGE_STYLE.equals(packName) && STORAGE_STYLE.equals(blueprint.getPackName()))
+        {
+            packName = STORAGE_STYLE;
+            changed = true;
+        }
+    }
+
+    public boolean belongsToMine(final BlockPos position)
+    {
+        return !quarry && position.equals(minerBuilding);
     }
 
     @Override
     public boolean canBuild(@NotNull ICitizenData citizen)
     {
-        return this.minerBuilding.equals(citizen.getWorkBuilding().getID());
+        return citizen.getWorkBuilding() != null && citizen.getWorkBuilding().getID().equals(minerBuilding);
     }
 
     @Override
     public boolean canBeMadeBy(final IJob<?> job)
     {
-        return job instanceof JobMiner;
+        return (quarry ? job instanceof JobQuarrier : job instanceof JobMiner) && canBuild(job.getCitizen());
     }
 
     @Override
@@ -110,6 +127,16 @@ public class WorkOrderMiner extends AbstractWorkOrder
     {
         super.read(compound, manager);
         minerBuilding = BlockPosUtil.read(compound, TAG_POS);
+        if (compound.contains(TAG_QUARRY_ORDER))
+        {
+            quarry = compound.getBoolean(TAG_QUARRY_ORDER);
+        }
+        else
+        {
+            // Pre-1.0.23 shafts had no type marker and custom packs may name the file arbitrarily.
+            final var station = manager.getColony().getBuildingManager().getBuilding(getLocation().above(2));
+            quarry = station != null && station.hasModule(QuarryModule.class);
+        }
     }
 
     /**
@@ -122,6 +149,7 @@ public class WorkOrderMiner extends AbstractWorkOrder
     {
         super.write(compound);
         BlockPosUtil.write(compound, TAG_POS, minerBuilding);
+        compound.putBoolean(TAG_QUARRY_ORDER, quarry);
     }
 
     /**

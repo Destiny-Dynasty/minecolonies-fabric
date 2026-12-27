@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.miner;
 
+import java.util.concurrent.ThreadLocalRandom;
 import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.Vec2i;
@@ -29,15 +30,11 @@ public class Node
     private static final String TAG_PARENTX = "ParentX";
     private static final String TAG_PARENTZ = "ParentZ";
 
-    /**
-     * Random object.
-     */
-    private final Random random = new Random();
 
     /**
      * The distance to the center of the next node.
      */
-    private static final int DISTANCE_TO_NEXT_NODE = 7;
+    static final int DISTANCE_TO_NEXT_NODE = 7;
 
     /**
      * X position of the Node.
@@ -123,7 +120,15 @@ public class Node
             style = NodeType.BEND_RIGHT;
         }
 
-        final NodeStatus status = NodeStatus.valueOf(compound.getString(TAG_STATUS));
+        NodeStatus status;
+        try
+        {
+            status = NodeStatus.valueOf(compound.getString(TAG_STATUS));
+        }
+        catch (final IllegalArgumentException ignored)
+        {
+            status = NodeStatus.AVAILABLE;
+        }
 
         Vec2i parent = null;
         if (compound.contains(TAG_PARENTX))
@@ -316,33 +321,25 @@ public class Node
     @Nullable
     public Node getRandomNextNode(final MinerLevel level, final int step)
     {
-        if (step > 3)
+        Node current = this;
+        for (int depth = Math.max(0, step); current != null && depth <= 3; ++depth)
         {
-            return null;
+            final int first = ThreadLocalRandom.current().nextInt(4);
+            for (int i = 0; i < 4; ++i)
+            {
+                final Vec2i pos = switch ((first + i) & 3)
+                {
+                    case 0 -> current.getNorthNodeCenter();
+                    case 1 -> current.getSouthNodeCenter();
+                    case 2 -> current.getEastNodeCenter();
+                    default -> current.getWestNodeCenter();
+                };
+                final Node next = level.getOpenNode(pos);
+                if (next != null) return next;
+            }
+            current = level.getNode(current.getParent());
         }
-
-        final Node nextNode;
-        switch (random.nextInt(3))
-        {
-            case 0:
-                nextNode = level.getOpenNode(getNorthNodeCenter());
-                break;
-            case 1:
-                nextNode = level.getOpenNode(getSouthNodeCenter());
-                break;
-            case 2:
-                nextNode = level.getOpenNode(getEastNodeCenter());
-                break;
-            default:
-                nextNode = level.getOpenNode(getWestNodeCenter());
-        }
-
-        if (nextNode == null || nextNode.style == NodeType.SHAFT)
-        {
-            final Node parent = level.getOpenNode(getParent());
-            return parent == null ? null : parent.getRandomNextNode(level, step + 1);
-        }
-        return nextNode;
+        return null;
     }
 
     @Override
@@ -365,7 +362,7 @@ public class Node
     public int hashCode()
     {
 
-        return Objects.hash(x, z);
+        return 31 * x + z;
     }
 
     /**

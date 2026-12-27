@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.basic;
 
+import com.minecolonies.coremod.colony.workorders.WorkOrderMiner;
 import com.minecolonies.api.util.WorldUtil;
 import java.util.function.Consumer;
 import java.util.ArrayList;
@@ -127,7 +128,9 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                 handleSpecificCancelActions();
                 return;
             }
-            if (WorldUtil.isBlockLoaded(world, order.getLocation())) ready.accept(plan);
+            if (!WorldUtil.isBlockLoaded(world, order.getLocation())) return;
+            if (order instanceof WorkOrderMiner miner) miner.resolvedBlueprint(plan);
+            ready.accept(plan);
         };
         if (future == null) complete.accept(null);
         else ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(future, world, complete), () -> complete.accept(null));

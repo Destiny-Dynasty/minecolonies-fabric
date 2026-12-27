@@ -66,15 +66,7 @@ public class JobQuarrier extends AbstractJobStructure<EntityAIQuarrier, JobQuarr
      */
     public IBuilding findQuarry()
     {
-        for (final IBuilding building : getColony().getBuildingManager().getBuildings().values())
-        {
-            if (building.getBuildingType().getRegistryName().getPath().contains("quarry") && building.getFirstModuleOccurance(QuarryModule.class).hasAssignedCitizen(getCitizen()))
-            {
-                return building;
-            }
-        }
-
-        return null;
+        return getColony().getBuildingManager().getWorkStation(QuarryModule.class, getCitizen());
     }
 
     @Override

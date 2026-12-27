@@ -26,7 +26,6 @@ import net.minecraft.util.Tuple;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.List;
 
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_PURGED_MOBS;
 import static com.minecolonies.api.util.constant.ToolLevelConstants.TOOL_LEVEL_WOOD_OR_GOLD;
@@ -142,72 +141,63 @@ public class BuildingBuilder extends AbstractBuildingStructureBuilder
     public void searchWorkOrder()
     {
         final ICitizenData citizen = getFirstModuleOccurance(WorkerBuildingModule.class).getFirstCitizen();
-        if (citizen == null)
-        {
-            return;
-        }
+        if (citizen == null || citizen.isPaused() || !(citizen.getJob() instanceof JobBuilder job) || job.hasWorkOrder()) return;
 
-        final List<IWorkOrder> list = getColony().getWorkManager().getOrderedList(wo -> wo.canBeMadeBy(citizen.getJob()), getPosition());
-        list.sort((a, b) -> {
-            if (a.getWorkOrderType() == WorkOrderType.REMOVE)
+        final var orders = getColony().getWorkManager().getWorkOrders().values();
+        if (orders.isEmpty()) return;
+
+        // Keep insertion order on equal priority. Explicit reservations always take precedence.
+        IWorkOrder best = null;
+        for (final IWorkOrder order : orders)
+        {
+            if (getPosition().equals(order.getClaimedBy()) && preferred(order, best) && order.canBeMadeBy(job))
             {
-                return -1;
+                best = order;
             }
-            if (b.getWorkOrderType() == WorkOrderType.REMOVE)
-            {
-                return 1;
-            }
-            return 0;
-        });
-
-        final IWorkOrder order = list.stream().filter(w -> w.getClaimedBy() != null && w.getClaimedBy().equals(getPosition())).findFirst().orElse(null);
-        if (order != null)
-        {
-            citizen.getJob(JobBuilder.class).setWorkOrder(order);
-            order.setClaimedBy(citizen);
-            return;
         }
-
-        if (getManualMode())
+        if (best == null && !getManualMode())
         {
-            return;
-        }
-
-        for (final IWorkOrder wo : list)
-        {
-            double distanceToBuilder = Double.MAX_VALUE;
-
-            if (wo instanceof WorkOrderBuilding && wo.getWorkOrderType() != WorkOrderType.REMOVE && !wo.canBuild(citizen))
+            for (final IWorkOrder order : orders)
             {
-                continue;
-            }
-
-            for (@NotNull final ICitizenData otherBuilder : getColony().getCitizenManager().getCitizenSnapshot())
-            {
-                final JobBuilder job = otherBuilder.getJob(JobBuilder.class);
-
-                if (job == null || otherBuilder.getWorkBuilding() == null || citizen.getId() == otherBuilder.getId())
+                if (order.isClaimed() || !preferred(order, best) || !order.canBeMadeBy(job)) continue;
+                if (order instanceof WorkOrderBuilding)
                 {
-                    continue;
+                    if (order.getWorkOrderType() != WorkOrderType.REMOVE && !order.canBuild(citizen)) continue;
+                    if (hasCloserBuilder(citizen, order)) continue;
                 }
-
-                if (!job.hasWorkOrder() && wo instanceof WorkOrderBuilding && wo.canBuild(otherBuilder))
-                {
-                    final double distance = otherBuilder.getWorkBuilding().getID().distSqr(wo.getLocation());
-                    if (distance < distanceToBuilder)
-                    {
-                        distanceToBuilder = distance;
-                    }
-                }
-            }
-
-            if (citizen.getWorkBuilding().getID().distSqr(wo.getLocation()) < distanceToBuilder)
-            {
-                citizen.getJob(JobBuilder.class).setWorkOrder(wo);
-                wo.setClaimedBy(citizen);
-                return;
+                best = order;
             }
         }
+        if (best != null)
+        {
+            job.setWorkOrder(best);
+            best.setClaimedBy(citizen);
+        }
+    }
+
+    private static boolean preferred(final IWorkOrder next, final IWorkOrder best)
+    {
+        if (best == null) return true;
+        final boolean remove = next.getWorkOrderType() == WorkOrderType.REMOVE;
+        if (remove != (best.getWorkOrderType() == WorkOrderType.REMOVE)) return remove;
+        return next.getPriority() > best.getPriority();
+    }
+
+    private boolean hasCloserBuilder(final ICitizenData citizen, final IWorkOrder order)
+    {
+        final double distance = getID().distSqr(order.getLocation());
+        if (distance == 0) return false;
+        final var citizens = getColony().getCitizenManager().getCitizenSnapshot();
+        for (int i = 0; i < citizens.size(); ++i)
+        {
+            final ICitizenData other = citizens.get(i);
+            if (other == citizen || !(other.getJob() instanceof JobBuilder job) || job.hasWorkOrder()
+                  || !(other.getWorkBuilding() instanceof BuildingBuilder hut) || other.isPaused() || !other.isWorking()) continue;
+            final double otherDistance = hut.getID().distSqr(order.getLocation());
+            if (otherDistance > distance || (otherDistance == distance && other.getId() >= citizen.getId())) continue;
+            if (!hut.getManualMode() && order.canBuild(other) && other.getEntity().filter(entity -> entity.isAlive()).isPresent()) return true;
+        }
+        return false;
     }
 
     /**
@@ -223,26 +213,17 @@ public class BuildingBuilder extends AbstractBuildingStructureBuilder
             return;
         }
 
-        IWorkOrder wo = getColony().getWorkManager().getWorkOrder(orderId);
-        if (wo == null || (wo.getClaimedBy() != null && !wo.getClaimedBy().equals(getPosition())))
+        final IWorkOrder wo = getColony().getWorkManager().getWorkOrder(orderId);
+        if (wo == null || !(citizen.getJob() instanceof JobBuilder job) || !wo.canBeMadeBy(job)
+              || (wo.isClaimed() && !getPosition().equals(wo.getClaimedBy())))
         {
             return;
         }
 
-        if (citizen.getJob(JobBuilder.class).hasWorkOrder())
-        {
-            wo.setClaimedBy(citizen);
-            getColony().getWorkManager().setDirty(true);
-            return;
-        }
-
-        if (wo.canBeMadeBy(citizen.getJob()))
-        {
-            citizen.getJob(JobBuilder.class).setWorkOrder(wo);
-            wo.setClaimedBy(citizen);
-            getColony().getWorkManager().setDirty(true);
-            markDirty();
-        }
+        if (!job.hasWorkOrder()) job.setWorkOrder(wo);
+        wo.setClaimedBy(citizen);
+        getColony().getWorkManager().setDirty(true);
+        markDirty();
     }
 
     @Override

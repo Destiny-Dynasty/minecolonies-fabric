@@ -1,5 +1,7 @@
 package com.minecolonies.api.colony.managers.interfaces;
 
+import com.minecolonies.api.colony.buildings.modules.IAssignsJob;
+import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.IMysticalSite;
@@ -127,6 +129,25 @@ public interface IRegisteredStructureManager
      */
     @NotNull
     Map<BlockPos, IBuilding> getBuildings();
+
+    /** Find the external station assigned to a worker, independently of their home hut. */
+    @Nullable
+    default IBuilding getWorkStation(final Class<? extends IAssignsJob> type, final ICitizenData citizen)
+    {
+        for (final IBuilding building : getBuildings().values())
+        {
+            for (final IAssignsJob module : building.getModuleSnapshot(type))
+            {
+                if (module.hasAssignedCitizen(citizen)) return building;
+            }
+        }
+        return null;
+    }
+
+    /** Called after a station gains or loses a member. */
+    default void onWorkStationChanged(final Class<? extends IAssignsJob> type)
+    {
+    }
 
     /**
      * Get the townhall from the colony.

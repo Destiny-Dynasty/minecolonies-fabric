@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.util;
 
+import net.minecraft.core.Direction;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.util.BlockInfo;
 import com.minecolonies.api.crafting.IRecipeStorage;
@@ -388,14 +389,13 @@ public final class WorkerUtil
      */
     public static int getLastLadder(@NotNull final BlockPos pos, final Level world)
     {
-        if (com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(world.getBlockState(pos), world, pos, null))
+        final BlockPos.MutableBlockPos cursor = pos.mutable();
+        final int minY = world.getMinBuildHeight();
+        while (cursor.getY() >= minY && com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(world.getBlockState(cursor), world, cursor, null))
         {
-            return getLastLadder(pos.below(), world);
+            cursor.move(Direction.DOWN);
         }
-        else
-        {
-            return pos.getY() + 1;
-        }
+        return cursor.getY() + 1;
     }
 
 

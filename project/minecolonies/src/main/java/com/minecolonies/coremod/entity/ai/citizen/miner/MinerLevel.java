@@ -6,7 +6,6 @@ import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.Tag;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -63,7 +62,8 @@ public class MinerLevel
      * The queue of open Nodes. Get a new node to work on here.
      */
     @NotNull
-    private final        Queue<Node>      openNodes          = new ArrayDeque<>(11);
+    private final Set<Node> openNodes = new LinkedHashSet<>();
+    private List<Node> patrolNodes;
 
     /**
      * The depth of the level stored as the y coordinate.
@@ -163,30 +163,73 @@ public class MinerLevel
             this.nodes.put(new Vec2i(node.getX(), node.getZ()), node);
         }
 
-        final boolean hasDoubles = compound.contains(TAG_LADDERX);
-
-        final int ladderX;
-        final int ladderZ;
-        if (hasDoubles)
+        final int ladderX = Mth.floor(compound.getDouble(TAG_LADDERX));
+        final int ladderZ = Mth.floor(compound.getDouble(TAG_LADDERZ));
+        final Vec2i ladderPos = new Vec2i(ladderX, ladderZ);
+        Node shaft = nodes.get(ladderPos);
+        if (shaft == null)
         {
-            ladderX = (int) Math.floor(compound.getDouble(TAG_LADDERX));
-            ladderZ = (int) Math.floor(compound.getDouble(TAG_LADDERZ));
+            for (final Node node : nodes.values())
+            {
+                if (node.getStyle() == SHAFT)
+                {
+                    shaft = node;
+                    break;
+                }
+            }
+            if (shaft == null)
+            {
+                shaft = new Node(ladderX, ladderZ, null);
+                shaft.setStyle(SHAFT);
+                shaft.setStatus(Node.NodeStatus.COMPLETED);
+                nodes.put(ladderPos, shaft);
+            }
         }
-        else
+        this.ladderNode = shaft;
+
+        // Old saves contain separate copies for the node map, open queue and active cursor.
+        // Share one mutable Node per coordinate, keeping the original queue order.
+        final ListTag queue = compound.getList(TAG_OPEN_NODES, Tag.TAG_COMPOUND);
+        for (int i = 0; i < queue.size(); ++i)
         {
-            ladderX = compound.getInt(TAG_LADDERX);
-            ladderZ = compound.getInt(TAG_LADDERZ);
+            final Node saved = Node.createFromNBT(queue.getCompound(i));
+            final Vec2i pos = new Vec2i(saved.getX(), saved.getZ());
+            final Node existing = nodes.putIfAbsent(pos, saved);
+            final Node node = existing == null ? saved : existing;
+            if (saved.getStatus() == Node.NodeStatus.COMPLETED) node.setStatus(Node.NodeStatus.COMPLETED);
+            if (isWorkSite(node)) openNodes.add(node);
         }
-
-        this.ladderNode = this.nodes.get(new Vec2i(ladderX, ladderZ));
-
-
-        final ListTag openNodeTagList = compound.getList(TAG_OPEN_NODES, Tag.TAG_COMPOUND);
-        for (int i = 0; i < openNodeTagList.size(); i++)
+        for (final Node node : nodes.values())
         {
-            @NotNull final Node node = Node.createFromNBT(openNodeTagList.getCompound(i));
-            this.openNodes.add(node);
+            if (!isWorkSite(node)) continue;
+            if (!compound.contains(TAG_OPEN_NODES)) openNodes.add(node);
+            else if (!openNodes.contains(node)) node.setStatus(Node.NodeStatus.COMPLETED);
         }
+    }
+
+    private boolean isWorkSite(final Node node)
+    {
+        return node.getStatus() != Node.NodeStatus.COMPLETED && node.getStyle() != SHAFT && node.getStyle() != LADDER_BACK
+          && node.getStyle() != UNDEFINED && node.getParent() != null && nodes.get(node.getParent()) != null && nodes.get(node.getParent()) != node;
+    }
+
+    @Nullable
+    public Node resolve(final Node node)
+    {
+        return node == null ? null : nodes.get(new Vec2i(node.getX(), node.getZ()));
+    }
+
+    @Nullable
+    private Node firstOpenNode()
+    {
+        final Iterator<Node> iterator = openNodes.iterator();
+        while (iterator.hasNext())
+        {
+            final Node node = iterator.next();
+            if (isWorkSite(node)) return node;
+            iterator.remove();
+        }
+        return null;
     }
 
     /**
@@ -200,34 +243,104 @@ public class MinerLevel
         Node nextNode = null;
         if (node == null || !nodes.containsKey(new Vec2i(node.getX(), node.getZ())))
         {
-            return openNodes.peek();
+            return firstOpenNode();
         }
 
         if (getNumberOfBuiltNodes() > MINIMUM_NODES_FOR_RANDOM && rand.nextInt(RANDOM_TYPES) > 0)
         {
             nextNode = node.getRandomNextNode(this, 0);
         }
-        return nextNode == null ? openNodes.peek() : nextNode;
+        return nextNode == null ? firstOpenNode() : nextNode;
     }
 
-    public BlockPos getRandomCompletedNode(BuildingMiner buildingMiner)
+    private List<Node> completedNodes()
     {
-        Object[] nodeSet = nodes.keySet().toArray();
-        Node nextNode = nodes.get(nodeSet[rand.nextInt(nodeSet.length)]);
-        while (nextNode.getStatus() != Node.NodeStatus.COMPLETED || nextNode.getStyle() == LADDER_BACK)
+        // Only allocate this list for mines with actual patrols. Never follow untrusted parent chains.
+        if (patrolNodes == null)
         {
-            nextNode = getNode(nextNode.getParent());
+            patrolNodes = new ArrayList<>();
+            for (final Node node : nodes.values())
+            {
+                if (node.getStatus() == Node.NodeStatus.COMPLETED && node.getStyle() != LADDER_BACK) patrolNodes.add(node);
+            }
         }
-        if (nextNode == null || nextNode.getStyle() == SHAFT)
-        {
-            final BlockPos vector = buildingMiner.getLadderLocation().subtract(buildingMiner.getCobbleLocation());
+        return patrolNodes;
+    }
 
-            return new BlockPos(ladderNode.getX() + 3 * vector.getX(), getDepth() + 1, ladderNode.getZ() + 3 * vector.getZ());
-        }
-        else
+    /** Snap to the regular seven-block grid. Off-grid callers fall back to completed tunnels. */
+    @NotNull
+    public Node nearestCompleted(final BlockPos point)
+    {
+        final int stride = Node.DISTANCE_TO_NEXT_NODE;
+        final int x = point.getX() - Math.floorMod(point.getX() - ladderNode.getX() + stride / 2, stride) + stride / 2;
+        final int z = point.getZ() - Math.floorMod(point.getZ() - ladderNode.getZ() + stride / 2, stride) + stride / 2;
+        final Node snapped = nodes.get(new Vec2i(x, z));
+        if (snapped != null && snapped.getStatus() == Node.NodeStatus.COMPLETED && snapped.getStyle() != LADDER_BACK) return snapped;
+
+        Node best = ladderNode;
+        long distance = Long.MAX_VALUE;
+        final List<Node> choices = completedNodes();
+        for (int i = 0; i < choices.size(); ++i)
         {
-            return new BlockPos(nextNode.getX(), getDepth() + 1, nextNode.getZ());
+            final Node candidate = choices.get(i);
+            final long dx = (long) candidate.getX() - point.getX();
+            final long dz = (long) candidate.getZ() - point.getZ();
+            final long d = dx * dx + dz * dz;
+            if (d < distance)
+            {
+                best = candidate;
+                distance = d;
+            }
         }
+        return best;
+    }
+
+    /** Route through the common ancestor of two completed tunnels. Never select mining work here. */
+    public List<Node> route(final Node from, final Node to)
+    {
+        if (from == to) return List.of();
+        final List<Node> ascent = ancestors(from);
+        final List<Node> descent = ancestors(to);
+        if (ascent.isEmpty() || descent.isEmpty()) return List.of();
+        int left = ascent.size() - 1;
+        int right = descent.size() - 1;
+        while (left >= 0 && right >= 0 && ascent.get(left) == descent.get(right))
+        {
+            --left;
+            --right;
+        }
+        // Both paths terminate at the same shaft. Include the fork once, exclude the origin.
+        final List<Node> path = new ArrayList<>(left + right + 2);
+        for (int i = 1; i <= left + 1; ++i) path.add(ascent.get(i));
+        for (int i = right; i >= 0; --i) path.add(descent.get(i));
+        return path;
+    }
+
+    private List<Node> ancestors(Node node)
+    {
+        final List<Node> chain = new ArrayList<>();
+        Node fast = node;
+        while (node != null && node.getStatus() == Node.NodeStatus.COMPLETED)
+        {
+            chain.add(node);
+            if (node == ladderNode) return chain;
+            node = nodes.get(node.getParent());
+            // A corrupt save may contain a missing parent or a cycle.
+            if (fast != null) fast = nodes.get(fast.getParent());
+            if (fast != null) fast = nodes.get(fast.getParent());
+            if (fast == node) break;
+        }
+        return List.of();
+    }
+
+    public BlockPos getRandomCompletedNode(final BuildingMiner buildingMiner)
+    {
+        final List<Node> completed = completedNodes();
+        final Node next = completed.isEmpty() ? ladderNode : completed.get(rand.nextInt(completed.size()));
+        if (next.getStyle() != SHAFT) return new BlockPos(next.getX(), depth + 1, next.getZ());
+        if (buildingMiner.getLadderLocation() == null || buildingMiner.getCobbleLocation() == null) return buildingMiner.getPosition();
+        final BlockPos vector = buildingMiner.getLadderLocation().subtract(buildingMiner.getCobbleLocation());
+        return new BlockPos(ladderNode.getX() + 3 * vector.getX(), depth + 1, ladderNode.getZ() + 3 * vector.getZ());
     }
 
     /**
@@ -238,13 +351,10 @@ public class MinerLevel
      */
     public void closeNextNode(final int rotation, final Node node, final Level world)
     {
-        final Node tempNode = node == null ? openNodes.peek() : node;
+        final Node tempNode = node == null ? firstOpenNode() : resolve(node);
+        if (tempNode == null || !openNodes.contains(tempNode) || !isWorkSite(tempNode)) return;
         final List<Vec2i> nodeCenterList = new ArrayList<>(3);
 
-        if (tempNode == null)
-        {
-            return;
-        }
 
         switch (tempNode.getStyle())
         {
@@ -298,14 +408,9 @@ public class MinerLevel
             nodes.put(pos, tempNodeToAdd);
             openNodes.add(tempNodeToAdd);
         }
-        Node I = nodes.get(new Vec2i(tempNode.getX(), tempNode.getZ()));
-        if(!tempNode.equals(I))
-        {
-            Log.getLogger().warn("Minecolonies node: " + node.getX() + ":" + node.getZ() + " not equal to storage during close, Please tell the mod authors about this");
-        }
         tempNode.setStatus(Node.NodeStatus.COMPLETED);
-        openNodes.removeIf(tempNode::equals);
-
+        openNodes.remove(tempNode);
+        if (patrolNodes != null) patrolNodes.add(tempNode);
     }
 
     /**
@@ -402,18 +507,6 @@ public class MinerLevel
     }
 
     /**
-     * Add a new node to the level.
-     *
-     * @param newNode the node to add.
-     */
-    /* not in use
-    public void addNode(final Node newNode)
-    {
-        nodes.put(new Vec2i(newNode.getX(), newNode.getZ()), newNode);
-    }
-    */
-
-    /**
      * Returns a node by its key from the map.
      *
      * @param key the Point2D key.
@@ -432,7 +525,8 @@ public class MinerLevel
      */
     public Node getOpenNode(final Vec2i key)
     {
-        return nodes.get(key);
+        final Node node = nodes.get(key);
+        return node != null && openNodes.contains(node) && isWorkSite(node) ? node : null;
     }
 
     /**

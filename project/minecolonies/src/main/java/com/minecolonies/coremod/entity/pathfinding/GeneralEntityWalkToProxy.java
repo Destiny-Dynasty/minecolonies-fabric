@@ -39,7 +39,7 @@ public class GeneralEntityWalkToProxy extends AbstractWalkToProxy
             return Collections.emptySet();
         }
 
-        return colony.getWayPoints().keySet();
+        return colony.getWayPointSnapshot().keySet();
     }
 
     @Override

@@ -114,6 +114,7 @@ public class Colony implements IColony
      * List of waypoints of the colony.
      */
     private final Map<BlockPos, BlockState> wayPoints = new HashMap<>();
+    private Map<BlockPos, BlockState> wayPointSnapshot;
 
     /**
      * Work Manager of the colony (Request System).
@@ -763,6 +764,7 @@ public class Colony implements IColony
         workManager.read(compound.getCompound(TAG_WORK));
 
         wayPoints.clear();
+        wayPointSnapshot = null;
         // Waypoints
         final ListTag wayPointTagList = compound.getList(TAG_WAYPOINT, Tag.TAG_COMPOUND);
         for (int i = 0; i < wayPointTagList.size(); ++i)
@@ -1193,6 +1195,7 @@ public class Colony implements IColony
                             || (world.isEmptyBlock(entry.getKey().below()) && !BlockUtils.isAnySolid(entry.getValue())))
                         {
                             wayPoints.remove(entry.getKey());
+                            wayPointSnapshot = null;
                             markDirty();
                         }
                     }
@@ -1469,7 +1472,8 @@ public class Colony implements IColony
      */
     public void addWayPoint(final BlockPos point, final BlockState block)
     {
-        wayPoints.put(point, block);
+        if (wayPoints.put(point.immutable(), block) == block) return;
+        wayPointSnapshot = null;
         this.markDirty();
     }
 
@@ -1493,6 +1497,16 @@ public class Colony implements IColony
     public Map<BlockPos, BlockState> getWayPoints()
     {
         return new HashMap<>(wayPoints);
+    }
+
+    @Override
+    public Map<BlockPos, BlockState> getWayPointSnapshot()
+    {
+        if (wayPointSnapshot == null)
+        {
+            wayPointSnapshot = wayPoints.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(wayPoints));
+        }
+        return wayPointSnapshot;
     }
 
     /**

@@ -14,9 +14,7 @@ import com.minecolonies.coremod.colony.buildings.modules.MinerLevelManagementMod
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner;
 import com.minecolonies.coremod.colony.interactionhandling.StandardInteraction;
 import com.minecolonies.coremod.colony.jobs.JobMiner;
-import com.minecolonies.coremod.colony.workorders.WorkOrderMiner;
 import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIStructureWithWorkOrder;
-import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
 import com.minecolonies.coremod.util.AdvancementUtils;
 import com.minecolonies.coremod.util.WorkerUtil;
 import net.minecraft.core.BlockPos;
@@ -34,7 +32,6 @@ import com.minecolonies.fabric.common.ToolActions;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.List;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.research.util.ResearchConstants.MORE_ORES;
@@ -164,17 +161,9 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
 
         if (!job.hasWorkOrder())
         {
-            final List<WorkOrderMiner> list = building.getColony().getWorkManager().getOrderedList(WorkOrderMiner.class, building.getPosition());
-            if (!list.isEmpty())
-            {
-                final WorkOrderMiner workOrder = list.get(0);
-                job.setWorkOrder(workOrder);
-                workOrder.setClaimedBy(worker.getCitizenData());
-                return LOAD_STRUCTURE;
-            }
+            building.searchWorkOrder();
+            if (job.hasWorkOrder()) return LOAD_STRUCTURE;
         }
-
-        //Miner is at building
         return PREPARING;
     }
 
@@ -315,12 +304,13 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     @NotNull
     private IAIState repairLadder()
     {
+        final int lastLadder = getLastLadder(building.getLadderLocation(), world);
         @NotNull final BlockPos nextCobble =
-          new BlockPos(building.getCobbleLocation().getX(), getLastLadder(building.getLadderLocation(), world) - 1, building.getCobbleLocation().getZ());
+          new BlockPos(building.getCobbleLocation().getX(), lastLadder - 1, building.getCobbleLocation().getZ());
         @NotNull final BlockPos nextLadder =
-          new BlockPos(building.getLadderLocation().getX(), getLastLadder(building.getLadderLocation(), world) - 1, building.getLadderLocation().getZ());
+          new BlockPos(building.getLadderLocation().getX(), lastLadder - 1, building.getLadderLocation().getZ());
         @NotNull final BlockPos safeStand =
-          new BlockPos(building.getLadderLocation().getX(), getLastLadder(building.getLadderLocation(), world), building.getLadderLocation().getZ());
+          new BlockPos(building.getLadderLocation().getX(), lastLadder, building.getLadderLocation().getZ());
 
         if (!world.getBlockState(nextCobble).canOcclude())
         {
@@ -385,13 +375,14 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     {
         final BuildingMiner buildingMiner = building;
         // Check if we reached the bottom of the shaft
-        if (getLastLadder(buildingMiner.getLadderLocation(), world) < world.getMinBuildHeight() + SHAFT_BASE_DEPTH)
+        final int lastLadder = getLastLadder(buildingMiner.getLadderLocation(), world);
+        if (lastLadder < world.getMinBuildHeight() + SHAFT_BASE_DEPTH)
         {
             AdvancementUtils.TriggerAdvancementPlayersForColony(job.getColony(), AdvancementTriggers.DEEP_MINE::trigger);
         }
 
         // Check if we reached the mineshaft depth limit
-        if (getLastLadder(buildingMiner.getLadderLocation(), world) < buildingMiner.getDepthLimit(world))
+        if (lastLadder < buildingMiner.getDepthLimit(world))
         {
             //If the miner hut has been placed too deep.
             if (buildingMiner.getFirstModuleOccurance(MinerLevelManagementModule.class).getNumberOfLevels() == 0)
@@ -447,7 +438,8 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
             return state;
         }
 
-        if (ladderDamaged())
+        final int lastLadder = getLastLadder(building.getLadderLocation(), world);
+        if (ladderDamaged(lastLadder))
         {
             return MINER_REPAIRING_LADDER;
         }
@@ -457,9 +449,9 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
         final int zOffset = SHAFT_RADIUS * vector.getZ();
 
         @NotNull final BlockPos nextLadder =
-          new BlockPos(building.getLadderLocation().getX(), getLastLadder(building.getLadderLocation(), world) - 1, building.getLadderLocation().getZ());
+          new BlockPos(building.getLadderLocation().getX(), lastLadder - 1, building.getLadderLocation().getZ());
         @NotNull final BlockPos safeCobble =
-          new BlockPos(building.getLadderLocation().getX(), getLastLadder(building.getLadderLocation(), world) - 2, building.getLadderLocation().getZ());
+          new BlockPos(building.getLadderLocation().getX(), lastLadder - 2, building.getLadderLocation().getZ());
 
         //Check for safe floor
         for (int x = -SAFE_CHECK_RANGE; x <= SAFE_CHECK_RANGE; x++)
@@ -475,9 +467,9 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
         }
 
         @NotNull final BlockPos safeStand =
-          new BlockPos(building.getLadderLocation().getX(), getLastLadder(building.getLadderLocation(), world), building.getLadderLocation().getZ());
+          new BlockPos(building.getLadderLocation().getX(), lastLadder, building.getLadderLocation().getZ());
         @NotNull final BlockPos nextCobble =
-          new BlockPos(building.getCobbleLocation().getX(), getLastLadder(building.getLadderLocation(), world) - 1, building.getCobbleLocation().getZ());
+          new BlockPos(building.getCobbleLocation().getX(), lastLadder - 1, building.getCobbleLocation().getZ());
 
         final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
         if (module.getStartingLevelShaft() == 0)
@@ -641,14 +633,14 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     @NotNull
     private IAIState executeNodeMining()
     {
-        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);;
-        @Nullable final MinerLevel currentLevel = module.getCurrentLevel();
-        if (currentLevel == null)
+        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
+        final MinerLevel level = module.getCurrentLevel();
+        if (level == null)
         {
-            module.setCurrentLevel(module.getNumberOfLevels() - 1);
-            return executeNodeMining();
+            workingNode = null;
+            return MINER_CHECK_MINESHAFT;
         }
-        return searchANodeToMine(currentLevel);
+        return searchANodeToMine(level);
     }
 
     private IAIState searchANodeToMine(@NotNull final MinerLevel currentLevel)
@@ -659,11 +651,11 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
             return IDLE;
         }
 
-        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);;
-        if (workingNode == null || workingNode.getStatus() == Node.NodeStatus.COMPLETED)
+        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
+        // A level selection can change while the worker walks. Coordinates alone are shared by all depths.
+        if (workingNode == null || workingNode.getStatus() == Node.NodeStatus.COMPLETED || currentLevel.resolve(workingNode) != workingNode)
         {
             workingNode = module.getActiveNode();
-            module.setActiveNode(workingNode);
 
             if (workingNode == null)
             {
@@ -679,6 +671,12 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
         //normal facing +x
         int rotation = 0;
 
+        if (workingNode.getParent() == null || currentLevel.getNode(workingNode.getParent()) == null)
+        {
+            module.setActiveNode(null);
+            workingNode = null;
+            return MINER_CHECK_MINESHAFT;
+        }
         final int workingNodeX = workingNode.getX() > workingNode.getParent().getX() ? 1 : 0;
         final int workingNodeZ = workingNode.getZ() > workingNode.getParent().getZ() ? 1 : 0;
         final int vectorX = workingNode.getX() < workingNode.getParent().getX() ? -1 : workingNodeX;
@@ -716,13 +714,6 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
         }
         @NotNull final BlockPos standingPosition = new BlockPos(workingNode.getParent().getX(), currentLevel.getDepth(), workingNode.getParent().getZ());
         currentStandingPosition = standingPosition;
-        if (workingNode != null && currentLevel.getNode(new Vec2i(workingNode.getX(), workingNode.getZ())) == null)
-        {
-            module.setActiveNode(null);
-            module.setOldNode(null);
-            return MINER_MINING_SHAFT;
-        }
-
         if ((workingNode.getStatus() == Node.NodeStatus.AVAILABLE || workingNode.getStatus() == Node.NodeStatus.IN_PROGRESS) && !walkToBlock(standingPosition))
         {
             workingNode.setRot(rotation);
@@ -841,56 +832,54 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     @Override
     public void executeSpecificCompleteActions()
     {
-        final BuildingMiner minerBuilding = building;
-        //If shaft isn't cleared we're in shaft clearing mode.
         final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
-        if (job.getBlueprint() != null)
+        final var order = job.getWorkOrder();
+        if (order == null || !order.canBeMadeBy(job))
         {
-            if (job.getBlueprint().getName().contains("minermainshaft"))
+            checkIfCanceled();
+            return;
+        }
+        final var plan = job.getBlueprint();
+        if (plan != null)
+        {
+            // The player may have selected another depth in the UI during construction.
+            final BlockPos site = order.getLocation();
+            MinerLevel level = null;
+            for (final MinerLevel candidate : module.getLevels())
             {
-                final int depth = job.getWorkOrder().getLocation().getY();
-                boolean exists = false;
-                for (final MinerLevel level : module.getLevels())
+                if (candidate.getDepth() == site.getY())
                 {
-                    if (level.getDepth() == depth)
+                    level = candidate;
+                    break;
+                }
+            }
+            if (plan.getName().contains("minermainshaft"))
+            {
+                if (level == null)
+                {
+                    level = new MinerLevel(building, site.getY(), WorkerUtil.findFirstLevelSign(plan, site));
+                    module.addLevel(level);
+                    module.setCurrentLevel(module.getNumberOfLevels() - 1);
+                }
+            }
+            else if (level != null)
+            {
+                final Node siteNode = level.getOpenNode(new Vec2i(site.getX(), site.getZ()));
+                if (siteNode != null)
+                {
+                    level.closeNextNode(order.getRotation(), siteNode, world);
+                    if (module.getCurrentLevel() == level)
                     {
-                        exists = true;
-                        break;
+                        module.setActiveNode(null);
+                        module.setOldNode(siteNode);
                     }
                 }
-
-                @Nullable final BlockPos levelSignPos = WorkerUtil.findFirstLevelSign(job.getBlueprint(), job.getWorkOrder().getLocation());
-                @NotNull final MinerLevel currentLevel = new MinerLevel(minerBuilding, job.getWorkOrder().getLocation().getY(), levelSignPos);
-                if (!exists)
-                {
-                    module.addLevel(currentLevel);
-                    module.setCurrentLevel(module.getNumberOfLevels());
-                }
-                WorkerUtil.updateLevelSign(world, currentLevel, module.getLevelId(currentLevel));
             }
-            else
-            {
-                final MinerLevel currentLevel = module.getCurrentLevel();
-                if (currentLevel == null)
-                {
-                    Log.getLogger().error("The mine state of the mine at: " + building.getID().toShortString() + " got corrupted. Trying to recover from this somehow....");
-
-                    // This can only happen if something with the state got broken. Safest option is not handling the node closing and just doing the normal complete actions, it will potentially recover.
-                }
-                else
-                {
-                    currentLevel.closeNextNode(structurePlacer.getB().getSettings().rotation.ordinal(), module.getActiveNode(), world);
-                    module.setActiveNode(null);
-                    module.setOldNode(workingNode);
-                    WorkerUtil.updateLevelSign(world, currentLevel, module.getLevelId(currentLevel));
-                }
-            }
+            if (level != null) WorkerUtil.updateLevelSign(world, level, module.getLevelId(level));
         }
+        workingNode = null;
         super.executeSpecificCompleteActions();
-
-        //Send out update to client
         building.markDirty();
-        job.setBlueprint(null);
     }
 
     /**
@@ -917,27 +906,22 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
      */
     private BlockPos getNodeMiningPosition(final BlockPos blockToMine)
     {
-        final BuildingMiner buildingMiner = building;
-        final MinerLevelManagementModule module = buildingMiner.getFirstModuleOccurance(MinerLevelManagementModule.class);;
+        final MinerLevelManagementModule module = building.getFirstModuleOccurance(MinerLevelManagementModule.class);
+        final var order = job.getWorkOrder();
+        final MinerLevel level = module.getCurrentLevel();
+        if (order == null || level == null || order.getLocation().getY() != level.getDepth()) return blockToMine;
+        final BlockPos site = order.getLocation();
+        final Node node = level.getNode(new Vec2i(site.getX(), site.getZ()));
+        if (node == null || node.getParent() == null) return blockToMine;
+        final Vec2i parentPos = node.getParent();
+        final Node parent = level.getNode(parentPos);
+        if (parent == null) return blockToMine;
+        if (parent.getStyle() != Node.NodeType.SHAFT) return new BlockPos(parentPos.getX(), level.getDepth(), parentPos.getZ());
 
-        if (module.getCurrentLevel() == null || module.getActiveNode() == null)
-        {
-            return blockToMine;
-        }
-        final Vec2i parentPos = module.getActiveNode().getParent();
-        final BlockPos vector = building.getLadderLocation().subtract(building.getCobbleLocation());
-
-        if (parentPos != null && module.getCurrentLevel().getNode(parentPos) != null
-              && module.getCurrentLevel().getNode(parentPos).getStyle() == Node.NodeType.SHAFT)
-        {
-            final BlockPos ladderPos = buildingMiner.getLadderLocation();
-            return new BlockPos(
-              ladderPos.getX() + vector.getX() * OTHER_SIDE_OF_SHAFT,
-              module.getCurrentLevel().getDepth(),
-              ladderPos.getZ() + vector.getZ() * OTHER_SIDE_OF_SHAFT);
-        }
-        final Vec2i pos = module.getActiveNode().getParent();
-        return new BlockPos(pos.getX(), module.getCurrentLevel().getDepth(), pos.getZ());
+        final BlockPos ladder = building.getLadderLocation();
+        if (ladder == null || building.getCobbleLocation() == null) return blockToMine;
+        final BlockPos vector = ladder.subtract(building.getCobbleLocation());
+        return new BlockPos(ladder.getX() + vector.getX() * OTHER_SIDE_OF_SHAFT, level.getDepth(), ladder.getZ() + vector.getZ() * OTHER_SIDE_OF_SHAFT);
     }
 
     @Override
@@ -970,39 +954,30 @@ public class EntityAIStructureMiner extends AbstractEntityAIStructureWithWorkOrd
     @Override
     protected boolean checkIfCanceled()
     {
-        if ((job.getWorkOrder() == null && job.getBlueprint() != null)
-              || (structurePlacer != null && !structurePlacer.getB().hasBluePrint())
-              || (job.getWorkOrder() != null && job.getWorkOrder().getStructurePath().contains("quarry")))
+        final var order = job.getWorkOrder();
+        if (order != null && !order.canBeMadeBy(job))
         {
+            // A stale job id can point at a different mine. Detach without deleting its real owner's order.
             job.setBlueprint(null);
-            if (job.hasWorkOrder())
-            {
-                job.getColony().getWorkManager().removeWorkOrder(job.getWorkOrderId());
-            }
             job.setWorkOrder(null);
             resetCurrentStructure();
             building.cancelAllRequestsOfCitizen(worker.getCitizenData());
-            building.setProgressPos(null, BuildingStructureHandler.Stage.CLEAR);
             return true;
         }
-
-        if (!isThereAStructureToBuild())
+        if (order == null && job.hasWorkOrder() || structurePlacer != null && !structurePlacer.getB().hasBluePrint())
         {
-            switch ((AIWorkerState) getState())
-            {
-                case BUILDING_STEP:
-                    return true;
-                default:
-                    return false;
-            }
+            handleSpecificCancelActions();
+            building.cancelAllRequestsOfCitizen(worker.getCitizenData());
+            return true;
         }
-        return job.getWorkOrder() != null && (!WorldUtil.isBlockLoaded(world, job.getWorkOrder().getLocation())) && getState() != PICK_UP_RESIDUALS;
+        if (!isThereAStructureToBuild()) return getState() == BUILDING_STEP;
+        return order != null && getState() != PICK_UP_RESIDUALS && !WorldUtil.isBlockLoaded(world, order.getLocation());
     }
 
-    private boolean ladderDamaged()
+    private boolean ladderDamaged(final int lastLadder)
     {
         @NotNull final BlockPos nextLadder =
-          new BlockPos(building.getLadderLocation().getX(), getLastLadder(building.getLadderLocation(), world) - 1, building.getLadderLocation().getZ());
+          new BlockPos(building.getLadderLocation().getX(), lastLadder - 1, building.getLadderLocation().getZ());
 
         return !com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(world.getBlockState(nextLadder), world, nextLadder, worker) && !world.getBlockState(nextLadder).canOcclude();
     }

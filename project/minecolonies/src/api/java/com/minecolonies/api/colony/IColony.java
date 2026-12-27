@@ -219,34 +219,33 @@ public interface IColony
     @NotNull
     default List<BlockPos> getWayPoints(@NotNull BlockPos position, @NotNull BlockPos target)
     {
-        final List<BlockPos> tempWayPoints = new ArrayList<>();
-        tempWayPoints.addAll(getWayPoints().keySet());
-        tempWayPoints.addAll(getBuildingManager().getBuildings().keySet());
+        final List<BlockPos> result = new ArrayList<>();
+        appendWithin(result, getWayPointSnapshot().keySet(), position, target);
+        appendWithin(result, getBuildingManager().getBuildings().keySet(), position, target);
+        return result;
+    }
 
-        final double maxX = Math.max(position.getX(), target.getX());
-        final double maxZ = Math.max(position.getZ(), target.getZ());
-
-        final double minX = Math.min(position.getX(), target.getX());
-        final double minZ = Math.min(position.getZ(), target.getZ());
-
-        final Iterator<BlockPos> iterator = tempWayPoints.iterator();
-        while (iterator.hasNext())
+    private static void appendWithin(final List<BlockPos> result, final Set<BlockPos> points, final BlockPos from, final BlockPos to)
+    {
+        final int minX = Math.min(from.getX(), to.getX());
+        final int maxX = Math.max(from.getX(), to.getX());
+        final int minZ = Math.min(from.getZ(), to.getZ());
+        final int maxZ = Math.max(from.getZ(), to.getZ());
+        for (final BlockPos pos : points)
         {
-            final BlockPos p = iterator.next();
-            final int x = p.getX();
-            final int z = p.getZ();
-            if (x < minX || x > maxX || z < minZ || z > maxZ)
-            {
-                iterator.remove();
-            }
+            if (pos.getX() >= minX && pos.getX() <= maxX && pos.getZ() >= minZ && pos.getZ() <= maxZ) result.add(pos);
         }
-
-        return tempWayPoints;
     }
 
     double getOverallHappiness();
 
     Map<BlockPos, BlockState> getWayPoints();
+
+    /** Stable, read-only waypoint data for navigation and serialization. */
+    default Map<BlockPos, BlockState> getWayPointSnapshot()
+    {
+        return getWayPoints();
+    }
 
     String getStructurePack();
 

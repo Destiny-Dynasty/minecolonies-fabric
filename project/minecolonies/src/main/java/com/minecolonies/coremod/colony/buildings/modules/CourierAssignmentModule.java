@@ -19,26 +19,22 @@ import static com.minecolonies.api.util.constant.NbtTagConstants.*;
 public class CourierAssignmentModule extends AbstractAssignedCitizenModule implements IAssignsJob, IBuildingEventsModule, ITickingModule, IPersistentModule
 {
     @Override
+    public boolean assignCitizen(final ICitizenData citizen)
+    {
+        return citizen != null && citizen.getJob() instanceof JobDeliveryman job && job.findWareHouse() == null && super.assignCitizen(citizen);
+    }
+
+    @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
-        // If we have no active worker, grab one from the Colony
-        if (!isFull() && (this.getHiringMode() == HiringMode.DEFAULT && !building.getColony().isManualHiring() || this.getHiringMode() == HiringMode.AUTO))
+        for (final ICitizenData data : getAssignmentSnapshot())
         {
-            for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
-            {
-                if (data.getJob() instanceof JobDeliveryman && !hasAssignedCitizen(data) && ((JobDeliveryman) data.getJob()).findWareHouse() == null)
-                {
-                    assignCitizen(data);
-                }
-            }
+            if (!(data.getJob() instanceof JobDeliveryman job) || job.findWareHouse() != building) removeCitizen(data);
         }
-
-        for (final ICitizenData citizenData : getAssignmentSnapshot())
+        if (isFull() || !(getHiringMode() == HiringMode.AUTO || getHiringMode() == HiringMode.DEFAULT && !colony.isManualHiring())) return;
+        for (final ICitizenData data : colony.getCitizenManager().getCitizenSnapshot())
         {
-            if (!(citizenData.getJob() instanceof JobDeliveryman))
-            {
-                removeCitizen(citizenData);
-            }
+            if (data.getJob() instanceof JobDeliveryman && !hasAssignedCitizen(data) && assignCitizen(data) && isFull()) break;
         }
     }
 
@@ -58,7 +54,7 @@ public class CourierAssignmentModule extends AbstractAssignedCitizenModule imple
             final ICitizenData citizen = building.getColony().getCitizenManager().getCivilian(citizenId);
             if (citizen != null)
             {
-                assignCitizen(citizen);
+                super.assignCitizen(citizen);
             }
         }
     }
@@ -81,13 +77,13 @@ public class CourierAssignmentModule extends AbstractAssignedCitizenModule imple
     @Override
     public void onRemoval(final ICitizenData citizen)
     {
-
+        building.getColony().getBuildingManager().onWorkStationChanged(CourierAssignmentModule.class);
     }
 
     @Override
     public void onAssignment(final ICitizenData citizen)
     {
-
+        building.getColony().getBuildingManager().onWorkStationChanged(CourierAssignmentModule.class);
     }
 
     @Override

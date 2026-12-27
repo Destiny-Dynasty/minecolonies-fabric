@@ -59,20 +59,29 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
     {
         startingLevelShaft = compound.getInt(TAG_STARTING_LEVEL);
         currentLevel = compound.getInt(TAG_CURRENT_LEVEL);
+        levels.clear();
+        activeNode = null;
+        oldNode = null;
         final ListTag levelTagList = compound.getList(TAG_LEVELS, Tag.TAG_COMPOUND);
         for (int i = 0; i < levelTagList.size(); i++)
         {
             this.levels.add(new MinerLevel(levelTagList.getCompound(i)));
         }
 
+        currentLevel = Math.max(0, Math.min(currentLevel, levels.size() - 1));
+        final MinerLevel level = getCurrentLevel();
+        if (level == null) return;
         if (compound.contains(TAG_ACTIVE))
         {
-            activeNode = Node.createFromNBT(compound.getCompound(TAG_ACTIVE));
+            final Node saved = Node.createFromNBT(compound.getCompound(TAG_ACTIVE));
+            activeNode = level.resolve(saved);
+            if (activeNode != null && activeNode.getStatus() != Node.NodeStatus.COMPLETED)
+            {
+                saved.getRot().ifPresent(activeNode::setRot);
+                if (saved.getStatus() == Node.NodeStatus.IN_PROGRESS) activeNode.setStatus(Node.NodeStatus.IN_PROGRESS);
+            }
         }
-        else if (compound.contains(TAG_OLD))
-        {
-            oldNode = Node.createFromNBT(compound.getCompound(TAG_OLD));
-        }
+        if (compound.contains(TAG_OLD)) oldNode = level.resolve(Node.createFromNBT(compound.getCompound(TAG_OLD)));
     }
 
     @Override
@@ -117,6 +126,7 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
         }
 
         final List<WorkOrderMiner> list = building.getColony().getWorkManager().getOrderedList(WorkOrderMiner.class, building.getPosition());
+        list.removeIf(order -> !order.belongsToMine(building.getPosition()));
         buf.writeInt(list.size());
         for (@NotNull final WorkOrderMiner wo : list)
         {
@@ -177,9 +187,11 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
      */
     public void setCurrentLevel(final int currentLevel)
     {
+        if (currentLevel < 0 || currentLevel >= levels.size() || currentLevel == this.currentLevel) return;
         this.currentLevel = currentLevel;
-        this.activeNode = null;
-        this.oldNode = null;
+        activeNode = null;
+        oldNode = null;
+        markDirty();
     }
 
     /**
@@ -207,24 +219,11 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
     @Nullable
     public Node getActiveNode()
     {
-        if (levels.isEmpty())
-        {
-            return null;
-        }
-
-        Node calcNode = activeNode;
+        final MinerLevel level = getCurrentLevel();
+        if (level == null) return null;
         if (activeNode == null || activeNode.getStatus() == Node.NodeStatus.COMPLETED)
         {
-            if (currentLevel >= levels.size())
-            {
-                currentLevel = levels.size() - 1;
-            }
-            calcNode = levels.get(currentLevel).getRandomNode(oldNode);
-        }
-
-        if (activeNode != calcNode)
-        {
-            activeNode = calcNode;
+            activeNode = level.getRandomNode(oldNode);
         }
         return activeNode;
     }
@@ -265,9 +264,10 @@ public class MinerLevelManagementModule extends AbstractBuildingModule implement
      */
     public void repairLevel(final int level)
     {
-        if (building instanceof BuildingMiner)
+        if (level < 0 || level >= levels.size()) return;
+        if (building instanceof BuildingMiner mine && mine.getLadderLocation() != null && mine.getCobbleLocation() != null)
         {
-            final BlockPos ladderPos = ((BuildingMiner) building).getLadderLocation();
+            final BlockPos ladderPos = mine.getLadderLocation();
             final BlockPos vector = ladderPos.subtract(((BuildingMiner) building).getCobbleLocation());
             final int xOffset = SHAFT_RADIUS * vector.getX();
             final int zOffset = SHAFT_RADIUS * vector.getZ();
