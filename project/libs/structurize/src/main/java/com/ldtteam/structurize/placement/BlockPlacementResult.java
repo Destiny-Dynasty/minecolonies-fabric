@@ -14,7 +14,7 @@ public class BlockPlacementResult
     /**
      * Required items for placement.
      */
-    private final List<ItemStack> requiredItems = new ArrayList<>();
+    private final List<ItemStack> requiredItems;
 
     /**
      * World pos of placement
@@ -35,6 +35,7 @@ public class BlockPlacementResult
     {
         this.worldPos = worldPos;
         this.result = result;
+        this.requiredItems = List.of();
     }
 
     /**
@@ -47,7 +48,7 @@ public class BlockPlacementResult
     {
         this.worldPos = worldPos;
         this.result = result;
-        this.requiredItems.addAll(requiredItems);
+        this.requiredItems = requiredItems.isEmpty() ? List.of() : new ArrayList<>(requiredItems);
     }
 
     /**
@@ -87,6 +88,7 @@ public class BlockPlacementResult
         BREAK_BLOCK,
         FINISHED,
         FAIL,
-        LIMIT_REACHED
+        LIMIT_REACHED,
+        WAITING_FOR_WORKER
     }
 }

@@ -38,6 +38,12 @@ public abstract class AbstractBlueprintIterator
     /**
      * If entity info is required.
      */
+    // Cursor immediately before the next matching cell. No position objects are
+    // allocated for skipped cells. Live work can pause without replaying callbacks.
+    private int previousX;
+    private int previousY;
+    private int previousZ;
+
     private boolean includeEntities;
 
     /**
@@ -108,14 +114,18 @@ public abstract class AbstractBlueprintIterator
         int count = 0;
         do
         {
-            if(function.get() == Result.AT_END)
+            previousX = progressPos.getX();
+            previousY = progressPos.getY();
+            previousZ = progressPos.getZ();
+            if (function.get() == Result.AT_END)
             {
                 return Result.AT_END;
             }
             final BlockPos worldPos = structureHandler.getProgressPosInWorld(progressPos);
             final BlueprintPositionInfo info = getBluePrintPositionInfo(progressPos);
 
-            if (skipCondition.test(info, worldPos, structureHandler))
+            if (info == null || info.getBlockInfo() == null || structureHandler.getWorld().isOutsideBuildHeight(worldPos)
+              || skipCondition.test(info, worldPos, structureHandler))
             {
                 continue;
             }
@@ -197,6 +207,12 @@ public abstract class AbstractBlueprintIterator
     public BlockPos getProgressPos()
     {
         return progressPos.immutable();
+    }
+
+    /** Only valid for a NEW_BLOCK returned by a conditional increment or decrement. */
+    BlockPos beforeMatch()
+    {
+        return new BlockPos(previousX, previousY, previousZ);
     }
 
     /**

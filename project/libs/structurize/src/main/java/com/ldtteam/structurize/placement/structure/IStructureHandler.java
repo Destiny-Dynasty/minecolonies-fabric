@@ -190,7 +190,9 @@ public interface IStructureHandler
      */
     default BlockPos getProgressPosInWorld(final BlockPos localPos)
     {
-        return getWorldPos().subtract(getBluePrint().getPrimaryBlockOffset()).offset(localPos);
+        final BlockPos anchor = getWorldPos();
+        final BlockPos primary = getBluePrint().getPrimaryBlockOffset();
+        return anchor.offset(localPos.getX() - primary.getX(), localPos.getY() - primary.getY(), localPos.getZ() - primary.getZ());
     }
 
     /**
@@ -200,7 +202,9 @@ public interface IStructureHandler
      */
     default BlockPos getStructurePosFromWorld(final BlockPos worldPos)
     {
-        return getBluePrint().getPrimaryBlockOffset().offset(worldPos.subtract(getWorldPos()));
+        final BlockPos anchor = getWorldPos();
+        final BlockPos primary = getBluePrint().getPrimaryBlockOffset();
+        return primary.offset(worldPos.getX() - anchor.getX(), worldPos.getY() - anchor.getY(), worldPos.getZ() - anchor.getZ());
     }
 
     /**

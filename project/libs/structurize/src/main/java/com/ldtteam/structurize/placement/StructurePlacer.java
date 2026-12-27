@@ -1,5 +1,6 @@
 package com.ldtteam.structurize.placement;
 
+import java.util.function.Predicate;
 import com.ldtteam.structurize.Structurize;
 import com.ldtteam.structurize.api.util.ItemStackUtils;
 import com.ldtteam.structurize.api.util.Log;
@@ -132,6 +133,31 @@ public class StructurePlacer
         this.trackBlockChanges = trackBlockChanges;
     }
 
+    private Predicate<BlockPos> workPositionCheck;
+    private BlockPos approaching;
+
+    /**
+     * For a physical worker using conditional iteration, check the actual next operation
+     * before modifying the world, recording undo data or consuming any materials.
+     */
+    public void setWorkPositionCheck(final Predicate<BlockPos> check)
+    {
+        workPositionCheck = check;
+        approaching = null;
+    }
+
+    private boolean workerReady(final BlockPos position)
+    {
+        final boolean ready = workPositionCheck.test(position);
+        approaching = ready ? null : position.immutable();
+        return ready;
+    }
+
+    public boolean checksWorkPosition()
+    {
+        return workPositionCheck != null;
+    }
+
     /**
      * Execute structure placement.
      * @param world the world.
@@ -150,7 +176,8 @@ public class StructurePlacer
       final Supplier<AbstractBlueprintIterator.Result> iterateFunction,
       final boolean includeEntities)
     {
-        final List<ItemStack> requiredItems = new ArrayList<>();
+        final boolean collecting = operation == Operation.GET_RES_REQUIREMENTS;
+        final List<ItemStack> requiredItems = collecting ? new ArrayList<>() : List.of();
 
         if (includeEntities)
         {
@@ -186,6 +213,18 @@ public class StructurePlacer
                 continue;
             }
 
+            // For a normal placement the worker may still need to pick up the materials.
+            // Resolve missing items first while at the hut, then walk before any mutation.
+            // On the way, avoid rechecking recipes, inventory and NBT on every AI step.
+            final boolean checkWorker = !collecting && workPositionCheck != null;
+            final boolean checkAfterMaterials = checkWorker && operation == Operation.BLOCK_PLACEMENT
+              && storage == null && !worldPos.equals(approaching) && world.hasChunkAt(worldPos);
+            if (checkWorker && !checkAfterMaterials && !workerReady(worldPos))
+            {
+                return new StructurePhasePlacementResult(iterator.beforeMatch(),
+                  new BlockPlacementResult(worldPos, BlockPlacementResult.Result.WAITING_FOR_WORKER), blocksPlaced, blocksRemoved);
+            }
+
             if (storage != null)
             {
                 storage.addPreviousDataFor(worldPos, world);
@@ -219,7 +258,14 @@ public class StructurePlacer
                     requiredItems.addAll(result.getRequiredItems());
                     break;
                 default:
-                    result = handleBlockPlacement(world, worldPos, localPos, storage, localState, handler.getBluePrint().getTileEntityData(worldPos, localPos));
+                    final CompoundTag tileData = handler.getBluePrint().getTileEntityData(worldPos, localPos);
+                    result = checkAfterMaterials
+                      ? placeBlock(world, worldPos, localPos, storage, localState, tileData, true)
+                      : handleBlockPlacement(world, worldPos, localPos, storage, localState, tileData);
+                    if (result.getResult() == BlockPlacementResult.Result.WAITING_FOR_WORKER)
+                    {
+                        return new StructurePhasePlacementResult(iterator.beforeMatch(), result, blocksPlaced, blocksRemoved);
+                    }
             }
             count++;
 
@@ -245,16 +291,18 @@ public class StructurePlacer
                                                                   || result.getResult() == BlockPlacementResult.Result.FAIL
                                                                   || result.getResult() == BlockPlacementResult.Result.BREAK_BLOCK))
             {
-                return new StructurePhasePlacementResult(lastPos, result, blocksPlaced, blocksRemoved);
+                return new StructurePhasePlacementResult(workPositionCheck == null ? lastPos : iterator.beforeMatch(),
+                  result, blocksPlaced, blocksRemoved);
             }
 
             lastPos = localPos;
-            iterationResult = iterateFunction.get();
-
-            if (operation != Operation.GET_RES_REQUIREMENTS && count >= handler.getStepsPerCall())
+            // A single-block worker used to run the next scan (including its callbacks)
+            // and throw the result away. Its next step resumes after this cell.
+            if (!collecting && count >= handler.getStepsPerCall())
             {
                 return new StructurePhasePlacementResult(lastPos, result, blocksPlaced, blocksRemoved);
             }
+            iterationResult = iterateFunction.get();
         }
 
         if (iterationResult == AbstractBlueprintIterator.Result.AT_END)
@@ -289,6 +337,12 @@ public class StructurePlacer
       BlockState localState,
       CompoundTag tileEntityData)
     {
+        return placeBlock(world, worldPos, localPos, storage, localState, tileEntityData, false);
+    }
+
+    private BlockPlacementResult placeBlock(final Level world, final BlockPos worldPos, final BlockPos localPos,
+      final ChangeStorage storage, BlockState localState, CompoundTag tileEntityData, boolean checkWorker)
+    {
         final BlockState worldState = world.getBlockState(worldPos);
         boolean sameBlockInWorld = false;
         if (worldState.getBlock() == localState.getBlock() && tileEntityData == null)
@@ -300,11 +354,18 @@ public class StructurePlacer
         {
             if (!handler.allowReplace())
             {
+                if (checkWorker && !workerReady(worldPos)) return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.WAITING_FOR_WORKER);
                 return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.BREAK_BLOCK);
             }
         }
 
-        for (final CompoundTag compound : this.iterator.getBluePrintPositionInfo(localPos).getEntities())
+        final CompoundTag[] entities = this.iterator.getBluePrintPositionInfo(localPos).getEntities();
+        if (checkWorker && entities.length != 0)
+        {
+            if (!workerReady(worldPos)) return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.WAITING_FOR_WORKER);
+            checkWorker = false;
+        }
+        for (final CompoundTag compound : entities)
         {
             if (compound != null)
             {
@@ -425,6 +486,7 @@ public class StructurePlacer
                     }
                 }
 
+                if (checkWorker && !workerReady(worldPos)) return new BlockPlacementResult(worldPos, BlockPlacementResult.Result.WAITING_FOR_WORKER);
                 if (!(worldState.getBlock() instanceof AirBlock))
                 {
                     if (!sameBlockInWorld
