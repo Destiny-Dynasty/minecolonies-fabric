@@ -44,11 +44,12 @@ public interface ISimpleModelType extends IModelType
      */
     default ResourceLocation getTexture(@NotNull final AbstractEntityCitizen entityCitizen)
     {
-        final int moddedTextureId = (entityCitizen.getTextureId() % getNumTextures()) + 1;
+        final int moddedTextureId = Math.floorMod(entityCitizen.getTextureId(), Math.max(1, getNumTextures())) + 1;
         final String textureIdentifier =
           getName().getPath() + (entityCitizen.isFemale() ? "female" : "male") + moddedTextureId + entityCitizen.getEntityData().get(DATA_TEXTURE_SUFFIX);
-        final ResourceLocation modified = new ResourceLocation(Constants.MOD_ID, BASE_FOLDER + entityCitizen.getEntityData().get(DATA_STYLE) + "/" + textureIdentifier + ".png");
-        if (Minecraft.getInstance().getResourceManager().getResource(modified).isPresent())
+        final String style = entityCitizen.getEntityData().get(DATA_STYLE);
+        final ResourceLocation modified = new ResourceLocation(Constants.MOD_ID, BASE_FOLDER + style + "/" + textureIdentifier + ".png");
+        if (DEFAULT_FOLDER.equals(style) || Minecraft.getInstance().getResourceManager().getResource(modified).isPresent())
         {
             return modified;
         }
@@ -58,7 +59,7 @@ public interface ISimpleModelType extends IModelType
 
     default ResourceLocation getTextureIcon(@NotNull final AbstractEntityCitizen entityCitizen)
     {
-        final int moddedTextureId = (entityCitizen.getTextureId() % getNumTextures()) + 1;
+        final int moddedTextureId = Math.floorMod(entityCitizen.getTextureId(), Math.max(1, getNumTextures())) + 1;
         final String textureIdentifier =
           getTextureBase() + (entityCitizen.isFemale() ? "female" : "male") + moddedTextureId + entityCitizen.getEntityData()
             .get(DATA_TEXTURE_SUFFIX);

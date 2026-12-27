@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.citizen;
 
+import com.minecolonies.api.client.render.modeltype.ModModelTypes;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -134,10 +135,11 @@ public class CitizenColonyHandler implements ICitizenColonyHandler
 
             citizen.setFemale(citizen.getEntityData().get(DATA_IS_FEMALE) != 0);
             citizen.setIsChild(citizen.getEntityData().get(DATA_IS_CHILD));
-            citizen.setModelId(new ResourceLocation(citizen.getEntityData().get(DATA_MODEL)));
+            final ResourceLocation model = ResourceLocation.tryParse(citizen.getEntityData().get(DATA_MODEL));
+            citizen.setModelId(model == null ? ModModelTypes.SETTLER_ID : model);
             citizen.setTextureId(citizen.getEntityData().get(DATA_TEXTURE));
             citizen.setRenderMetadata(citizen.getEntityData().get(DATA_RENDER_METADATA));
-            citizen.setTexture();
+            citizen.setTextureDirty();
 
             needsClientUpdate = false;
         }

@@ -1,5 +1,6 @@
 package com.minecolonies.apiimp.initializer;
 
+import java.lang.ref.WeakReference;
 import com.minecolonies.api.client.render.modeltype.CitizenModel;
 import com.minecolonies.api.client.render.modeltype.ModModelTypes;
 import com.minecolonies.api.client.render.modeltype.SimpleModelType;
@@ -11,6 +12,8 @@ import net.minecraft.client.renderer.entity.EntityRendererProvider;
 
 public class ModModelTypeInitializer
 {
+    private static WeakReference<EntityRendererProvider.Context> bakedContext = new WeakReference<>(null);
+
     private ModModelTypeInitializer()
     {
         throw new IllegalStateException("Tried to initialize: ModModelTypeInitializer but this is a Utility class.");
@@ -19,6 +22,9 @@ public class ModModelTypeInitializer
     public static void init(final EntityRendererProvider.Context context)
     {
         final IModelTypeRegistry reg = IModelTypeRegistry.getInstance();
+        // Residents and visitors share the dispatcher context. A resource reload
+        // creates a new context and must replace every model.
+        if (bakedContext.get() == context && reg.getModelType(ModModelTypes.SETTLER_ID) == ModModelTypes.SETTLER) return;
 
         ModModelTypes.SETTLER = new SimpleModelType(ModModelTypes.SETTLER_ID, 3, new MaleSettlerModel(context.bakeLayer(ClientRegistryHandler.MALE_SETTLER)), new FemaleSettlerModel(context.bakeLayer(ClientRegistryHandler.FEMALE_SETTLER)));
         reg.register(ModModelTypes.SETTLER);
@@ -145,5 +151,6 @@ public class ModModelTypeInitializer
 
         ModModelTypes.ALCHEMIST = new SimpleModelType(ModModelTypes.ALCHEMIST_ID, 1, new MaleAlchemistModel(context.bakeLayer(ClientRegistryHandler.MALE_ALCHEMIST)), new FemaleAlchemistModel(context.bakeLayer(ClientRegistryHandler.FEMALE_ALCHEMIST)));
         reg.register(ModModelTypes.ALCHEMIST);
+        bakedContext = new WeakReference<>(context);
     }
 }

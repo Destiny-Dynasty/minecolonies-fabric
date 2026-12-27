@@ -110,11 +110,13 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
      * The texture.
      */
     private ResourceLocation texture;
+    private static final ResourceLocation DEFAULT_SKIN = new ResourceLocation("minecolonies", "textures/entity/citizen/default/settlermale1_b.png");
 
     /**
      * Was the texture initiated with the citizen view.
      */
     private boolean textureDirty = true;
+    private long textureRevision = -1;
 
     private AbstractAdvancedPathNavigate pathNavigate;
 
@@ -289,7 +291,12 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
             return;
         }
 
-        texture = IModelTypeRegistry.getInstance().getModelType(getModelType()).getTexture(this);
+        final IModelTypeRegistry registry = IModelTypeRegistry.getInstance();
+        final var type = registry.getModelType(getModelType());
+        final var resolved = type == null ? ModModelTypes.SETTLER : type;
+        if (resolved == null) return;
+        texture = resolved.getTexture(this);
+        textureRevision = registry.textureRevision();
         textureDirty = false;
     }
 
@@ -308,14 +315,13 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
     @NotNull
     public ResourceLocation getTexture()
     {
-        if (texture == null
-              || textureDirty
-              || !texture.getPath().contains(getEntityData().get(DATA_STYLE))
-              || !texture.getPath().contains(getEntityData().get(DATA_TEXTURE_SUFFIX)))
+        // The default texture may legitimately have a different path from the
+        // requested style. Compare the input changes, never substrings of the output.
+        if (texture == null || textureDirty || textureRevision != IModelTypeRegistry.getInstance().textureRevision())
         {
             setTexture();
         }
-        return texture;
+        return texture == null ? DEFAULT_SKIN : texture;
     }
 
     /**
@@ -324,6 +330,17 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
     public void setTextureDirty()
     {
         this.textureDirty = true;
+    }
+
+    @Override
+    public void onSyncedDataUpdated(final EntityDataAccessor<?> key)
+    {
+        super.onSyncedDataUpdated(key);
+        if (key == DATA_STYLE || key == DATA_TEXTURE_SUFFIX || key == DATA_TEXTURE || key == DATA_MODEL
+              || key == DATA_IS_FEMALE || key == DATA_IS_CHILD || key == DATA_RENDER_METADATA)
+        {
+            textureDirty = true;
+        }
     }
 
     /**
@@ -370,6 +387,7 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
      */
     public void setFemale(final boolean female)
     {
+        if (this.female != female) textureDirty = true;
         this.female = female;
     }
 
@@ -490,6 +508,7 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
      */
     public void setModelId(final ResourceLocation model)
     {
+        if (!modelId.equals(model)) textureDirty = true;
         this.modelId = model;
     }
 
@@ -525,6 +544,7 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
      */
     public void setTextureId(final int textureId)
     {
+        if (this.textureId != textureId) textureDirty = true;
         this.textureId = textureId;
         entityData.set(DATA_TEXTURE, textureId);
     }

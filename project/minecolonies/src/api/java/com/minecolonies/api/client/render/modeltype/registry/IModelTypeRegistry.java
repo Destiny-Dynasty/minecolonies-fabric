@@ -27,6 +27,12 @@ public interface IModelTypeRegistry
      */
     void register(IModelType modelType);
 
+    /** Changes whenever a newly baked model can invalidate a resolved citizen texture. */
+    default long textureRevision()
+    {
+        return 0L;
+    }
+
     /**
      * Get the model type from the registry or null if it doesn't exist.
      *
