@@ -48,6 +48,75 @@ import java.util.function.Consumer;
 /** Regression probes for path origins above lower, independently walkable floors. */
 public final class MineColoniesPathStartGameTests implements FabricGameTest
 {
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation")
+    public void mixedWaypointsRetainProgressAndRoadSpeed(final GameTestHelper helper)
+    {
+        clearColumn(helper);
+        final Villager mob = mobAt(helper, 1.75D, 1.0D, 1.75D);
+        final BlockPos at = mob.blockPosition();
+        final var level = helper.getLevel();
+        level.setBlockAndUpdate(at.below(), Blocks.STONE_BRICKS.defaultBlockState());
+        mob.setOnGround(true);
+        final var nav = new MinecoloniesAdvancedPathNavigate(mob, level);
+        final PathPointExtended first = new PathPointExtended(at.west());
+        final PathPointExtended last = new PathPointExtended(at.east(2));
+        final BlockPos mid = at.east();
+        final Path route = new Path(List.of(first, new Node(mid.getX(), mid.getY(), mid.getZ()), last), at.east(2), true);
+        route.setNextNodeIndex(1);
+        helper.assertTrue(nav.moveTo(route, 0.8), "Could not accept a mixed route");
+        nav.tick();
+        helper.assertTrue(nav.getPath().getNextNodeIndex() == 1 && nav.getPath().getNode(2) == last
+            && nav.getPath().getNode(1) instanceof PathPointExtended && mob.getMoveControl().getWantedX() == mid.getX() + 0.5,
+          "Lost a waypoint when converting part of a route");
+        helper.assertTrue(Math.abs(mob.getMoveControl().getSpeedModifier() - 1.04) < 1.0e-6,
+          "Road speed read the next block or was overwritten before reaching move control");
+        level.setBlockAndUpdate(at.below(), Blocks.STONE.defaultBlockState());
+        nav.tick();
+        helper.assertTrue(mob.getMoveControl().getSpeedModifier() == 0.8, "Road speed leaked onto ordinary ground");
+        final var attribute = mob.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
+        attribute.setBaseValue(0.4);
+        mob.tickCount = 7;
+        mob.getMoveControl().tick();
+        helper.assertTrue(Math.abs(mob.getSpeed() - 0.32) < 1.0e-5, "Movement used a stale attribute after a change");
+        nav.stop();
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation")
+    public void swimmerKeepsFirstBankNodeAndBaseSpeed(final GameTestHelper helper)
+    {
+        clearColumn(helper);
+        class Swimmer extends Villager
+        {
+            boolean swimming;
+            Swimmer(final ServerLevel level) { super(EntityType.VILLAGER, level); }
+            @Override public boolean isInWater() { return swimming; }
+        }
+        final var mob = new Swimmer(helper.getLevel());
+        final BlockPos at = helper.absolutePos(new BlockPos(1, 1, 2));
+        mob.setPos(at.getX() + 0.5, at.getY(), at.getZ() + 0.5);
+        mob.swimming = true;
+        final var nav = new MinecoloniesAdvancedPathNavigate(mob, helper.getLevel());
+        nav.setSwimSpeedFactor(1.5);
+        final BlockPos bank = at.east().above();
+        final var route = new Path(List.of(new PathPointExtended(at), new PathPointExtended(bank),
+          new PathPointExtended(bank.east())), bank.east(), true);
+        route.setNextNodeIndex(1);
+        helper.assertTrue(nav.moveTo(route, 0.9), "Swimming route was rejected");
+        nav.tick();
+        helper.assertTrue(nav.getPath().getNextNodeIndex() == 1 && mob.getMoveControl().getWantedX() == bank.getX() + 0.5
+            && Math.abs(mob.getMoveControl().getSpeedModifier() - 1.35) < 1e-6,
+          "Swimmer skipped the bank on a height change or lost the swim modifier");
+        mob.swimming = false;
+        nav.tick();
+        helper.assertTrue(nav.getSpeedFactor() == 0.9 && mob.getMoveControl().getSpeedModifier() == 0.9,
+          "Swim multiplier persisted on dry land");
+        mob.setPos(bank.getX() + 1.5, bank.getY(), bank.getZ() + 0.5);
+        nav.tick();
+        helper.assertTrue(nav.isDone(), "Walking failed to complete the final waypoint");
+        helper.succeed();
+    }
+
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_navigation", timeoutTicks = 120)
     public void changedOrderSupersedesPendingRoute(final GameTestHelper helper)
     {

@@ -350,10 +350,13 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             }
         }
 
-        int oldIndex = this.isDone() ? 0 : this.getPath().getNextNodeIndex();
+        if (!isDone() && !(path.getNextNode() instanceof PathPointExtended))
+        {
+            path = convertPath(path);
+        }
 
         this.ourEntity.setYya(0);
-        if (handleLadders(oldIndex))
+        if (handleLadders())
         {
             followThePath();
             stuckHandler.checkStuck(this);
@@ -400,16 +403,15 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
 
             if (!this.isDone())
             {
-                Vec3 vector3d2 = path.getNextEntityPos(mob);
-                BlockPos blockpos = BlockPos.containing(vector3d2);
-
+                final Node next = path.getNextNode();
+                final double offset = waypointOffset();
+                final double x = next.x + offset;
+                final double z = next.z + offset;
+                final BlockPos blockpos = BlockPos.containing(x, next.y, z);
                 if (WorldUtil.isEntityBlockLoaded(level, blockpos))
                 {
-                    mob.getMoveControl()
-                      .setWantedPosition(vector3d2.x,
-                        level.getBlockState(blockpos.below()).isAir() ? vector3d2.y : getSmartGroundY(this.level, blockpos),
-                        vector3d2.z,
-                        speedModifier);
+                    speedModifier = waypointSpeed(next);
+                    mob.getMoveControl().setWantedPosition(x, getSmartGroundY(level, blockpos), z, speedModifier);
                 }
             }
         }
@@ -521,14 +523,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
 
     public double getSpeedFactor()
     {
-        if (ourEntity.isInWater())
-        {
-            speedModifier = walkSpeedFactor * swimSpeedFactor;
-            return speedModifier;
-        }
-
-        speedModifier = walkSpeedFactor;
-        return walkSpeedFactor;
+        return ourEntity.isInWater() ? walkSpeedFactor * swimSpeedFactor : walkSpeedFactor;
     }
 
     private boolean validSpeed(final double speed)
@@ -550,11 +545,6 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
     @Override
     public boolean moveTo(final double x, final double y, final double z, final double speedFactor)
     {
-        if (x == 0 && y == 0 && z == 0)
-        {
-            return false;
-        }
-
         final PathResult<AbstractPathJob> result = moveToXYZ(x, y, z, speedFactor);
         return result != null && !result.isCancelled();
     }
@@ -577,8 +567,11 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             stop();
             return false;
         }
+        if (!validSpeed(speedFactor)) return false;
         pathStartTime = level.getGameTime();
-        return super.moveTo(convertPath(path), speedFactor);
+        if (!super.moveTo(convertPath(path), speedFactor)) return false;
+        walkSpeedFactor = speedFactor;
+        return true;
     }
 
     /**
@@ -589,33 +582,23 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
      */
     private Path convertPath(final Path path)
     {
-        final int pathLength = path.getNodeCount();
-        Path tempPath = null;
-        if (pathLength > 0 && !(path.getNode(0) instanceof PathPointExtended))
+        // Vanilla or another mod may replace only part of a route. Keep both
+        // the last reached index and MineColonies metadata on untouched nodes.
+        final int length = path.getNodeCount();
+        int index = 0;
+        while (index < length && path.getNode(index) instanceof PathPointExtended) ++index;
+        if (index == length) return path;
+
+        final PathPointExtended[] points = new PathPointExtended[length];
+        for (int i = 0; i < length; i++)
         {
-            //  Fix vanilla PathPoints to be PathPointExtended
-            @NotNull final PathPointExtended[] newPoints = new PathPointExtended[pathLength];
-
-            for (int i = 0; i < pathLength; ++i)
-            {
-                final Node point = path.getNode(i);
-                if (!(point instanceof PathPointExtended))
-                {
-                    newPoints[i] = new PathPointExtended(new BlockPos(point.x, point.y, point.z));
-                }
-                else
-                {
-                    newPoints[i] = (PathPointExtended) point;
-                }
-            }
-
-            tempPath = new Path(Arrays.asList(newPoints), path.getTarget(), path.canReach());
-
-            final PathPointExtended finalPoint = newPoints[pathLength - 1];
-            destination = new BlockPos(finalPoint.x, finalPoint.y, finalPoint.z);
+            final Node node = path.getNode(i);
+            points[i] = node instanceof PathPointExtended extended ? extended : new PathPointExtended(node.asBlockPos());
         }
-
-        return tempPath == null ? path : tempPath;
+        final Path converted = new Path(Arrays.asList(points), path.getTarget(), path.canReach());
+        converted.setNextNodeIndex(path.getNextNodeIndex());
+        destination = points[length - 1].asBlockPos();
+        return converted;
     }
 
     private boolean processCompletedCalculationResult()
@@ -669,7 +652,7 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
             // advance even while no useful route is available.
             return false;
         }
-        if (!moveTo(calculatedPath, getSpeedFactor()))
+        if (!moveTo(calculatedPath, walkSpeedFactor))
         {
             if (pathResult != null) stop();
             return false;
@@ -681,58 +664,36 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         return false;
     }
 
-    private boolean handleLadders(int oldIndex)
+    private boolean handleLadders()
     {
-        //  Ladder Workaround
-        if (!this.isDone())
-        {
-            @NotNull final PathPointExtended pEx = (PathPointExtended) this.getPath().getNode(this.getPath().getNextNodeIndex());
-            final PathPointExtended pExNext = getPath().getNodeCount() > this.getPath().getNextNodeIndex() + 1
-                                                ? (PathPointExtended) this.getPath()
-              .getNode(this.getPath()
-                .getNextNodeIndex() + 1) : null;
-
-
-            final BlockPos pos = new BlockPos(pEx.x, pEx.y, pEx.z);
-            if (pEx.isOnLadder() && pExNext != null && (pEx.y != pExNext.y || mob.getY() > pEx.y) && com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(level.getBlockState(pos), level, pos, ourEntity))
-            {
-                return handlePathPointOnLadder(pEx);
-            }
-            else if (ourEntity.isInWater())
-            {
-                return handleEntityInWater(oldIndex, pEx);
-            }
-            else if (level.random.nextInt(20) == 0)
-            {
-                if (!pEx.isOnLadder() && pExNext != null && pExNext.isOnLadder())
-                {
-                    speedModifier = getSpeedFactor() / 4.0;
-                }
-                else if (WorkerUtil.isPathBlock(level.getBlockState(findBlockUnderEntity(ourEntity)).getBlock()))
-                {
-                    speedModifier = ON_PATH_SPEED_MULTIPLIER * getSpeedFactor();
-                }
-                else
-                {
-                    speedModifier = getSpeedFactor();
-                }
-            }
-        }
-        return false;
+        if (isDone() || !(path.getNextNode() instanceof PathPointExtended current) || !current.isOnLadder()) return false;
+        final int next = path.getNextNodeIndex() + 1;
+        if (next >= path.getNodeCount() || (current.y == path.getNode(next).y && mob.getY() <= current.y)) return false;
+        final BlockPos pos = current.asBlockPos();
+        return com.minecolonies.fabric.compat.FabricVanillaCompat.isLadder(level.getBlockState(pos), level, pos, ourEntity)
+                 && handlePathPointOnLadder(current);
     }
 
-    /**
-     * Determine what block the entity stands on
-     *
-     * @param parEntity the entity that stands on the block
-     * @return the Blockstate.
-     */
-    private BlockPos findBlockUnderEntity(@NotNull final Entity parEntity)
+    /** Apply terrain once, after selecting the waypoint. The caller's base speed stays unchanged. */
+    private double waypointSpeed(final Node node)
     {
-        int blockX = (int) Math.round(parEntity.getX());
-        int blockY = Mth.floor(parEntity.getY() - 0.2D);
-        int blockZ = (int) Math.round(parEntity.getZ());
-        return new BlockPos(blockX, blockY, blockZ);
+        if (ourEntity.isInWater()) return walkSpeedFactor * swimSpeedFactor;
+        if (node instanceof PathPointExtended current && !current.isOnLadder())
+        {
+            final int next = path.getNextNodeIndex() + 1;
+            if (next < path.getNodeCount() && path.getNode(next) instanceof PathPointExtended after && after.isOnLadder())
+            {
+                return walkSpeedFactor * 0.25;
+            }
+        }
+        return mob.onGround() && WorkerUtil.isPathBlock(mob.getBlockStateOn().getBlock())
+          ? walkSpeedFactor * ON_PATH_SPEED_MULTIPLIER : walkSpeedFactor;
+    }
+
+    /** Match Path.getEntityPosAtNode on 1.20.1 without a temporary Vec3 for each candidate. */
+    private double waypointOffset()
+    {
+        return (int) (mob.getBbWidth() + 1.0F) * 0.5D;
     }
 
     /**
@@ -915,47 +876,15 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         return false;
     }
 
-    private boolean handleEntityInWater(int oldIndex, final PathPointExtended pEx)
-    {
-        //  Prevent shortcuts when swimming
-        final int curIndex = this.getPath().getNextNodeIndex();
-        if (curIndex > 0
-              && (curIndex + 1) < this.getPath().getNodeCount()
-              && this.getPath().getNode(curIndex - 1).y != pEx.y)
-        {
-            //  Work around the initial 'spin back' when dropping into water
-            oldIndex = curIndex + 1;
-        }
-
-        this.getPath().setNextNodeIndex(oldIndex);
-
-        Vec3 Vector3d = this.getPath().getNextEntityPos(this.ourEntity);
-
-        if (Vector3d.distanceToSqr(new Vec3(ourEntity.getX(), Vector3d.y, ourEntity.getZ())) < 0.1
-              && Math.abs(ourEntity.getY() - Vector3d.y) < 0.5)
-        {
-            this.getPath().advance();
-            if (this.isDone())
-            {
-                return true;
-            }
-
-            Vector3d = this.getPath().getNextEntityPos(this.ourEntity);
-        }
-
-        this.ourEntity.getMoveControl().setWantedPosition(Vector3d.x, Vector3d.y, Vector3d.z, getSpeedFactor());
-        return false;
-    }
-
     @Override
     protected void followThePath()
     {
-        getSpeedFactor();
+        if (path == null || path.isDone()) return;
         final int curNode = path.getNextNodeIndex();
         final int curNodeNext = curNode + 1;
         if (curNodeNext < path.getNodeCount())
         {
-            if (!(path.getNode(curNode) instanceof PathPointExtended))
+            if (!(path.getNode(curNode) instanceof PathPointExtended) || !(path.getNode(curNodeNext) instanceof PathPointExtended))
             {
                 path = convertPath(path);
             }
@@ -980,13 +909,16 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
         this.maxDistanceToWaypoint = 0.5F;
         // The mob may have passed several nodes in one tick. Never extend the
         // window while advancing, or skip a rail/ladder transition.
-        final int limit = Math.min(path.getNodeCount(), curNode + 4);
+        final boolean water = mob.isInWater();
+        final double offset = waypointOffset();
+        // Falling into water cannot by itself consume the next node, particularly at a bank.
+        final int limit = Math.min(path.getNodeCount(), curNode + (water ? 1 : 4));
         for (int i = curNode; i < limit; i++)
         {
-            final Vec3 next = path.getEntityPosAtNode(mob, i);
+            final Node next = path.getNode(i);
             final double dy = Math.abs(mob.getY() - next.y);
             final double tolerance = maxDistanceToWaypoint - dy * 0.1;
-            if (dy <= 1.0D && Math.abs(mob.getX() - next.x) < tolerance && Math.abs(mob.getZ() - next.z) < tolerance)
+            if (dy <= 1.0D && Math.abs(mob.getX() - (next.x + offset)) < tolerance && Math.abs(mob.getZ() - (next.z + offset)) < tolerance)
             {
                 path.setNextNodeIndex(i + 1);
                 if (!AbstractPathJob.trackingMap.isEmpty() && AbstractPathJob.trackingMap.containsValue(ourEntity.getUUID()))
@@ -998,25 +930,30 @@ public class MinecoloniesAdvancedPathNavigate extends AbstractAdvancedPathNaviga
                 if (path.isDone()) stop();
                 return;
             }
-            if (path.getNode(i) instanceof PathPointExtended point
+            if (next instanceof PathPointExtended point
                   && (point.isOnLadder() || point.isOnRails() || point.isRailsExit() || point.isRailsEntry())) break;
         }
 
         if (curNode <= 1 || curNode >= path.getNodeCount()) return;
         final Vec3 feet = mob.position();
-        if (feet.distanceToSqr(path.getEntityPosAtNode(mob, curNode - 1)) < 4.0D
-              || feet.distanceToSqr(path.getEntityPosAtNode(mob, curNode)) < 4.0D) return;
+        if (distanceToNode(feet, path.getNode(curNode - 1), offset) < 4.0D
+              || distanceToNode(feet, path.getNode(curNode), offset) < 4.0D) return;
 
         // Recover the most recent matching waypoint, not an earlier crossing
         // of the same route. Unreached nodes must not be reported as reached.
         for (int i = curNode - 2; i >= 0; --i)
         {
-            if (feet.distanceToSqr(path.getEntityPosAtNode(mob, i)) <= 1.0D)
+            if (distanceToNode(feet, path.getNode(i), offset) <= 1.0D)
             {
                 path.setNextNodeIndex(i);
                 break;
             }
         }
+    }
+
+    private static double distanceToNode(final Vec3 feet, final Node node, final double offset)
+    {
+        return feet.distanceToSqr(node.x + offset, node.y, node.z + offset);
     }
 
     /** Worker paths are managed by asynchronous jobs. Vanilla's recalculation is already a no-op here. */

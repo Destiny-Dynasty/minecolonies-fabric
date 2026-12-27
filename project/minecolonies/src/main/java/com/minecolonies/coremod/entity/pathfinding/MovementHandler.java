@@ -1,6 +1,5 @@
 package com.minecolonies.coremod.entity.pathfinding;
 
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -27,33 +26,24 @@ public class MovementHandler extends MoveControl
      */
     final AttributeInstance speedAtr;
 
-    /**
-     * Step height
-     */
-    private float stepHeight;
-
-    /**
-     * Speed value
-     */
-    private float speedValue;
-
     public MovementHandler(Mob mob)
     {
         super(mob);
         this.speedAtr = this.mob.getAttribute(Attributes.MOVEMENT_SPEED);
-        stepHeight = com.minecolonies.fabric.compat.FabricVanillaCompat.getStepHeight(mob);
-        speedValue = (float) speedAtr.getValue();
     }
 
     @Override
     public void tick()
     {
-        if (mob.tickCount % 20 == 0)
+        if (operation == Operation.WAIT)
         {
-            stepHeight = com.minecolonies.fabric.compat.FabricVanillaCompat.getStepHeight(this.mob);
-            speedValue = (float) speedAtr.getValue();
+            mob.setZza(0.0F);
+            return;
         }
 
+        // AttributeInstance caches the computed value until a modifier changes.
+        // An equipment change or a speed effect should take effect on the next movement.
+        final float speedValue = (float) speedAtr.getValue();
         if (this.operation == net.minecraft.world.entity.ai.control.MoveControl.Operation.STRAFE)
         {
             final float speedAtt = speedValue;
@@ -76,7 +66,7 @@ public class MovementHandler extends MoveControl
             final PathNavigation pathnavigator = this.mob.getNavigation();
 
             final NodeEvaluator nodeprocessor = pathnavigator.getNodeEvaluator();
-            if (nodeprocessor.getBlockPathType(this.mob.level(),
+            if (nodeprocessor != null && nodeprocessor.getBlockPathType(this.mob.level(),
               Mth.floor(this.mob.getX() + (double) rot1),
               Mth.floor(this.mob.getY()),
               Mth.floor(this.mob.getZ() + (double) rot2)) != BlockPathTypes.WALKABLE)
@@ -109,7 +99,7 @@ public class MovementHandler extends MoveControl
             this.mob.setSpeed((float) (this.speedModifier * speedValue));
             final BlockPos blockpos = this.mob.blockPosition();
             final BlockState blockstate = this.mob.level().getBlockState(blockpos);
-            final Block block = blockstate.getBlock();
+            final float stepHeight = com.minecolonies.fabric.compat.FabricVanillaCompat.getStepHeight(mob);
             final VoxelShape voxelshape = blockstate.getCollisionShape(this.mob.level(), blockpos);
             if ((yDif > (double) stepHeight && xDif * xDif + zDif * zDif < (double) Math.max(1.0F, this.mob.getBbWidth()))
                   || (!voxelshape.isEmpty() && this.mob.getY() < voxelshape.max(Direction.Axis.Y) + (double) blockpos.getY() && !blockstate.is(BlockTags.DOORS) && !blockstate.is(
@@ -124,10 +114,10 @@ public class MovementHandler extends MoveControl
         {
             this.mob.setSpeed((float) (this.speedModifier * speedValue));
 
-            // Avoid beeing stuck in jumping while in liquids
+            // Avoid being stuck in jumping while in liquids
             final BlockPos blockpos = this.mob.blockPosition();
             final BlockState blockstate = this.mob.level().getBlockState(blockpos);
-            if (this.mob.onGround() || blockstate.liquid())
+            if (this.mob.onGround() || !blockstate.getFluidState().isEmpty())
             {
                 this.operation = net.minecraft.world.entity.ai.control.MoveControl.Operation.WAIT;
             }
