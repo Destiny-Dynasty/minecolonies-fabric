@@ -24,12 +24,9 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.CropBlock;
 import com.minecolonies.fabric.dist.Dist;
 import com.minecolonies.fabric.dist.OnlyIn;
-import com.minecolonies.fabric.common.Tags;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -129,7 +126,7 @@ public class WindowField extends AbstractWindowSkeleton
     {
         new WindowSelectRes(
           this,
-          stack -> stack.is(Tags.Items.SEEDS) || stack.getItem() instanceof BlockItem item && item.getBlock() instanceof CropBlock,
+          FarmField::canPlant,
           (stack, qty) -> setSeed(stack),
           false).open();
     }

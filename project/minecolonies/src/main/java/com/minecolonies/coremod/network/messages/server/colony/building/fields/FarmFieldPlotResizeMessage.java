@@ -81,7 +81,11 @@ public class FarmFieldPlotResizeMessage extends AbstractColonyServerMessage
         colony.getBuildingManager()
           .getField(f -> f.getFieldType().equals(FieldRegistries.farmField.get()) && f.getPosition().equals(position))
           .map(m -> (FarmField) m)
-          .ifPresent(field -> field.setRadius(direction, size));
+          .ifPresent(field -> {
+              final int before = field.getRadius(direction);
+              field.setRadius(direction, size);
+              if (before != field.getRadius(direction)) colony.getBuildingManager().markFieldsDirty();
+          });
     }
 
     @Override

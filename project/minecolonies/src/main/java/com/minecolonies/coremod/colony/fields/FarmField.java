@@ -7,11 +7,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.StemBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.NotNull;
@@ -24,7 +27,7 @@ public class FarmField extends AbstractField
     /**
      * The max width/length of a field.
      */
-    private static final int MAX_RANGE = 5;
+    public static final int MAX_RANGE = 5;
 
     private static final String TAG_SEED      = "seed";
     private static final String TAG_RADIUS    = "radius";
@@ -41,7 +44,7 @@ public class FarmField extends AbstractField
      * in the same order as {@link Direction}:
      * S, W, N, E
      */
-    private int[] radii = {MAX_RANGE, MAX_RANGE, MAX_RANGE, MAX_RANGE};
+    private final int[] radii = {MAX_RANGE, MAX_RANGE, MAX_RANGE, MAX_RANGE};
 
     /**
      * The maximum radius for this field.
@@ -98,9 +101,15 @@ public class FarmField extends AbstractField
     {
         super.deserializeNBT(compound);
         setSeed(ItemStack.of(compound.getCompound(TAG_SEED)));
-        radii = compound.getIntArray(TAG_RADIUS);
-        maxRadius = compound.getInt(TAG_MAX_RANGE);
-        fieldStage = Stage.valueOf(compound.getString(TAG_STAGE));
+        readBounds(compound.getIntArray(TAG_RADIUS), compound.getInt(TAG_MAX_RANGE));
+        try
+        {
+            fieldStage = Stage.valueOf(compound.getString(TAG_STAGE));
+        }
+        catch (final IllegalArgumentException missingStage)
+        {
+            fieldStage = Stage.EMPTY;
+        }
     }
 
     @Override
@@ -118,8 +127,7 @@ public class FarmField extends AbstractField
     {
         super.deserialize(buf);
         setSeed(buf.readItem());
-        radii = buf.readVarIntArray();
-        maxRadius = buf.readInt();
+        readBounds(buf.readVarIntArray(4), buf.readInt());
         fieldStage = buf.readEnum(Stage.class);
     }
 
@@ -131,7 +139,6 @@ public class FarmField extends AbstractField
     @NotNull
     public ItemStack getSeed()
     {
-        seed.setCount(1);
         return seed;
     }
 
@@ -142,8 +149,21 @@ public class FarmField extends AbstractField
      */
     public void setSeed(final ItemStack seed)
     {
-        this.seed = seed.copy();
-        this.seed.setCount(1);
+        this.seed = seed.isEmpty() ? ItemStack.EMPTY : seed.copyWithCount(1);
+    }
+
+    public static boolean canPlant(final ItemStack seed)
+    {
+        return seed.getItem() instanceof BlockItem item && (item.getBlock() instanceof CropBlock || item.getBlock() instanceof StemBlock);
+    }
+
+    private void readBounds(final int[] saved, final int radius)
+    {
+        maxRadius = radius > 0 ? Math.min(MAX_RANGE, radius) : MAX_RANGE;
+        for (int i = 0; i < radii.length; ++i)
+        {
+            radii[i] = i < saved.length ? Math.min(maxRadius, Math.max(0, saved[i])) : maxRadius;
+        }
     }
 
     /**
@@ -151,12 +171,12 @@ public class FarmField extends AbstractField
      */
     public void nextState()
     {
-        if (getFieldStage().ordinal() + 1 >= Stage.values().length)
+        setFieldStage(switch (fieldStage)
         {
-            setFieldStage(Stage.values()[0]);
-            return;
-        }
-        setFieldStage(Stage.values()[getFieldStage().ordinal() + 1]);
+            case EMPTY -> Stage.HOED;
+            case HOED -> Stage.PLANTED;
+            case PLANTED -> Stage.EMPTY;
+        });
     }
 
     /**
@@ -204,7 +224,7 @@ public class FarmField extends AbstractField
      */
     public void setRadius(Direction direction, int radius)
     {
-        this.radii[direction.get2DDataValue()] = Math.min(radius, maxRadius);
+        this.radii[direction.get2DDataValue()] = Math.max(0, Math.min(radius, maxRadius));
     }
 
     /**

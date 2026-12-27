@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.modules;
 
+import java.util.ArrayList;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IPersistentModule;
@@ -85,6 +86,10 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
     @Nullable
     public IField getCurrentField()
     {
+        if (currentField != null && !building.getID().equals(currentField.getBuildingId()))
+        {
+            currentField = null;
+        }
         return currentField;
     }
 
@@ -98,7 +103,7 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
     @Nullable
     public IField getFieldToWorkOn()
     {
-        if (currentField != null)
+        if (getCurrentField() != null)
         {
             return currentField;
         }
@@ -127,7 +132,14 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
     @Nullable
     public IField getFieldToWorkOnNearestTo(@NotNull final BlockPos referencePosition)
     {
-        if (currentField != null)
+        return getFieldToWorkOnNearestTo(referencePosition, getOwnedFields());
+    }
+
+    /** Use the snapshot collected by claimAndGetOwnedFields in the same AI decision. */
+    @Nullable
+    public IField getFieldToWorkOnNearestTo(@NotNull final BlockPos referencePosition, @NotNull final List<IField> owned)
+    {
+        if (getCurrentField() != null)
         {
             return currentField;
         }
@@ -135,8 +147,9 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
         final Instant now = Instant.now();
         IField nearestField = null;
         long nearestDistance = Long.MAX_VALUE;
-        for (final IField field : getOwnedFields())
+        for (final IField field : owned)
         {
+            if (!building.getID().equals(field.getBuildingId())) continue;
             final Instant checkedUntil = checkedFields.get(field);
             if (checkedUntil != null && !now.isAfter(checkedUntil))
             {
@@ -183,13 +196,51 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
      */
     public void claimFields()
     {
-        if (!shouldAssignManually)
+        claimAndGetOwnedFields();
+    }
+
+    /**
+     * Scan the colony once, even when every free field is unsuitable or this
+     * building is already full. Keep the colony's order for distance ties.
+     */
+    @NotNull
+    public final List<IField> claimAndGetOwnedFields()
+    {
+        final List<IField> fields = getFields();
+        final BlockPos owner = building.getID();
+        final List<IField> owned = new ArrayList<>();
+        for (final IField field : fields)
         {
-            for (IField field : getFreeFields())
+            if (owner.equals(field.getBuildingId())) owned.add(field);
+        }
+
+        final int capacity = getMaxFieldCount();
+        if (shouldAssignManually || owned.size() >= capacity) return owned;
+        final int before = owned.size();
+        for (final IField field : fields)
+        {
+            if (!field.isTaken() && getExpectedFieldType().isInstance(field) && canAssignFieldOverride(field, owned))
             {
-                assignField(field);
+                field.setBuilding(owner);
+                owned.add(field);
+                if (owned.size() == capacity) break;
             }
         }
+        if (before != owned.size())
+        {
+            markDirty();
+            owned.clear();
+            for (final IField field : fields)
+            {
+                if (owner.equals(field.getBuildingId())) owned.add(field);
+            }
+        }
+        return owned;
+    }
+
+    protected boolean canAssignFieldOverride(final IField field, final List<IField> owned)
+    {
+        return canAssignFieldOverride(field);
     }
 
     /**
@@ -224,7 +275,9 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
      */
     public final boolean canAssignField(IField field)
     {
-        return getOwnedFields().size() < getMaxFieldCount() && canAssignFieldOverride(field);
+        if (field.isTaken() || !getExpectedFieldType().isInstance(field)) return false;
+        final List<IField> owned = getOwnedFields();
+        return owned.size() < getMaxFieldCount() && canAssignFieldOverride(field, owned);
     }
 
     @Override
@@ -279,13 +332,11 @@ public abstract class FieldsModule extends AbstractBuildingModule implements IPe
      */
     public void freeField(final IField field)
     {
+        if (!building.getID().equals(field.getBuildingId())) return;
         field.resetOwningBuilding();
+        checkedFields.remove(field);
+        if (Objects.equals(currentField, field)) currentField = null;
         markDirty();
-
-        if (Objects.equals(currentField, field))
-        {
-            resetCurrentField();
-        }
     }
 
     /**

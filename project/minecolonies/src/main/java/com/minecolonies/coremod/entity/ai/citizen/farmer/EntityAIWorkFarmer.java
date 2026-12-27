@@ -29,6 +29,7 @@ import com.minecolonies.coremod.colony.jobs.JobFarmer;
 import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAICrafting;
 import com.minecolonies.coremod.network.messages.client.CompostParticleMessage;
 import com.minecolonies.coremod.util.AdvancementUtils;
+import com.minecolonies.fabric.network.PacketDistributor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -44,13 +45,11 @@ import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
-import com.minecolonies.fabric.network.PacketDistributor;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Predicate;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.research.util.ResearchConstants.FARMING;
@@ -113,6 +112,9 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      */
     @Nullable
     private BlockPos workingOffset;
+
+    /** Destination of this step. Verify its height and eligibility again on arrival. */
+    private BlockPos workSurface;
 
     /**
      * The previous position which has been worked at.
@@ -224,17 +226,24 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
         }
 
         final FieldsModule module = building.getFirstModuleOccurance(FieldsModule.class);
-        module.claimFields();
+        final List<IField> owned = module.claimAndGetOwnedFields();
 
-        if (module.getOwnedFields().size() == building.getMaxBuildingLevel())
+        if (owned.size() == building.getMaxBuildingLevel())
         {
             AdvancementUtils.TriggerAdvancementPlayersForColony(building.getColony(), AdvancementTriggers.MAX_FIELDS::trigger);
         }
 
-        final int amountOfCompostInBuilding = InventoryUtils.hasBuildingEnoughElseCount(building, this::isCompost, 1);
-        final int amountOfCompostInInv = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), this::isCompost);
+        if (owned.isEmpty())
+        {
+            if (worker.getCitizenData() != null)
+            {
+                worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(NO_FREE_FIELDS), ChatPriority.BLOCKING));
+            }
+            return IDLE;
+        }
 
-        if (amountOfCompostInBuilding + amountOfCompostInInv <= 0)
+        final boolean hasCompost = InventoryUtils.hasItemInItemHandler(getInventory(), this::isCompost);
+        if (!hasCompost && InventoryUtils.hasBuildingEnoughElseCount(building, this::isCompost, 1) == 0)
         {
             if (building.requestFertilizer() && !building.hasWorkerOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(StackList.class)))
             {
@@ -244,29 +253,20 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
                 worker.getCitizenData().createRequestAsync(new StackList(compostAbleItems, RequestSystemTranslationConstants.REQUEST_TYPE_FERTILIZER, STACKSIZE, 1));
             }
         }
-        else if (amountOfCompostInInv <= 0 && amountOfCompostInBuilding > 0)
+        else if (!hasCompost)
         {
             needsCurrently = new Tuple<>(this::isCompost, STACKSIZE);
             return GATHERING_REQUIRED_MATERIALS;
         }
 
-        if (module.hasNoFields())
-        {
-            if (worker.getCitizenData() != null)
-            {
-                worker.getCitizenData().triggerInteraction(new StandardInteraction(Component.translatable(NO_FREE_FIELDS), ChatPriority.BLOCKING));
-            }
-            return IDLE;
-        }
-
         module.resetCurrentField();
-        final IField fieldToWork = module.getFieldToWorkOnNearestTo(worker.blockPosition());
+        final IField fieldToWork = module.getFieldToWorkOnNearestTo(worker.blockPosition(), owned);
         if (fieldToWork instanceof FarmField farmField)
         {
             worker.getCitizenData().setIdleAtJob(false);
             worker.getCitizenData().setVisibleStatus(FARMING_ICON);
 
-            if (farmField.getFieldStage() == FarmField.Stage.PLANTED && checkIfShouldExecute(farmField, pos -> this.findHarvestableSurface(pos) != null))
+            if (farmField.getFieldStage() == FarmField.Stage.PLANTED && seekWork(farmField))
             {
                 return FARMER_HARVEST;
             }
@@ -274,7 +274,7 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
             {
                 return canGoPlanting(farmField);
             }
-            else if (farmField.getFieldStage() == FarmField.Stage.EMPTY && checkIfShouldExecute(farmField, pos -> this.findHoeableSurface(pos, farmField) != null))
+            else if (farmField.getFieldStage() == FarmField.Stage.EMPTY && seekWork(farmField))
             {
                 return FARMER_HOE;
             }
@@ -326,35 +326,34 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
             traversalSouthRadius = southRadius;
             traversalWestRadius = westRadius;
             workingOffset = null;
+            workSurface = null;
             prevPos = null;
             cell = -1;
         }
     }
 
     /**
-     * Handles the offset of the field for the farmer. Checks if the field needs a certain operation checked with a given predicate.
-     *
-     * @param farmField the field object.
-     * @param predicate the predicate to test.
-     * @return true if a harvestable crop was found.
+     * Find useful work without consuming fertilizer or changing the world. Recheck
+     * the selected cell on arrival. Even on a sparse field we visit each cell at
+     * most once per pass and do not walk to every empty patch.
      */
-    private boolean checkIfShouldExecute(@NotNull final FarmField farmField, @NotNull final Predicate<BlockPos> predicate)
+    private boolean seekWork(final FarmField field)
     {
-        updateFieldTraversalCache(farmField);
-        BlockPos position;
-        do
+        updateFieldTraversalCache(field);
+        final boolean fertilize = traversalStage == FarmField.Stage.PLANTED && InventoryUtils.hasItemInItemHandler(getInventory(), this::isCompost);
+        while ((workingOffset = nextValidCell(field)) != null)
         {
-            workingOffset = nextValidCell(farmField);
-            if (workingOffset == null)
+            final BlockPos pos = field.getPosition().offset(workingOffset.getX(), -1, workingOffset.getZ());
+            workSurface = switch (traversalStage)
             {
-                return false;
-            }
-
-            position = farmField.getPosition().below().south(workingOffset.getZ()).east(workingOffset.getX());
+                case EMPTY -> findHoeableSurface(pos, field);
+                case HOED -> findPlantableSurface(pos);
+                case PLANTED -> findHarvestableSurface(pos, fertilize);
+            };
+            if (workSurface != null) return true;
+            prevPos = pos;
         }
-        while (!predicate.test(position));
-
-        return true;
+        return false;
     }
 
     /**
@@ -365,7 +364,7 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      */
     private IAIState canGoPlanting(@NotNull final FarmField farmField)
     {
-        if (farmField.getSeed() == null)
+        if (!FarmField.canPlant(farmField.getSeed()))
         {
             return PREPARING;
         }
@@ -382,8 +381,7 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
             return PREPARING;
         }
 
-        seeds.setCount(seeds.getMaxStackSize());
-        checkIfRequestForItemExistOrCreateAsync(seeds, seeds.getMaxStackSize(), 1);
+        checkIfRequestForItemExistOrCreateAsync(seeds.copyWithCount(seeds.getMaxStackSize()), seeds.getMaxStackSize(), 1);
         farmField.nextState();
         return PREPARING;
     }
@@ -398,12 +396,10 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
     private BlockPos findHoeableSurface(@NotNull BlockPos position, @NotNull final FarmField farmField)
     {
         position = getSurfacePos(position);
-        if (position == null
-              || farmField.isNoPartOfField(world, position)
-              || (world.getBlockState(position.above()).getBlock() instanceof CropBlock)
-              || (world.getBlockState(position.above()).getBlock() instanceof BlockScarecrow)
-              || !world.getBlockState(position).is(BlockTags.DIRT)
-        )
+        if (position == null || !world.getBlockState(position).is(BlockTags.DIRT) || farmField.isNoPartOfField(world, position)) return null;
+        final BlockState above = world.getBlockState(position.above());
+        if (above.hasBlockEntity() || !above.getFluidState().isEmpty()
+              || (!above.isAir() && !above.canBeReplaced()) || above.getBlock() instanceof CropBlock || above.getBlock() instanceof BlockScarecrow)
         {
             return null;
         }
@@ -416,94 +412,68 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      * @param position the location to begin the search
      * @return the position of the surface block or null if it can't be found
      */
+    @Nullable
     private BlockPos getSurfacePos(final BlockPos position)
     {
-        return getSurfacePos(position, 0);
+        if (!WorldUtil.isBlockLoaded(world, position)) return null;
+        final BlockPos.MutableBlockPos cursor = position.mutable();
+        final boolean upward = isSurface(world.getBlockState(cursor));
+        for (int depth = 1; depth <= MAX_DEPTH; depth++)
+        {
+            cursor.move(upward ? Direction.UP : Direction.DOWN);
+            if (isSurface(world.getBlockState(cursor)) != upward)
+            {
+                return upward ? cursor.below() : cursor.immutable();
+            }
+        }
+        return null;
     }
 
-    /**
-     * Finds the position of the surface near the specified position
-     *
-     * @param position the location to begin the search
-     * @param depth    the depth of the search for the surface
-     * @return the position of the surface block or null if it can't be found
-     */
-    private BlockPos getSurfacePos(final BlockPos position, final Integer depth)
+    private static boolean isSurface(final BlockState state)
     {
-        if (Math.abs(depth) > MAX_DEPTH || !WorldUtil.isBlockLoaded(world, position))
-        {
-            return null;
-        }
-        final BlockState curBlockState = world.getBlockState(position);
-        @Nullable final Block curBlock = curBlockState.getBlock();
-        if ((curBlockState.isSolid() && !(curBlock instanceof PumpkinBlock) && !(curBlock instanceof MelonBlock) && !(curBlock instanceof WebBlock)) || curBlockState.liquid())
-        {
-            if (depth < 0)
-            {
-                return position;
-            }
-            return getSurfacePos(position.above(), depth + 1);
-        }
-        else
-        {
-            if (depth > 0)
-            {
-                return position.below();
-            }
-            return getSurfacePos(position.below(), depth - 1);
-        }
+        final Block block = state.getBlock();
+        return state.liquid() || (state.isSolid() && !(block instanceof PumpkinBlock) && !(block instanceof MelonBlock) && !(block instanceof WebBlock));
     }
 
-    /**
-     * Fetch the next available block within the field. Uses mathematical quadratic equations to determine the coordinates by an index. Considers max radii set in the field gui.
-     *
-     * @return the new offset position
-     */
-    protected BlockPos nextValidCell(FarmField farmField)
+    // Same south-west-north-east spiral for every farmer. The scarecrow itself is excluded.
+    private static final BlockPos[] CELLS = createSpiral();
+
+    private static BlockPos[] createSpiral()
     {
-        int ring, ringCell, x, z;
-        Direction facing;
-
-        if (workingOffset == null)
+        final int width = FarmField.MAX_RANGE * 2 + 1;
+        final BlockPos[] offsets = new BlockPos[width * width - 1];
+        int i = 0;
+        for (int r = 1; r <= FarmField.MAX_RANGE; ++r)
         {
-            cell = -1;
+            for (int x = r; x > -r; --x) offsets[i++] = new BlockPos(x, 0, r);
+            for (int z = r; z > -r; --z) offsets[i++] = new BlockPos(-r, 0, z);
+            for (int x = -r; x < r; ++x) offsets[i++] = new BlockPos(x, 0, -r);
+            for (int z = -r; z < r; ++z) offsets[i++] = new BlockPos(r, 0, z);
         }
-
-        do
-        {
-            if (++cell == getLargestCell(farmField))
-            {
-                return null;
-            }
-            ring = (int) Math.floor((Math.sqrt(cell + 1D) + 1) / 2.0);
-            ringCell = cell - (int) (4 * Math.pow(ring - 1D, 2) + 4 * (ring - 1));
-            facing = Direction.from2DDataValue(Math.floorDiv(ringCell, 2 * ring));
-
-
-            if (facing.getAxis() == Direction.Axis.Z)
-            {
-                x = (facing == Direction.NORTH ? -1 : 1) * (ring - (ringCell % (2 * ring)));
-                z = (facing == Direction.NORTH ? -1 : 1) * ring;
-            }
-            else
-            {
-                x = (facing == Direction.WEST ? -1 : 1) * ring;
-                z = (facing == Direction.EAST ? -1 : 1) * (ring - (ringCell % (2 * ring)));
-            }
-        }
-        while (
-          -z > farmField.getRadius(Direction.NORTH)
-            || x > farmField.getRadius(Direction.EAST)
-            || z > farmField.getRadius(Direction.SOUTH)
-            || -x > farmField.getRadius(Direction.WEST)
-        );
-
-        return new BlockPos(x, 0, z);
+        return offsets;
     }
 
-    protected int getLargestCell(FarmField farmField)
+    @Nullable
+    protected BlockPos nextValidCell(final FarmField field)
     {
-        return (int) Math.pow(farmField.getMaxRadius() * 2D + 1D, 2);
+        if (workingOffset == null) cell = -1;
+        final int limit = getLargestCell(field);
+        while (++cell < limit)
+        {
+            final BlockPos offset = CELLS[cell];
+            if (-offset.getZ() <= field.getRadius(Direction.NORTH) && offset.getX() <= field.getRadius(Direction.EAST)
+                  && offset.getZ() <= field.getRadius(Direction.SOUTH) && -offset.getX() <= field.getRadius(Direction.WEST))
+            {
+                return offset;
+            }
+        }
+        return null;
+    }
+
+    protected int getLargestCell(final FarmField field)
+    {
+        final int width = field.getMaxRadius() * 2 + 1;
+        return width * width - 1;
     }
 
     /**
@@ -514,7 +484,7 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
     private IAIState workAtField()
     {
         final FieldsModule module = building.getFirstModuleOccurance(FieldsModule.class);
-        if (checkForToolOrWeapon(ToolType.HOE) || module.getCurrentField() == null)
+        if (module.getCurrentField() == null || checkForToolOrWeapon(ToolType.HOE))
         {
             return PREPARING;
         }
@@ -527,10 +497,10 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
             updateFieldTraversalCache(farmField);
             if (workingOffset != null)
             {
-                final BlockPos position = farmField.getPosition().below().south(workingOffset.getZ()).east(workingOffset.getX());
+                final BlockPos position = farmField.getPosition().offset(workingOffset.getX(), -1, workingOffset.getZ());
 
-                // Still moving to the block
-                if (walkToBlock(position.above()))
+                // While walking, avoid re-scanning the column on every AI step.
+                if (workSurface != null && WorldUtil.isBlockLoaded(world, workSurface) && walkToBlock(workSurface.above()))
                 {
                     return getState();
                 }
@@ -567,8 +537,7 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
                 setDelay(getLevelDelay());
             }
 
-            workingOffset = nextValidCell(farmField);
-            if (workingOffset == null)
+            if (!seekWork(farmField))
             {
                 shouldDumpInventory = true;
                 farmField.nextState();
@@ -593,13 +562,13 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
     private boolean hoeIfAble(BlockPos position, final FarmField farmField)
     {
         position = findHoeableSurface(position, farmField);
-        if (position != null && !checkForToolOrWeapon(ToolType.HOE))
+        if (position != null && position.equals(workSurface))
         {
             if (mineBlock(position.above()))
             {
                 equipHoe();
                 worker.swing(worker.getUsedItemHand());
-                world.setBlockAndUpdate(position, Blocks.FARMLAND.defaultBlockState());
+                if (!world.setBlockAndUpdate(position, Blocks.FARMLAND.defaultBlockState())) return true;
                 worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
                 worker.decreaseSaturationForContinuousAction();
                 worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(LAND_TILLED);
@@ -619,28 +588,30 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      */
     private boolean harvestIfAble(BlockPos position)
     {
-        position = findHarvestableSurface(position);
-        if (position != null)
+        final BlockPos surface = findHarvestableSurface(position, true);
+        if (surface == null || !surface.equals(workSurface)) return true;
+        final BlockPos target = surface.above();
+        final BlockState state = world.getBlockState(target);
+        if (state.getBlock() instanceof CropBlock crop && !crop.isMaxAge(state))
         {
-            if (Compatibility.isPamsInstalled())
-            {
-                worker.getCitizenExperienceHandler().addExperience(XP_PER_HARVEST);
-                harvestCrop(position.above());
-                worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(CROPS_HARVESTED);
-
-                return true;
-            }
-
-            if (mineBlock(position.above()))
-            {
-                worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(CROPS_HARVESTED);
-                worker.getCitizenExperienceHandler().addExperience(XP_PER_HARVEST);
-            }
-            else
-            {
-                return false;
-            }
+            if (!InventoryUtils.shrinkItemCountInItemHandler(getInventory(), this::isCompost)) return true;
+            crop.growCrops(world, target, state);
+            Network.getNetwork().sendToPosition(new CompostParticleMessage(target),
+              new PacketDistributor.TargetPoint(surface.getX(), surface.getY(), surface.getZ(), BLOCK_BREAK_SOUND_RANGE, world.dimension()));
+            final BlockState grown = world.getBlockState(target);
+            if (!(grown.getBlock() instanceof CropBlock result) || !result.isMaxAge(grown)) return true;
         }
+        // Replantable crops can reset their age. Whole melons and pumpkins must be removed.
+        if (state.getBlock() instanceof CropBlock && Compatibility.isPamsInstalled())
+        {
+            if (!harvestCrop(target)) return false;
+        }
+        else if (!mineBlock(target))
+        {
+            return false;
+        }
+        worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(CROPS_HARVESTED);
+        worker.getCitizenExperienceHandler().addExperience(XP_PER_HARVEST);
         return true;
     }
 
@@ -658,8 +629,8 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      */
     private boolean tryToPlant(final FarmField farmField, BlockPos position)
     {
-        position = findPlantableSurface(position, farmField);
-        return position == null || plantCrop(farmField.getSeed(), position);
+        position = findPlantableSurface(position);
+        return position == null || !position.equals(workSurface) || plantCrop(farmField.getSeed(), position);
     }
 
     /**
@@ -674,22 +645,13 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      * Checks if the ground should be planted.
      *
      * @param position  the position to check.
-     * @param farmField the field close to this position.
      * @return position of plantable surface or null
      */
-    private BlockPos findPlantableSurface(@NotNull BlockPos position, @NotNull final FarmField farmField)
+    private BlockPos findPlantableSurface(@NotNull BlockPos position)
     {
         position = getSurfacePos(position);
-        if (position == null
-              || farmField.isNoPartOfField(world, position)
-              || (world.getBlockState(position.above()).getBlock() instanceof CropBlock)
-              || (world.getBlockState(position.above()).getBlock() instanceof StemBlock)
-              || (world.getBlockState(position).getBlock() instanceof BlockScarecrow)
-              || !(world.getBlockState(position).getBlock() instanceof FarmBlock)
-        )
-        {
-            return null;
-        }
+        if (position == null || !(world.getBlockState(position).getBlock() instanceof FarmBlock)
+              || !world.isEmptyBlock(position.above())) return null;
         return position;
     }
 
@@ -702,28 +664,26 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      */
     private boolean plantCrop(final ItemStack item, @NotNull final BlockPos position)
     {
-        if (item == null || item.isEmpty())
+        if (item.isEmpty() || !FarmField.canPlant(item)) return false;
+        final Item seed = item.getItem();
+        if ((seed == Items.MELON_SEEDS || seed == Items.PUMPKIN_SEEDS) && prevPos != null
+              && (!WorldUtil.isBlockLoaded(world, prevPos) || !world.isEmptyBlock(prevPos.above())))
         {
-            return false;
+            return true;
         }
-        final int slot = worker.getCitizenInventoryHandler().findFirstSlotInInventoryWith(item.getItem());
-        if (slot == -1)
+        final BlockPos target = position.above();
+        final BlockState crop = ((BlockItem) seed).getBlock().defaultBlockState();
+        if (!world.isEmptyBlock(target) || !crop.canSurvive(world, target)) return true;
+        final int slot = worker.getCitizenInventoryHandler().findFirstSlotInInventoryWith(seed);
+        if (slot == -1) return false;
+        final ItemStack planted = getInventory().extractItem(slot, 1, false);
+        if (planted.isEmpty()) return false;
+        if (!world.setBlockAndUpdate(target, crop))
         {
-            return false;
+            storeOrDrop(planted);
+            return true;
         }
-
-        if (item.getItem() instanceof BlockItem blockItem && (blockItem.getBlock() instanceof CropBlock || blockItem.getBlock() instanceof StemBlock))
-        {
-            @NotNull final Item seed = item.getItem();
-            if ((seed == Items.MELON_SEEDS || seed == Items.PUMPKIN_SEEDS) && prevPos != null && !world.isEmptyBlock(prevPos.above()))
-            {
-                return true;
-            }
-
-            world.setBlockAndUpdate(position.above(), ((BlockItem) item.getItem()).getBlock().defaultBlockState());
-            worker.decreaseSaturationForContinuousAction();
-            getInventory().extractItem(slot, 1, false);
-        }
+        worker.decreaseSaturationForContinuousAction();
         return true;
     }
 
@@ -733,53 +693,13 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      * @param position the position to check.
      * @return position of harvestable block or null
      */
-    private BlockPos findHarvestableSurface(@NotNull BlockPos position)
+    private BlockPos findHarvestableSurface(@NotNull final BlockPos position, final boolean fertilize)
     {
-        position = getSurfacePos(position);
-        if (position == null)
-        {
-            return null;
-        }
-        BlockState state = world.getBlockState(position.above());
-        Block block = state.getBlock();
-
-        if (block == Blocks.PUMPKIN || block == Blocks.MELON)
-        {
-            return position;
-        }
-
-        if (isCrop(block))
-        {
-            @NotNull CropBlock crop = (CropBlock) block;
-            if (crop.isMaxAge(state))
-            {
-                return position;
-            }
-            final int amountOfCompostInInv = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), this::isCompost);
-            if (amountOfCompostInInv == 0)
-            {
-                return null;
-            }
-
-            if (InventoryUtils.shrinkItemCountInItemHandler(worker.getInventoryCitizen(), this::isCompost))
-            {
-                Network.getNetwork().sendToPosition(new CompostParticleMessage(position.above()),
-                  new PacketDistributor.TargetPoint(position.getX(), position.getY(), position.getZ(), BLOCK_BREAK_SOUND_RANGE, world.dimension()));
-                crop.growCrops(world, position.above(), state);
-                state = world.getBlockState(position.above());
-                block = state.getBlock();
-                if (isCrop(block))
-                {
-                    crop = (CropBlock) block;
-                }
-                else
-                {
-                    return null;
-                }
-            }
-            return crop.isMaxAge(state) ? position : null;
-        }
-        return null;
+        final BlockPos surface = getSurfacePos(position);
+        if (surface == null) return null;
+        final BlockState state = world.getBlockState(surface.above());
+        if (state.is(Blocks.PUMPKIN) || state.is(Blocks.MELON)) return surface;
+        return state.getBlock() instanceof CropBlock crop && (fertilize || crop.isMaxAge(state)) ? surface : null;
     }
 
     /**
@@ -827,7 +747,7 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
      *
      * @param pos the position to harvest.
      */
-    private void harvestCrop(@NotNull final BlockPos pos)
+    private boolean harvestCrop(@NotNull final BlockPos pos)
     {
         final ItemStack tool = worker.getMainHandItem();
 
@@ -840,6 +760,8 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
                          .withParameter(LootContextParams.ORIGIN, worker.position())
                          .withParameter(LootContextParams.TOOL, tool)
                          .withParameter(LootContextParams.THIS_ENTITY, getCitizen()));
+        if (!(state.getBlock() instanceof CropBlock crop) || !world.setBlockAndUpdate(pos, crop.getStateForAge(0))) return false;
+
         for (final ItemStack item : drops)
         {
             final ItemStack drop = item.copy();
@@ -847,16 +769,11 @@ public class EntityAIWorkFarmer extends AbstractEntityAICrafting<JobFarmer, Buil
             {
                 drop.setCount(drop.getCount() * 2);
             }
-            InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), drop);
+            storeOrDrop(drop);
         }
-
-        if (state.getBlock() instanceof final CropBlock crops)
-        {
-            world.setBlockAndUpdate(pos, crops.getStateForAge(0));
-        }
-
         this.incrementActionsDone();
         worker.decreaseSaturationForContinuousAction();
+        return true;
     }
 
     /**

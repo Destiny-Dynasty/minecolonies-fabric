@@ -4548,7 +4548,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         ChunkDataHelper.staticClaimInRange(colony.getID(), true, townHall, 4, level, true);
 
         final FarmField field = FarmField.create(fieldPos);
-        field.setSeed(new ItemStack(Items.WHEAT));
+        field.setSeed(new ItemStack(Items.WHEAT_SEEDS));
         field.setRadius(Direction.NORTH, 2);
         field.setRadius(Direction.EAST, 3);
         field.setFieldStage(FarmField.Stage.PLANTED);
@@ -4570,6 +4570,9 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         final BuildingFarmer.FarmerFieldsModule fields = farmer.getFirstModuleOccurance(
           BuildingFarmer.FarmerFieldsModule.class);
+        field.setSeed(new ItemStack(Items.WHEAT));
+        helper.assertTrue(!fields.canAssignField(field), "Harvested wheat cannot be planted as seed");
+        field.setSeed(new ItemStack(Items.WHEAT_SEEDS));
         helper.assertTrue(fields.canAssignField(field),
           "Farmer fields module rejected a seeded farm field");
         fields.assignField(field);
@@ -4587,7 +4590,7 @@ public final class MineColoniesGameTests implements FabricGameTest
           .orElse(null);
         helper.assertTrue(reloadedField != null,
           "Colony NBT reload lost the assigned FarmField at " + fieldPos);
-        helper.assertTrue(reloadedField.getSeed().getItem() == Items.WHEAT
+        helper.assertTrue(reloadedField.getSeed().getItem() == Items.WHEAT_SEEDS
             && reloadedField.getSeed().getCount() == 1
             && reloadedField.getFieldStage() == FarmField.Stage.PLANTED
             && reloadedField.getRadius(Direction.NORTH) == 2
@@ -4867,10 +4870,11 @@ public final class MineColoniesGameTests implements FabricGameTest
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = FARMER_NAVIGATION_TEST_BATCH, timeoutTicks = 2600)
     public void farmerAIWalksToAssignedFieldAndHarvestsCrop(final GameTestHelper helper)
     {
+        // Require every chunk of the 35 by 15 block test area, including both endpoints.
         final BlockPos origin = helper.absolutePos(new BlockPos(20000, 0, 20000));
-        for (int x = origin.getX() >> 4; x <= (origin.getX() + 50) >> 4; x++)
+        for (int x = origin.getX() >> 4; x <= (origin.getX() + 34) >> 4; x++)
         {
-            for (int z = origin.getZ() >> 4; z <= (origin.getZ() + 16) >> 4; z++)
+            for (int z = origin.getZ() >> 4; z <= (origin.getZ() + 14) >> 4; z++)
             {
                 helper.getLevel().setChunkForced(x, z, true);
                 helper.getLevel().getChunk(x, z);
@@ -4885,11 +4889,19 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.onEachTick(() -> {
             if (started[0]) { return; }
             boolean ready = true;
-            for (int x = origin.getX() >> 4; x <= (origin.getX() + 50) >> 4; x++)
+            for (int x = origin.getX() >> 4; x <= (origin.getX() + 34) >> 4; x++)
             {
-                for (int z = origin.getZ() >> 4; z <= (origin.getZ() + 16) >> 4; z++)
+                for (int z = origin.getZ() >> 4; z <= (origin.getZ() + 14) >> 4; z++)
                 {
-                    ready &= WorldUtil.isEntityChunkLoaded(helper.getLevel(), x, z);
+                    if (!WorldUtil.isEntityChunkLoaded(helper.getLevel(), x, z))
+                    {
+                        ready = false;
+                        if (preparationTicks[0] == 599)
+                        {
+                            helper.assertTrue(false, "Farm fixture chunk " + x + "," + z + " is not entity ticking (loaded="
+                                + WorldUtil.isChunkLoaded(helper.getLevel(), x, z) + ", origin=" + origin + ")");
+                        }
+                    }
                 }
             }
             if (ready)
@@ -4932,9 +4944,9 @@ public final class MineColoniesGameTests implements FabricGameTest
             }
         }
         final BlockPos fixtureMinimum = helper.absolutePos(fixtureOffset);
-        for (int chunkX = fixtureMinimum.getX() >> 4; chunkX <= (fixtureMinimum.getX() + 50) >> 4; chunkX++)
+        for (int chunkX = fixtureMinimum.getX() >> 4; chunkX <= (fixtureMinimum.getX() + 34) >> 4; chunkX++)
         {
-            for (int chunkZ = fixtureMinimum.getZ() >> 4; chunkZ <= (fixtureMinimum.getZ() + 16) >> 4; chunkZ++)
+            for (int chunkZ = fixtureMinimum.getZ() >> 4; chunkZ <= (fixtureMinimum.getZ() + 14) >> 4; chunkZ++)
             {
                 level.setChunkForced(chunkX, chunkZ, true);
             }
@@ -10250,6 +10262,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         final IColony colony = IColonyManager.getInstance().createColony(
           level, townHall, owner, "Fabric C2S Farm Field Colony", Constants.DEFAULT_STYLE);
         helper.assertTrue(colony != null, "C2S farm-field fixture colony was not created");
+        ChunkDataHelper.staticClaimInRange(colony.getID(), true, townHall, 4, level, true);
+        helper.assertTrue(colony.isCoordInColony(level, fieldPos), "Scarecrow must be in a claimed chunk");
         final MinecraftServer server = level.getServer();
         helper.assertTrue(server != null, "C2S farm-field fixture has no running server");
 
@@ -10343,7 +10357,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         ChunkDataHelper.staticClaimInRange(colony.getID(), true, townHall, 4, level, true);
 
         final FarmField field = FarmField.create(fieldPos);
-        field.setSeed(new ItemStack(Items.WHEAT));
+        field.setSeed(new ItemStack(Items.WHEAT_SEEDS));
         helper.assertTrue(field.isValidPlacement(colony),
           "C2S farmer-fields fixture field does not have a valid scarecrow placement");
         helper.assertTrue(colony.getBuildingManager().addField(field),

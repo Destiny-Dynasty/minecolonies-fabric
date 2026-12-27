@@ -251,10 +251,6 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
             if (fieldsModule == null || !field.getClass().equals(fieldsModule.getExpectedFieldType()))
             {
                 field.resetOwningBuilding();
-                if (fieldsModule != null)
-                {
-                    fieldsModule.freeField(field);
-                }
             }
         }
     }
@@ -681,6 +677,14 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
         if (buildings.get(building.getID()) != building) return;
         stations.clear();
         ContainerUpdateHooks.track(building, false);
+        final FieldsModule module = building.getModuleIfPresent(FieldsModule.class);
+        if (module != null)
+        {
+            for (final IField field : fields)
+            {
+                if (building.getID().equals(field.getBuildingId())) module.freeField(field);
+            }
+        }
         final ImmutableMap.Builder<BlockPos, IBuilding> builder = new ImmutableMap.Builder<>();
         for (final IBuilding tbuilding : buildings.values())
         {
@@ -994,9 +998,11 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
     @Override
     public Optional<IField> getField(Predicate<IField> matcher)
     {
-        return getFields(matcher)
-                 .stream()
-                 .findFirst();
+        for (final IField field : fields)
+        {
+            if (matcher.test(field)) return Optional.of(field);
+        }
+        return Optional.empty();
     }
 
     @Override
@@ -1022,7 +1028,14 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
         // immediately that the field is gone.
         for (IField field : fieldsToRemove)
         {
-            fields.remove(field);
+            if (!fields.remove(field)) continue;
+            if (field.isTaken())
+            {
+                final IBuilding owner = buildings.get(field.getBuildingId());
+                final FieldsModule module = owner == null ? null : owner.getModuleIfPresent(FieldsModule.class);
+                if (module != null) module.freeField(field);
+                else field.resetOwningBuilding();
+            }
             markFieldsDirty();
         }
     }

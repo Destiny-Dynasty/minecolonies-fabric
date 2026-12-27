@@ -167,13 +167,13 @@ public class BuildingFarmer extends AbstractBuilding
         @Override
         public @NotNull List<IField> getFields()
         {
-            return building.getColony().getBuildingManager().getFields(field -> field.getFieldType().equals(FieldRegistries.farmField.get())).stream().toList();
+            return building.getColony().getBuildingManager().getFields(field -> field.getFieldType().equals(FieldRegistries.farmField.get()));
         }
 
         @Override
         public boolean canAssignFieldOverride(final IField field)
         {
-            return field instanceof FarmField farmField && !farmField.getSeed().isEmpty();
+            return field instanceof FarmField farmField && FarmField.canPlant(farmField.getSeed());
         }
 
         @Override
@@ -198,7 +198,7 @@ public class BuildingFarmer extends AbstractBuilding
         @Override
         public boolean canAssignFieldOverride(final IField field)
         {
-            return field instanceof FarmField farmField && !farmField.getSeed().isEmpty();
+            return field instanceof FarmField farmField && FarmField.canPlant(farmField.getSeed());
         }
 
         @Override

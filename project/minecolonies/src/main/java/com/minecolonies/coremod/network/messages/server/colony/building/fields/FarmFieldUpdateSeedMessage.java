@@ -76,7 +76,13 @@ public class FarmFieldUpdateSeedMessage extends AbstractColonyServerMessage
         colony.getBuildingManager()
           .getField(f -> f.getFieldType().equals(FieldRegistries.farmField.get()) && f.getPosition().equals(position))
           .map(m -> (FarmField) m)
-          .ifPresent(field -> field.setSeed(newSeed));
+          .ifPresent(field -> {
+              if ((newSeed.isEmpty() || FarmField.canPlant(newSeed)) && !ItemStack.isSameItemSameTags(field.getSeed(), newSeed))
+              {
+                  field.setSeed(newSeed);
+                  colony.getBuildingManager().markFieldsDirty();
+              }
+          });
     }
 
     @Override

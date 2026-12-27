@@ -265,7 +265,13 @@ public class BuildingPlantation extends AbstractBuilding
         @Override
         public boolean canAssignFieldOverride(IField field)
         {
-            return getCurrentPlantsPlusField(field) <= getMaxConcurrentPlants() && hasRequiredResearchForField(field);
+            return canAssignFieldOverride(field, getOwnedFields());
+        }
+
+        @Override
+        protected boolean canAssignFieldOverride(final IField field, final List<IField> owned)
+        {
+            return hasRequiredResearchForField(field) && getCurrentPlantsPlusField(field, owned) <= getMaxConcurrentPlants();
         }
 
         @Override
@@ -280,9 +286,9 @@ public class BuildingPlantation extends AbstractBuilding
          * @param extraField the extra field to calculate.
          * @return the amount of worked plants.
          */
-        private int getCurrentPlantsPlusField(final IField extraField)
+        private int getCurrentPlantsPlusField(final IField extraField, final List<IField> owned)
         {
-            final Set<IPlantationModule> plants = getOwnedFields().stream()
+            final Set<IPlantationModule> plants = owned.stream()
                                                     .map(field -> field.getFirstModuleOccurance(IPlantationModule.class))
                                                     .collect(Collectors.toSet());
             plants.add(extraField.getFirstModuleOccurance(IPlantationModule.class));

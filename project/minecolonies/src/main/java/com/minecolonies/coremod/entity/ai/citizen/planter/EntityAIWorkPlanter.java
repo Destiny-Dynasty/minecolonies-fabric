@@ -105,9 +105,9 @@ public class EntityAIWorkPlanter extends AbstractEntityAICrafting<JobPlanter, Bu
         }
 
         FieldsModule module = building.getFirstModuleOccurance(FieldsModule.class);
-        module.claimFields();
+        final List<IField> owned = module.claimAndGetOwnedFields();
 
-        if (module.hasNoFields())
+        if (owned.isEmpty())
         {
             if (worker.getCitizenData() != null)
             {
@@ -118,7 +118,7 @@ public class EntityAIWorkPlanter extends AbstractEntityAICrafting<JobPlanter, Bu
 
         // Get the next field to work on, if any.
         final IField lastField = module.getCurrentField();
-        final IField fieldToWork = module.getFieldToWorkOnNearestTo(worker.blockPosition());
+        final IField fieldToWork = module.getFieldToWorkOnNearestTo(worker.blockPosition(), owned);
         if (fieldToWork != null)
         {
             // If we suddenly have to work on a new field, always reset the working position.
