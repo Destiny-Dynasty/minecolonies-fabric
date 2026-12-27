@@ -1,5 +1,6 @@
 package com.minecolonies.api.util;
 
+import java.util.concurrent.ConcurrentHashMap;
 import com.google.common.reflect.TypeToken;
 import org.apache.logging.log4j.core.config.AppenderControl;
 
@@ -14,7 +15,7 @@ public final class ReflectionUtils
     /**
      * Caching the reflection calls.
      */
-    private static Map<TypeToken<?>, Set<TypeToken<?>>> cache = new HashMap<>();
+    private static final Map<TypeToken<?>, Set<TypeToken<?>>> SUPERTYPES = new ConcurrentHashMap<>();
 
     /**
      * Private constructor to hide the implicit public one.
@@ -32,23 +33,16 @@ public final class ReflectionUtils
      */
     public static <T> Set<TypeToken<?>> getSuperClasses(final TypeToken<T> token)
     {
-        final Set<TypeToken<?>> cachedSet = cache.get(token);
-        if (cachedSet != null)
+        return SUPERTYPES.computeIfAbsent(token, type ->
         {
-            return cachedSet;
-        }
-
-        final Set<TypeToken<?>> directSet = new LinkedHashSet<>(token.getTypes());
-        final Set<TypeToken<?>> resultingSet = new LinkedHashSet<>();
-
-        directSet.forEach(t ->
-        {
-            resultingSet.add(t);
-            resultingSet.add(TypeToken.of(t.getRawType()));
+            final Set<TypeToken<?>> types = new LinkedHashSet<>();
+            for (final TypeToken<?> parent : type.getTypes())
+            {
+                types.add(parent);
+                types.add(TypeToken.of(parent.getRawType()));
+            }
+            return Collections.unmodifiableSet(types);
         });
-
-        cache.put(token, resultingSet);
-        return resultingSet;
     }
 
     public static void setFMLLoggingLevelOnConsoleToDebug(final AppenderControl control)

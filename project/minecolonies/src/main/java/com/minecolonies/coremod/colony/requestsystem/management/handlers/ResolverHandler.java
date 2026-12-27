@@ -88,8 +88,8 @@ public class ResolverHandler implements IResolverHandler
         manager.getRequestResolverIdentitiesDataStore().getIdentities().put(resolver.getId(), resolver);
 
         final Set<TypeToken<?>> resolverTypes = ReflectionUtils.getSuperClasses(resolver.getRequestType());
-        resolverTypes.remove(TypeConstants.OBJECT);
         resolverTypes.forEach(c -> {
+            if (TypeConstants.OBJECT.equals(c)) return;
             if (!manager.getRequestableTypeRequestResolverAssignmentDataStore().getAssignments().containsKey(c))
             {
                 manager.getRequestableTypeRequestResolverAssignmentDataStore().getAssignments().put(c, new ArrayList<>());
@@ -294,8 +294,8 @@ public class ResolverHandler implements IResolverHandler
     {
         manager.getRequestResolverIdentitiesDataStore().getIdentities().remove(resolver.getId());
         final Set<TypeToken<?>> requestTypes = ReflectionUtils.getSuperClasses(resolver.getRequestType());
-        requestTypes.remove(TypeConstants.OBJECT);
         requestTypes.forEach(c -> {
+            if (TypeConstants.OBJECT.equals(c)) return;
             if (manager.isRequestLoggingEnabled()) manager.log("Removing resolver: " + resolver + " with request type: " + c);
             manager.getRequestableTypeRequestResolverAssignmentDataStore().getAssignments().get(c).remove(resolver.getId());
         });

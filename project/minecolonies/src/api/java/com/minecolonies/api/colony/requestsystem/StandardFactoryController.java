@@ -1,7 +1,6 @@
 package com.minecolonies.api.colony.requestsystem;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
+import java.util.concurrent.ConcurrentHashMap;
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
 import com.google.common.reflect.TypeToken;
@@ -14,12 +13,10 @@ import com.minecolonies.api.util.ReflectionUtils;
 import com.minecolonies.api.util.constant.Suppression;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.util.Tuple;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Default implementation of a FactoryController Singleton.
@@ -57,7 +54,27 @@ public final class StandardFactoryController implements IFactoryController
      * types.
      */
     @NotNull
-    private final Cache<Tuple<TypeToken<?>, TypeToken<?>>, IFactory<?, ?>> secondaryMappingsCache  = CacheBuilder.newBuilder().build();
+    private final Map<TypeToken<?>, Map<TypeToken<?>, IFactory<?, ?>>> secondaryMappingsCache = new ConcurrentHashMap<>();
+    private final Deque<TypeToken<?>> inputOrder = new ArrayDeque<>();
+    private static final int MAX_CACHED_INPUTS = 512;
+    private static final int MAX_CACHED_OUTPUTS_PER_INPUT = 128;
+
+    private void invalidateLookups()
+    {
+        secondaryMappingsCache.clear();
+        inputOrder.clear();
+    }
+
+    // Use the two existing type tokens directly. A fresh Minecraft Tuple has
+    // identity equality, so even repeated lookups used to retain another key.
+    private static final ClassValue<TypeToken<?>> RAW_TYPES = new ClassValue<>()
+    {
+        @Override
+        protected TypeToken<?> computeValue(final Class<?> type)
+        {
+            return TypeToken.of(type);
+        }
+    };
 
     /**
      * List of the override handlers.
@@ -74,7 +91,7 @@ public final class StandardFactoryController implements IFactoryController
     /**
      * Specific serialization mappings.
      */
-    private Map<Short, IFactory<?, ?>> serializationMappings = new HashMap<>();
+    private final Map<Short, IFactory<?, ?>> serializationMappings = new HashMap<>();
 
     /**
      * Private constructor. Throws IllegalStateException if already created.
@@ -97,9 +114,16 @@ public final class StandardFactoryController implements IFactoryController
      */
     public static void reset()
     {
-        getInstance().primaryInputMappings.clear();
-        getInstance().primaryOutputMappings.clear();
-        getInstance().secondaryOutputMappings.clear();
+        synchronized (INSTANCE)
+        {
+            INSTANCE.primaryInputMappings.clear();
+            INSTANCE.primaryOutputMappings.clear();
+            INSTANCE.secondaryOutputMappings.clear();
+            INSTANCE.serializationMappings.clear();
+            INSTANCE.typeOverrideHandlers.clear();
+            INSTANCE.classRenamingHandlers.clear();
+            INSTANCE.invalidateLookups();
+        }
     }
 
     /**
@@ -117,43 +141,50 @@ public final class StandardFactoryController implements IFactoryController
     public <INPUT, OUTPUT> IFactory<INPUT, OUTPUT> getFactoryForIO(@NotNull final TypeToken<? extends INPUT> inputClass, @NotNull final TypeToken<? extends OUTPUT> outputClass)
       throws IllegalArgumentException
     {
-        final ITypeOverrideHandler<?> inputOverrideHandler = getMatchingOverrideHandler(inputClass);
-        final ITypeOverrideHandler<?> outputOverrideHandler = getMatchingOverrideHandler(inputClass);
+        final Map<TypeToken<?>, IFactory<?, ?>> outputs = secondaryMappingsCache.get(inputClass);
+        final IFactory<?, ?> hit = outputs == null ? null : outputs.get(outputClass);
+        return (IFactory<INPUT, OUTPUT>) (hit != null ? hit : findFactory(inputClass, outputClass));
+    }
 
-        final TypeToken<?> input = inputOverrideHandler != null ? inputOverrideHandler.getOutputType() : inputClass;
-        final TypeToken<?> output = outputOverrideHandler != null ? outputOverrideHandler.getOutputType() : outputClass;
-        try
+    private synchronized IFactory<?, ?> findFactory(final TypeToken<?> inputClass, final TypeToken<?> outputClass)
+    {
+        final Map<TypeToken<?>, IFactory<?, ?>> outputs = secondaryMappingsCache.get(inputClass);
+        final IFactory<?, ?> cached = outputs == null ? null : outputs.get(outputClass);
+        if (cached != null) return cached;
+        final ITypeOverrideHandler<?> inputOverride = getMatchingOverrideHandler(inputClass);
+        final ITypeOverrideHandler<?> outputOverride = getMatchingOverrideHandler(outputClass);
+        final TypeToken<?> input = inputOverride != null ? inputOverride.getOutputType() : inputClass;
+        final TypeToken<?> output = outputOverride != null ? outputOverride.getOutputType() : outputClass;
+        for (final TypeToken<?> inputType : ReflectionUtils.getSuperClasses(input))
         {
-            //Request from cache or search.
-            return (IFactory<INPUT, OUTPUT>) secondaryMappingsCache.get(new Tuple<>(input, output), () ->
+            final Set<IFactory<?, ?>> factories = primaryInputMappings.get(inputType);
+            if (factories == null) continue;
+            for (final IFactory<?, ?> factory : factories)
             {
-                final Set<TypeToken<?>> secondaryInputSet = ReflectionUtils.getSuperClasses(input);
-
-                for (final TypeToken<?> secondaryInputClass : secondaryInputSet)
+                if (ReflectionUtils.getSuperClasses(factory.getFactoryOutputType()).contains(output))
                 {
-                    final Set<IFactory<?, ?>> factories = primaryInputMappings.get(secondaryInputClass);
-                    if (factories == null || factories.isEmpty())
+                    // Publish complete buckets. Multiple client/server readers
+                    // can use the hit path while a different pair is resolved.
+                    if (outputs == null)
                     {
-                        continue;
+                        if (inputOrder.size() >= MAX_CACHED_INPUTS) secondaryMappingsCache.remove(inputOrder.removeFirst());
+                        inputOrder.addLast(inputClass);
                     }
-
-                    for (final IFactory<?, ?> factory : factories)
+                    if (outputs == null || outputs.size() >= MAX_CACHED_OUTPUTS_PER_INPUT)
                     {
-                        final Set<TypeToken<?>> secondaryOutputSet = ReflectionUtils.getSuperClasses(factory.getFactoryOutputType());
-                        if (secondaryOutputSet.contains(output))
-                        {
-                            return factory;
-                        }
+                        secondaryMappingsCache.put(inputClass, Map.of(outputClass, factory));
                     }
+                    else
+                    {
+                        final Map<TypeToken<?>, IFactory<?, ?>> next = new HashMap<>(outputs);
+                        next.put(outputClass, factory);
+                        secondaryMappingsCache.put(inputClass, Map.copyOf(next));
+                    }
+                    return factory;
                 }
-
-                throw new IllegalArgumentException("No factory found with the given IO types: " + input + " ->" + output);
-            });
+            }
         }
-        catch (final ExecutionException e)
-        {
-            throw (IllegalArgumentException) new IllegalArgumentException("No factory found with the given IO types: " + input + " ->" + output).initCause(e);
-        }
+        throw new IllegalArgumentException("No factory found for " + input + " -> " + output);
     }
 
     @Override
@@ -199,68 +230,46 @@ public final class StandardFactoryController implements IFactoryController
     @Override
     public <OUTPUT> IFactory<?, OUTPUT> getFactoryForOutput(@NotNull final TypeToken<? extends OUTPUT> outputClass) throws IllegalArgumentException
     {
-        final ITypeOverrideHandler<?> outputOverrideHandler = getMatchingOverrideHandler(outputClass);
-
-        final TypeToken<?> output = outputOverrideHandler != null ? outputOverrideHandler.getOutputType() : outputClass;
-
-        if (!primaryOutputMappings.containsKey(output) || primaryOutputMappings.get(output).isEmpty())
-        {
-            if (!secondaryOutputMappings.containsKey(output))
-            {
-                throw new IllegalArgumentException("The given output type is not a output of a factory");
-            }
-
-            //Exists as the type exists in the secondary mapping. No specific output is requested, so we will take the first one.
-            return (IFactory<?, OUTPUT>) secondaryOutputMappings.get(output).iterator().next();
-        }
-
-        return (IFactory<?, OUTPUT>) primaryOutputMappings.get(output).iterator().next();
+        final ITypeOverrideHandler<?> override = getMatchingOverrideHandler(outputClass);
+        final TypeToken<?> output = override != null ? override.getOutputType() : outputClass;
+        Set<IFactory<?, ?>> factories = primaryOutputMappings.get(output);
+        if (factories == null || factories.isEmpty()) factories = secondaryOutputMappings.get(output);
+        if (factories == null || factories.isEmpty()) throw new IllegalArgumentException("No output factory for " + output);
+        return (IFactory<?, OUTPUT>) factories.iterator().next();
     }
 
     @Override
     public <OUTPUT> IFactory<?, OUTPUT> getFactoryForSerializationId(final short id) throws IllegalArgumentException
     {
-        return (IFactory<?, OUTPUT>) serializationMappings.get(id);
+        final IFactory<?, ?> factory = serializationMappings.get(id);
+        if (factory == null) throw new IllegalArgumentException("Unknown request factory id " + id);
+        return (IFactory<?, OUTPUT>) factory;
     }
 
     @Override
-    public <INPUT, OUTPUT> void registerNewFactory(@NotNull final IFactory<INPUT, OUTPUT> factory) throws IllegalArgumentException
+    public synchronized <INPUT, OUTPUT> void registerNewFactory(@NotNull final IFactory<INPUT, OUTPUT> factory) throws IllegalArgumentException
     {
-        primaryInputMappings.putIfAbsent(factory.getFactoryInputType(), new HashSet<>());
-        primaryOutputMappings.putIfAbsent(factory.getFactoryOutputType(), new HashSet<>());
-        if (serializationMappings.containsKey(factory.getSerializationId()))
+        final short id = factory.getSerializationId();
+        if (serializationMappings.containsKey(id))
         {
-            throw new IllegalArgumentException("Cannot register two factories with the same serialization id!");
+            throw new IllegalArgumentException("Cannot register two factories with serialization id " + id);
         }
-        serializationMappings.put(factory.getSerializationId(), factory);
-
-        final Set<IFactory<?, ?>> primaryInputFactories = primaryInputMappings.get(factory.getFactoryInputType());
-        final Set<IFactory<?, ?>> primaryOutputFactories = primaryOutputMappings.get(factory.getFactoryOutputType());
-
-        if (primaryInputFactories.contains(factory) || primaryOutputFactories.contains(factory))
+        final TypeToken<?> input = factory.getFactoryInputType();
+        final TypeToken<?> output = factory.getFactoryOutputType();
+        final Set<IFactory<?, ?>> inputs = primaryInputMappings.computeIfAbsent(input, type -> new LinkedHashSet<>());
+        final Set<IFactory<?, ?>> outputs = primaryOutputMappings.computeIfAbsent(output, type -> new LinkedHashSet<>());
+        if (inputs.contains(factory) || outputs.contains(factory))
         {
             throw new IllegalArgumentException("Cannot register the same factory twice!");
         }
-
-        primaryInputFactories.add(factory);
-        primaryOutputFactories.add(factory);
-
-        final Set<TypeToken<?>> outputSuperTypes = new LinkedHashSet<>(ReflectionUtils.getSuperClasses(factory.getFactoryOutputType()));
-
-        outputSuperTypes.remove(factory.getFactoryOutputType());
-
-        if (!outputSuperTypes.isEmpty())
+        serializationMappings.put(id, factory);
+        inputs.add(factory);
+        outputs.add(factory);
+        for (final TypeToken<?> type : ReflectionUtils.getSuperClasses(output))
         {
-            outputSuperTypes.forEach(t ->
-            {
-                if (!secondaryOutputMappings.containsKey(t))
-                {
-                    secondaryOutputMappings.put(t, new HashSet<>());
-                }
-
-                secondaryOutputMappings.get(t).add(factory);
-            });
+            if (!type.equals(output)) secondaryOutputMappings.computeIfAbsent(type, ignored -> new LinkedHashSet<>()).add(factory);
         }
+        invalidateLookups();
     }
 
     @Override
@@ -269,7 +278,7 @@ public final class StandardFactoryController implements IFactoryController
     {
         final CompoundTag compound = new CompoundTag();
 
-        final IFactory<?, OUTPUT> factory = getFactoryForOutput((TypeToken<? extends OUTPUT>) TypeToken.of(object.getClass()));
+        final IFactory<?, OUTPUT> factory = getFactoryForOutput((TypeToken<? extends OUTPUT>) RAW_TYPES.get(object.getClass()));
         compound.putString(NBT_TYPE, object.getClass().getName());
         compound.put(NBT_DATA, factory.serialize(this, object));
 
@@ -306,19 +315,21 @@ public final class StandardFactoryController implements IFactoryController
 
     private String processClassRenaming(@NotNull final String previousClassName)
     {
-        if (!this.classRenamingHandlers.containsKey(previousClassName))
+        String name = previousClassName;
+        for (int remaining = classRenamingHandlers.size(); remaining > 0; --remaining)
         {
-            return previousClassName;
+            final String next = classRenamingHandlers.get(name);
+            if (next == null) return name;
+            name = next;
         }
-
-        //See if we renamed something again.
-        return processClassRenaming(this.classRenamingHandlers.get(previousClassName));
+        if (classRenamingHandlers.containsKey(name)) throw new IllegalArgumentException("Cyclic request type rename for " + previousClassName);
+        return name;
     }
 
     @Override
     public <OUTPUT> void serialize(@NotNull final FriendlyByteBuf buffer, @NotNull final OUTPUT object) throws IllegalArgumentException
     {
-        final IFactory<?, OUTPUT> factory = getFactoryForOutput((TypeToken<? extends OUTPUT>) TypeToken.of(object.getClass()));
+        final IFactory<?, OUTPUT> factory = getFactoryForOutput((TypeToken<? extends OUTPUT>) RAW_TYPES.get(object.getClass()));
         buffer.writeShort(factory.getSerializationId());
         factory.serialize(this, object, buffer);
     }
@@ -353,7 +364,7 @@ public final class StandardFactoryController implements IFactoryController
     public <INPUT, OUTPUT> OUTPUT getNewInstance(@NotNull final TypeToken<? extends OUTPUT> requestedType, @NotNull final INPUT input, @NotNull final Object... context)
       throws IllegalArgumentException, ClassCastException
     {
-        final TypeToken<? extends INPUT> inputToken = TypeToken.of((Class<? extends INPUT>) input.getClass());
+        final TypeToken<? extends INPUT> inputToken = (TypeToken<? extends INPUT>) RAW_TYPES.get(input.getClass());
         final IFactory<INPUT, OUTPUT> factory = getFactoryForIO(inputToken, requestedType);
 
         return factory.getNewInstance(this, input, context);
@@ -367,9 +378,10 @@ public final class StandardFactoryController implements IFactoryController
     }
 
     @Override
-    public <OUTPUT> void registerNewTypeOverrideHandler(@NotNull final ITypeOverrideHandler<OUTPUT> overrideHandler)
+    public synchronized <OUTPUT> void registerNewTypeOverrideHandler(@NotNull final ITypeOverrideHandler<OUTPUT> overrideHandler)
     {
         this.typeOverrideHandlers.add(overrideHandler);
+        invalidateLookups();
     }
 
     @Override

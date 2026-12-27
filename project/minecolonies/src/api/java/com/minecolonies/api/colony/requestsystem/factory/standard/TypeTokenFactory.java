@@ -4,7 +4,6 @@ import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.requestsystem.factory.IFactory;
 import com.minecolonies.api.colony.requestsystem.factory.IFactoryController;
 import com.minecolonies.api.colony.requestsystem.factory.ITypeOverrideHandler;
-import com.minecolonies.api.util.ReflectionUtils;
 import com.minecolonies.api.util.constant.NbtTagConstants;
 import com.minecolonies.api.util.constant.SerializationIdentifierConstants;
 import com.minecolonies.api.util.constant.TypeConstants;
@@ -67,7 +66,7 @@ public class TypeTokenFactory implements IFactory<Class<?>, TypeToken<?>>
         @Override
         public boolean matches(final TypeToken<?> inputType)
         {
-            return ReflectionUtils.getSuperClasses(inputType).contains(TypeConstants.TYPETOKEN);
+            return TypeToken.class.isAssignableFrom(inputType.getRawType());
         }
 
         @Override
