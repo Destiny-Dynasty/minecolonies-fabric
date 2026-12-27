@@ -62,13 +62,13 @@ public class DataPackSyncEventHandler
          * @param player    the player to send the sync packets to.
          * @param compatMsg a cached copy of this message, to avoid rebuilding it for each player.
          */
-        private static void sendPackets(@NotNull final ServerPlayer player,
-                                        @NotNull final UpdateClientWithCompatibilityMessage compatMsg)
+        private static void sendPackets(final java.util.List<ServerPlayer> recipients)
         {
-            Network.getNetwork().sendToPlayer(compatMsg, player);
-            CustomRecipeManager.getInstance().sendCustomRecipeManagerPackets(player);
-            IGlobalResearchTree.getInstance().sendGlobalResearchTreePackets(player);
-            QuestJsonListener.sendGlobalQuestPackets(player);
+            if (recipients.isEmpty()) return;
+            Network.getNetwork().sendToPlayers(new UpdateClientWithCompatibilityMessage(true), recipients);
+            CustomRecipeManager.getInstance().sendCustomRecipeManagerPackets(recipients);
+            IGlobalResearchTree.getInstance().sendGlobalResearchTreePackets(recipients);
+            QuestJsonListener.sendGlobalQuestPackets(recipients);
         }
 
         /**
@@ -87,22 +87,20 @@ public class DataPackSyncEventHandler
 
             if (event.getPlayer() == null)
             {
-                // for a reload event, we also want to rebuild various lists (mirroring FMLServerStartedEvent)
                 discoverCompatLists(server);
-
-                // and then finally update every player with the results
-                final UpdateClientWithCompatibilityMessage compatMsg = new UpdateClientWithCompatibilityMessage(true);
-                for (final ServerPlayer player : event.getPlayerList().getPlayers())
+                for (final var level : server.getAllLevels())
                 {
-                    if (player.getGameProfile() != owner)   // don't need to send them in SP, or LAN owner
+                    for (final var colony : IMinecoloniesAPI.getInstance().getColonyManager().getColonies(level))
                     {
-                        sendPackets(player, compatMsg);
+                        colony.getQuestManager().onWorldLoad();
                     }
                 }
+                sendPackets(event.getPlayerList().getPlayers().stream()
+                  .filter(player -> !player.getGameProfile().equals(owner)).toList());
             }
-            else if (event.getPlayer().getGameProfile() != owner)
+            else if (!event.getPlayer().getGameProfile().equals(owner))
             {
-                sendPackets(event.getPlayer(), new UpdateClientWithCompatibilityMessage(true));
+                sendPackets(java.util.List.of(event.getPlayer()));
             }
 
             if (MineColonies.getConfig().getServer().auditCraftingTags.get() &&
@@ -142,7 +140,7 @@ public class DataPackSyncEventHandler
             final IntegratedServer server = Minecraft.getInstance().getSingleplayerServer();
             final GameProfile owner = server == null ? null : server.getSingleplayerProfile();
 
-            if (owner != null && owner == Minecraft.getInstance().player.getGameProfile())
+            if (owner != null && Minecraft.getInstance().player != null && owner.equals(Minecraft.getInstance().player.getGameProfile()))
             {
                 // don't need to update on single player, this already happened "server-side".
                 return;

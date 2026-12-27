@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.datalistener;
 
+import java.nio.charset.StandardCharsets;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
@@ -13,7 +14,6 @@ import com.minecolonies.coremod.network.messages.client.GlobalQuestSyncMessage;
 import com.minecolonies.coremod.quests.*;
 import com.minecolonies.api.quests.IQuestTriggerTemplate;
 import com.minecolonies.api.quests.ITriggerReturnData;
-import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -38,9 +38,9 @@ public class QuestJsonListener extends SimpleJsonResourceReloadListener
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     /**
-     * The last json map.
+     * Only the wire payload survives parsing. Reuse it across logins until data packs reload.
      */
-    private static Map<ResourceLocation, JsonElement> globalJsonElementMap = new HashMap<>();
+    private static volatile GlobalQuestSyncMessage snapshot;
 
     /**
      * Set up the core loading, with the directory in the datapack that contains this data Directory is: <namespace>/quests/<path>
@@ -56,14 +56,13 @@ public class QuestJsonListener extends SimpleJsonResourceReloadListener
      */
     public static void sendGlobalQuestPackets(final ServerPlayer player)
     {
-        final FriendlyByteBuf byteBuf = new FriendlyByteBuf(Unpooled.buffer());
-        byteBuf.writeInt(globalJsonElementMap.size());
-        for (final Map.Entry<ResourceLocation, JsonElement> entry : globalJsonElementMap.entrySet())
-        {
-            byteBuf.writeResourceLocation(entry.getKey());
-            byteBuf.writeByteArray(entry.getValue().toString().getBytes());
-        }
-        Network.getNetwork().sendToPlayer(new GlobalQuestSyncMessage(byteBuf), player);
+        sendGlobalQuestPackets(List.of(player));
+    }
+
+    public static void sendGlobalQuestPackets(final Collection<ServerPlayer> recipients)
+    {
+        final var packet = snapshot;
+        if (packet != null && !recipients.isEmpty()) Network.getNetwork().sendToPlayers(packet, recipients);
     }
 
     /**
@@ -72,21 +71,31 @@ public class QuestJsonListener extends SimpleJsonResourceReloadListener
      */
     public static void readGlobalQuestPackets(final FriendlyByteBuf byteBuf)
     {
-        globalJsonElementMap.clear();
-        final int size = byteBuf.readInt();
-        for (int i = 0; i < size; i++)
+        final Map<ResourceLocation, JsonElement> received = new LinkedHashMap<>();
+        final int count = byteBuf.readInt();
+        if (count < 0 || count > byteBuf.readableBytes() / 3) throw new IllegalArgumentException("Invalid quest count");
+        for (int i = 0; i < count; i++)
         {
-            globalJsonElementMap.put(byteBuf.readResourceLocation(), GSON.fromJson(new String(byteBuf.readByteArray()), JsonObject.class));
+            final var id = byteBuf.readResourceLocation();
+            final byte[] bytes = byteBuf.readByteArray();
+            received.put(id, GSON.fromJson(new String(bytes, StandardCharsets.UTF_8), JsonObject.class));
         }
-        apply(globalJsonElementMap);
+        apply(received);
     }
 
     @Override
     protected void apply(final Map<ResourceLocation, JsonElement> jsonElementMap, final @NotNull ResourceManager resourceManager, final @NotNull ProfilerFiller profiler)
     {
-        globalJsonElementMap.clear();
-        globalJsonElementMap.putAll(jsonElementMap);
         apply(jsonElementMap);
+        snapshot = new GlobalQuestSyncMessage(buffer -> {
+            buffer.writeInt(IQuestManager.GLOBAL_SERVER_QUESTS.size());
+            for (final var entry : jsonElementMap.entrySet())
+            {
+                if (!IQuestManager.GLOBAL_SERVER_QUESTS.containsKey(entry.getKey())) continue;
+                buffer.writeResourceLocation(entry.getKey());
+                buffer.writeByteArray(entry.getValue().toString().getBytes(StandardCharsets.UTF_8));
+            }
+        });
     }
 
     /**
@@ -95,28 +104,23 @@ public class QuestJsonListener extends SimpleJsonResourceReloadListener
      */
     private static void apply(final Map<ResourceLocation, JsonElement> jsonElementMap)
     {
-        Log.getLogger().info("Loading quests from data");
-
-        // We start by clearing all old requests.
-        IQuestManager.GLOBAL_SERVER_QUESTS.clear();
-
-        for (final Map.Entry<ResourceLocation, JsonElement> entry : jsonElementMap.entrySet())
+        final Map<ResourceLocation, IQuestTemplate> parsed = new LinkedHashMap<>();
+        for (final var entry : jsonElementMap.entrySet())
         {
-            final ResourceLocation fileResLoc = entry.getKey();
-            final JsonObject questDataJson = entry.getValue().getAsJsonObject();
-
             try
             {
-                final IQuestTemplate data = loadDataFromJson(fileResLoc, questDataJson);
-                IQuestManager.GLOBAL_SERVER_QUESTS.put(fileResLoc, data);
+                final var template = loadDataFromJson(entry.getKey(), entry.getValue().getAsJsonObject());
+                if (template.getObjectiveCount() == 0) throw new IllegalArgumentException("Quest has no objectives");
+                parsed.put(entry.getKey(), template);
             }
-            catch (Exception e)
+            catch (final Exception e)
             {
-                Log.getLogger().error("Skipping quest: " + fileResLoc + " due to parsing error:", e);
+                Log.getLogger().error("Skipping quest {} due to a parsing error", entry.getKey(), e);
             }
         }
-
-        Log.getLogger().info("Finished loading quests from data");
+        IQuestManager.GLOBAL_SERVER_QUESTS.putAll(parsed);
+        IQuestManager.GLOBAL_SERVER_QUESTS.keySet().retainAll(parsed.keySet());
+        Log.getLogger().info("Loaded {} quests", parsed.size());
     }
 
     public static IQuestTemplate loadDataFromJson(final ResourceLocation questId, final JsonObject jsonObject) throws Exception

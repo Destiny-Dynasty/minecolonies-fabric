@@ -7283,7 +7283,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             questPayload.release();
         }
         assertClientBoundBufferedRoundTrip(helper, questMessage, GlobalQuestSyncMessage::new,
-          "questBuffer", "GlobalQuestSyncMessage");
+          null, "GlobalQuestSyncMessage");
 
         final FriendlyByteBuf researchPayload = new FriendlyByteBuf(Unpooled.buffer());
         researchPayload.writeVarInt(2);
@@ -7298,7 +7298,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             researchPayload.release();
         }
         assertClientBoundBufferedRoundTrip(helper, researchMessage, GlobalResearchTreeMessage::new,
-          "treeBuffer", "GlobalResearchTreeMessage");
+          null, "GlobalResearchTreeMessage");
 
         final FriendlyByteBuf recipePayload = new FriendlyByteBuf(Unpooled.buffer());
         recipePayload.writeVarInt(1);
@@ -7313,10 +7313,10 @@ public final class MineColoniesGameTests implements FabricGameTest
             recipePayload.release();
         }
         assertClientBoundBufferedRoundTrip(helper, recipeMessage, CustomRecipeManagerMessage::new,
-          "managerBuffer", "CustomRecipeManagerMessage");
+          null, "CustomRecipeManagerMessage");
 
         assertClientBoundBufferedRoundTrip(helper, new UpdateClientWithCompatibilityMessage(true),
-          UpdateClientWithCompatibilityMessage::new, "buffer", "UpdateClientWithCompatibilityMessage");
+          UpdateClientWithCompatibilityMessage::new, null, "UpdateClientWithCompatibilityMessage");
 
         assertClientBoundRoundTrip(helper,
           new OpenSuggestionWindowMessage(Blocks.DIAMOND_BLOCK.defaultBlockState(),
@@ -12956,10 +12956,10 @@ public final class MineColoniesGameTests implements FabricGameTest
         }
         finally
         {
-            releaseMessageBuffer(original, bufferFieldName);
-            if (decoded != null)
+            if (bufferFieldName != null)
             {
-                releaseMessageBuffer(decoded, bufferFieldName);
+                releaseMessageBuffer(original, bufferFieldName);
+                if (decoded != null) releaseMessageBuffer(decoded, bufferFieldName);
             }
         }
     }

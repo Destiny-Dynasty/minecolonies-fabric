@@ -13,7 +13,6 @@ import com.minecolonies.api.research.effects.IResearchEffect;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.Network;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
-import io.netty.buffer.Unpooled;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -225,10 +224,13 @@ public class GlobalResearchTree implements IGlobalResearchTree
     @Override
     public void sendGlobalResearchTreePackets(final ServerPlayer player)
     {
-        final FriendlyByteBuf researchTreeFriendlyByteBuf = new FriendlyByteBuf(Unpooled.buffer());
-        serializeNetworkData(researchTreeFriendlyByteBuf);
+        sendGlobalResearchTreePackets(java.util.List.of(player));
+    }
 
-        Network.getNetwork().sendToPlayer(new GlobalResearchTreeMessage(researchTreeFriendlyByteBuf), player);
+    @Override
+    public void sendGlobalResearchTreePackets(final java.util.Collection<ServerPlayer> recipients)
+    {
+        if (!recipients.isEmpty()) Network.getNetwork().sendToPlayers(new GlobalResearchTreeMessage(this::serializeNetworkData), recipients);
     }
 
     public void serializeNetworkData(final FriendlyByteBuf buf)
@@ -264,7 +266,8 @@ public class GlobalResearchTree implements IGlobalResearchTree
                 addResearch(newResearch.getBranch(), newResearch, true);
             }
         }
-        for (int i = 0; i < researchTree.entrySet().size(); i++)
+        // Branch metadata occupies the rest of this message, including empty branches.
+        while (buf.isReadable())
         {
             ResourceLocation branchId = buf.readResourceLocation();
             branchDatas.put(branchId, new GlobalResearchBranch(buf.readNbt()));

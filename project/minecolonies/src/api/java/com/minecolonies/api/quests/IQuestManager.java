@@ -6,7 +6,6 @@ import net.minecraft.world.entity.player.Player;
 import com.minecolonies.fabric.util.INBTSerializable;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -18,7 +17,14 @@ public interface IQuestManager extends INBTSerializable<CompoundTag>
     /**
      * All quests that exist.
      */
-   Map<ResourceLocation, IQuestTemplate> GLOBAL_SERVER_QUESTS = new HashMap<>();
+   Map<ResourceLocation, IQuestTemplate> GLOBAL_SERVER_QUESTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A saved objective can be absent while a data pack is disabled or being reloaded. */
+    static IQuestObjectiveTemplate getObjective(final ResourceLocation id, final int index)
+    {
+        final IQuestTemplate template = id == null ? null : GLOBAL_SERVER_QUESTS.get(id);
+        return template == null || index < 0 || index >= template.getObjectiveCount() ? null : template.getObjective(index);
+    }
 
     /**
      * Have player attempt to accept a colony quest.
@@ -57,6 +63,9 @@ public interface IQuestManager extends INBTSerializable<CompoundTag>
      * On world load handling.
      */
     void onWorldLoad();
+
+    /** Stop listening for player actions without deleting saved objectives. */
+    default void onWorldUnload() {}
 
     /**
      * Unlock a quest with a given id.

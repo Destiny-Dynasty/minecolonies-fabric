@@ -9,7 +9,6 @@ import com.minecolonies.api.loot.ModLootTables;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.buildings.modules.AnimalHerdingModule;
-import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -351,9 +350,12 @@ public class CustomRecipeManager
      */
     public void sendCustomRecipeManagerPackets(final ServerPlayer player)
     {
-        final FriendlyByteBuf recipeMgrFriendlyByteBuf = new FriendlyByteBuf(Unpooled.buffer());
-        serializeNetworkData(recipeMgrFriendlyByteBuf);
-        Network.getNetwork().sendToPlayer(new CustomRecipeManagerMessage(recipeMgrFriendlyByteBuf), player);
+        sendCustomRecipeManagerPackets(java.util.List.of(player));
+    }
+
+    public void sendCustomRecipeManagerPackets(final java.util.Collection<ServerPlayer> recipients)
+    {
+        if (!recipients.isEmpty()) Network.getNetwork().sendToPlayers(new CustomRecipeManagerMessage(this::serializeNetworkData), recipients);
     }
 
     /**

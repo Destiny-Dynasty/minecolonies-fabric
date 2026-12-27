@@ -68,6 +68,8 @@ public abstract class ClientMessageBridge
     public abstract void handleUpdateClientWithCompatibilityMessage(FriendlyByteBuf buffer);
 
     public abstract void handleGlobalQuestSyncMessage(FriendlyByteBuf buffer);
+    public abstract void handleGlobalResearchTreeMessage(FriendlyByteBuf buffer);
+    public abstract void handleCustomRecipeManagerMessage(FriendlyByteBuf buffer);
 
     public abstract void handleOpenBuildWindowMessage(BlockPos pos, String packName, String path, Rotation rotation,
       boolean mirror, boolean plantation);

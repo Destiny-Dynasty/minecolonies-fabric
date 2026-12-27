@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.client.network;
 
+import com.minecolonies.coremod.colony.crafting.CustomRecipeManager;
+import com.minecolonies.api.research.IGlobalResearchTree;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.api.colony.permissions.Action;
@@ -255,6 +257,18 @@ public final class ClientNetworkHooks extends ClientMessageBridge
     }
 
     /** Apply the server quest snapshot on the client. */
+    @Override
+    public void handleGlobalResearchTreeMessage(final FriendlyByteBuf buffer)
+    {
+        if (Minecraft.getInstance().level != null) IGlobalResearchTree.getInstance().handleGlobalResearchTreeMessage(buffer);
+    }
+
+    @Override
+    public void handleCustomRecipeManagerMessage(final FriendlyByteBuf buffer)
+    {
+        if (Minecraft.getInstance().level != null) CustomRecipeManager.getInstance().handleCustomRecipeManagerMessage(buffer);
+    }
+
     @Override
     public void handleGlobalQuestSyncMessage(final FriendlyByteBuf buffer)
     {

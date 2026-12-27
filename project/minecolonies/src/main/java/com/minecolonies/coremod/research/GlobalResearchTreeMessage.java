@@ -1,73 +1,31 @@
 package com.minecolonies.coremod.research;
 
-import com.minecolonies.api.network.IMessage;
-import com.minecolonies.api.research.IGlobalResearchTree;
-import net.minecraft.client.Minecraft;
+import com.minecolonies.fabric.network.DataSyncMessage;
+import com.minecolonies.fabric.network.ClientMessageBridge;
 import net.minecraft.network.FriendlyByteBuf;
-import com.minecolonies.fabric.dist.Dist;
-import com.minecolonies.fabric.dist.OnlyIn;
-import com.minecolonies.fabric.LogicalSide;
-import com.minecolonies.fabric.network.NetworkEvent;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * The message used to synchronize global research trees from a server to a remote client.
  */
-public class GlobalResearchTreeMessage implements IMessage
+public class GlobalResearchTreeMessage extends DataSyncMessage
 {
-
-    /**
-     * The buffer with the data.
-     */
-    private FriendlyByteBuf treeBuffer;
-
-    /**
-     * Empty constructor used when registering the message
-     */
     public GlobalResearchTreeMessage()
     {
-        super();
     }
 
-    /**
-     * Add or Update a GlobalResearchTree on the client.
-     *
-     * @param buf               the bytebuffer.
-     */
-    public GlobalResearchTreeMessage(final FriendlyByteBuf buf)
+    public GlobalResearchTreeMessage(final FriendlyByteBuf buffer)
     {
-        this.treeBuffer = new FriendlyByteBuf(buf.copy());
+        super(buffer);
     }
 
-    @Override
-    public void fromBytes(@NotNull final FriendlyByteBuf buf)
+    public GlobalResearchTreeMessage(final java.util.function.Consumer<FriendlyByteBuf> writer)
     {
-        treeBuffer = new FriendlyByteBuf(buf.retain());
+        super(writer);
     }
 
     @Override
-    public void toBytes(@NotNull final FriendlyByteBuf buf)
+    protected void deliver(final ClientMessageBridge client, final FriendlyByteBuf data)
     {
-        treeBuffer.resetReaderIndex();
-        buf.writeBytes(treeBuffer);
-    }
-
-    @Nullable
-    @Override
-    public LogicalSide getExecutionSide()
-    {
-        return LogicalSide.CLIENT;
-    }
-
-    @OnlyIn(Dist.CLIENT)
-    @Override
-    public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
-    {
-        if (Minecraft.getInstance().level != null)
-        {
-            IGlobalResearchTree.getInstance().handleGlobalResearchTreeMessage(treeBuffer);
-        }
-        treeBuffer.release();
+        client.handleGlobalResearchTreeMessage(data);
     }
 }

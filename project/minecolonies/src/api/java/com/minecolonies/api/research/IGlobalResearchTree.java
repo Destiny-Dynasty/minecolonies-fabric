@@ -167,4 +167,9 @@ public interface IGlobalResearchTree
      *                      all players should be updated on a data pack reload.
      */
     void sendGlobalResearchTreePackets(final ServerPlayer player);
+
+    default void sendGlobalResearchTreePackets(final java.util.Collection<ServerPlayer> recipients)
+    {
+        for (final ServerPlayer player : recipients) sendGlobalResearchTreePackets(player);
+    }
 }
