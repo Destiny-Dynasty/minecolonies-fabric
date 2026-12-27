@@ -17,7 +17,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.Nullable;
 
-import java.nio.file.Path;
 
 import static com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE.TAG_BLUEPRINTDATA;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_NAME;
@@ -131,51 +130,65 @@ public abstract class AbstractJobStructure<AI extends AbstractAISkeleton<J>, J e
      */
     public void complete()
     {
-        getWorkOrder().onCompleted(getCitizen().getColony(), this.getCitizen());
-
-        if (blueprint != null)
+        final IWorkOrder order = getWorkOrder();
+        final Blueprint plan = blueprint;
+        if (order != null)
         {
-            final CompoundTag[][][] tileEntityData = blueprint.getTileEntities();
-            for (short x = 0; x < blueprint.getSizeX(); x++)
+            order.onCompleted(getColony(), getCitizen());
+            if (plan != null && getColony().getWorld() instanceof ServerLevel level)
             {
-                for (short y = 0; y < blueprint.getSizeY(); y++)
+                applyBlueprintData(order, plan, level);
+            }
+            getColony().getWorkManager().removeWorkOrder(order);
+        }
+        if (order == null || workOrderId == order.getID())
+        {
+            setWorkOrder(null);
+            setBlueprint(null);
+        }
+    }
+
+    private static void applyBlueprintData(final IWorkOrder order, final Blueprint plan, final ServerLevel level)
+    {
+        final CompoundTag[][][] tiles = plan.getTileEntities();
+        final BlockPos origin = order.getLocation().subtract(plan.getPrimaryBlockOffset());
+        final var pack = StructurePacks.getStructurePack(plan.getPackName());
+        for (int y = 0; y < tiles.length; y++)
+        {
+            final CompoundTag[][] plane = tiles[y];
+            for (int z = 0; z < plane.length; z++)
+            {
+                final CompoundTag[] row = plane[z];
+                for (int x = 0; x < row.length; x++)
                 {
-                    for (short z = 0; z < blueprint.getSizeZ(); z++)
+                    final CompoundTag source = row[x];
+                    if (source == null || !source.contains(TAG_BLUEPRINTDATA, net.minecraft.nbt.Tag.TAG_COMPOUND)) continue;
+
+                    final BlockPos pos = origin.offset(x, y, z);
+                    final BlockEntity tile = level.getBlockEntity(pos);
+                    if (!(tile instanceof IBlueprintDataProviderBE provider)) continue;
+                    try
                     {
-                        final CompoundTag compoundNBT = tileEntityData[y][z][x];
-                        if (compoundNBT != null && compoundNBT.contains(TAG_BLUEPRINTDATA))
+                        // These relative names belong to a reusable blueprint. Only resolve the data sent to this controller.
+                        final CompoundTag copy = source.copy();
+                        final CompoundTag data = copy.getCompound(TAG_BLUEPRINTDATA);
+                        if (pack != null && plan.getFilePath() != null)
                         {
-                            final BlockPos tePos = getWorkOrder().getLocation().subtract(blueprint.getPrimaryBlockOffset()).offset(x, y, z);
-                            final BlockEntity te = getColony().getWorld().getBlockEntity(tePos);
-                            if (te instanceof IBlueprintDataProviderBE)
-                            {
-                                final CompoundTag tagData = compoundNBT.getCompound(TAG_BLUEPRINTDATA);
-                                final String schematicPath = tagData.getString(TAG_NAME);
-                                final String location = StructurePacks.getStructurePack(blueprint.getPackName()).getSubPath(Utils.resolvePath(blueprint.getFilePath(), schematicPath));
-
-                                tagData.putString(TAG_NAME, location);
-                                tagData.putString(NbtTagConstants.TAG_PACK, blueprint.getPackName());
-
-                                try
-                                {
-                                    ((IBlueprintDataProviderBE) te).readSchematicDataFromNBT(compoundNBT);
-                                }
-                                catch (final Exception e)
-                                {
-                                    Log.getLogger().warn("Broken deco-controller at: " + x + " " + y + " " + z);
-                                }
-                                ((ServerLevel) getColony().getWorld()).getChunkSource().blockChanged(tePos);
-                                te.setChanged();
-                            }
+                            final String path = pack.getSubPath(Utils.resolvePath(plan.getFilePath(), data.getString(TAG_NAME)));
+                            data.putString(TAG_NAME, path);
                         }
+                        if (plan.getPackName() != null) data.putString(NbtTagConstants.TAG_PACK, plan.getPackName());
+                        provider.readSchematicDataFromNBT(copy);
+                        level.getChunkSource().blockChanged(pos);
+                        tile.setChanged();
+                    }
+                    catch (final RuntimeException failure)
+                    {
+                        Log.getLogger().warn("Failed to apply blueprint data to {} at {}", plan.getName(), pos, failure);
                     }
                 }
             }
         }
-
-        getCitizen().getColony().getWorkManager().removeWorkOrder(workOrderId);
-        setWorkOrder(null);
-        setBlueprint(null);
     }
 
     /**

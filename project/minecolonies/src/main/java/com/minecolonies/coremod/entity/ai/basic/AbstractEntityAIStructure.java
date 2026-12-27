@@ -166,6 +166,22 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                        && worldState.getBlock() instanceof AbstractBlockHut);
     };
 
+    // Reject other stages before touching world chunks. Share the exact filters with material estimation.
+    protected final TriPredicate<BlueprintPositionInfo, BlockPos, IStructureHandler> skipSolid = (info, pos, handler) ->
+      !BlockUtils.canBlockFloatInAir(info.getBlockInfo().getState()) || isDecoItem(info.getBlockInfo().getState().getBlock())
+        || DONT_TOUCH_PREDICATE.test(info, pos, handler);
+    protected final TriPredicate<BlueprintPositionInfo, BlockPos, IStructureHandler> skipWeakSolid = (info, pos, handler) ->
+      !BlockUtils.isWeakSolidBlock(info.getBlockInfo().getState()) || DONT_TOUCH_PREDICATE.test(info, pos, handler);
+    protected final TriPredicate<BlueprintPositionInfo, BlockPos, IStructureHandler> skipDecoration = (info, pos, handler) ->
+      (BlockUtils.isAnySolid(info.getBlockInfo().getState()) && !isDecoItem(info.getBlockInfo().getState().getBlock()))
+        || DONT_TOUCH_PREDICATE.test(info, pos, handler);
+    protected final TriPredicate<BlueprintPositionInfo, BlockPos, IStructureHandler> skipEntity = (info, pos, handler) ->
+      info.getEntities().length == 0 || DONT_TOUCH_PREDICATE.test(info, pos, handler);
+    private final TriPredicate<BlueprintPositionInfo, BlockPos, IStructureHandler> skipClear = (info, pos, handler) ->
+      !(info.getBlockInfo().getState().getBlock() instanceof AirBlock) || DONT_TOUCH_PREDICATE.test(info, pos, handler)
+        || handler.getWorld().isEmptyBlock(pos);
+
+
     /**
      * Position where the Builders constructs from.
      */
@@ -444,10 +460,7 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                   null,
                   progress,
                   StructurePlacer.Operation.BLOCK_PLACEMENT,
-                  () -> placer.getIterator()
-                          .increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> !BlockUtils.canBlockFloatInAir(info.getBlockInfo().getState()) || isDecoItem(info.getBlockInfo()
-                                                                                                                                                  .getState()
-                                                                                                                                                  .getBlock()))),
+                  () -> placer.getIterator().increment(skipSolid),
                   false);
                 break;
             case WEAK_SOLID:
@@ -457,8 +470,7 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                   null,
                   progress,
                   StructurePlacer.Operation.BLOCK_PLACEMENT,
-                  () -> placer.getIterator()
-                          .increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> !BlockUtils.isWeakSolidBlock(info.getBlockInfo().getState()))),
+                  () -> placer.getIterator().increment(skipWeakSolid),
                   false);
                 break;
             case CLEAR_WATER:
@@ -473,8 +485,7 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                   null,
                   progress,
                   StructurePlacer.Operation.BLOCK_PLACEMENT,
-                  () -> placer.getIterator()
-                          .decrement(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> !(info.getBlockInfo().getState().getBlock() instanceof AirBlock) || (handler.getWorld().isEmptyBlock(pos)))),
+                  () -> placer.getIterator().decrement(skipClear),
                   false);
                 break;
             case DECORATE:
@@ -484,16 +495,13 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                   null,
                   progress,
                   StructurePlacer.Operation.BLOCK_PLACEMENT,
-                  () -> placer.getIterator()
-                          .increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> BlockUtils.isAnySolid(info.getBlockInfo().getState()) && !isDecoItem(info.getBlockInfo()
-                                                                                                                                                   .getState()
-                                                                                                                                                   .getBlock()))),
+                  () -> placer.getIterator().increment(skipDecoration),
                   false);
                 break;
             case SPAWN:
                 // entities
                 result = placer.executeStructureStep(world, null, progress, StructurePlacer.Operation.BLOCK_PLACEMENT,
-                  () -> placer.getIterator().increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> info.getEntities().length == 0)), true);
+                  () -> placer.getIterator().increment(skipEntity), true);
                 break;
             case REMOVE_WATER:
                 //water

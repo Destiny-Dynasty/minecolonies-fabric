@@ -1,5 +1,7 @@
 package com.minecolonies.apiimp.initializer;
 
+import net.minecraft.world.entity.EntityDimensions;
+import net.fabricmc.fabric.api.object.builder.v1.entity.FabricEntityTypeBuilder;
 import com.minecolonies.api.entity.MinecoloniesMinecart;
 import com.minecolonies.api.entity.ModEntities;
 import com.minecolonies.api.util.constant.Constants;
@@ -31,7 +33,6 @@ import net.minecraftforge.fml.common.Mod;
 import com.minecolonies.fabric.registry.FabricRegistries;
 import com.minecolonies.fabric.registry.FabricRegistry;
 import net.minecraftforge.registries.RegisterEvent;
-import org.jetbrains.annotations.Nullable;
 
 import static com.minecolonies.api.util.constant.CitizenConstants.CITIZEN_HEIGHT;
 import static com.minecolonies.api.util.constant.CitizenConstants.CITIZEN_WIDTH;
@@ -44,171 +45,51 @@ public class EntityInitializer
     {
         if (event.getRegistryKey().equals(FabricRegistries.Keys.ENTITY_TYPES))
         {
-            final @Nullable FabricRegistry<EntityType<?>> registry = event.getFabricRegistry();
-
-            ModEntities.CITIZEN = build(registry, "citizen",
-              EntityType.Builder.of(EntityCitizen::new, MobCategory.CREATURE)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT)
-                );
-
-            ModEntities.FISHHOOK = build(registry, "fishhook",
-              EntityType.Builder.<NewBobberEntity>of(NewBobberEntity::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY_FISHHOOK)
-                .sized(0.25F, 0.25F)
-
-                );
-
-            ModEntities.VISITOR = build(registry, "visitor", EntityType.Builder.of(VisitorCitizen::new, MobCategory.CREATURE)
-              .clientTrackingRange(ENTITY_TRACKING_RANGE)
-              .updateInterval(ENTITY_UPDATE_FREQUENCY)
-              .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT)
-              );
-
-            ModEntities.MERCENARY = build(registry, "mercenary",
-              EntityType.Builder.of(EntityMercenary::new, MobCategory.CREATURE)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.BARBARIAN = build(registry, "barbarian",
-              EntityType.Builder.of(EntityBarbarian::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.ARCHERBARBARIAN = build(registry, "archerbarbarian",
-              EntityType.Builder.of(EntityArcherBarbarian::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.CHIEFBARBARIAN = build(registry, "chiefbarbarian",
-              EntityType.Builder.of(EntityChiefBarbarian::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.PIRATE = build(registry, "pirate",
-              EntityType.Builder.of(EntityPirate::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.ARCHERPIRATE = build(registry, "archerpirate",
-              EntityType.Builder.of(EntityArcherPirate::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.CHIEFPIRATE = build(registry, "chiefpirate",
-              EntityType.Builder.of(EntityCaptainPirate::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.SITTINGENTITY = build(registry, "sittingentity",
-              EntityType.Builder.<SittingEntity>of(SittingEntity::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized(0F, 0.5F));
-
-            ModEntities.MINECART = build(registry, "mcminecart",
-              EntityType.Builder.of(MinecoloniesMinecart::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized(0.98F, 0.7F));
-
-            ModEntities.MUMMY = build(registry, "mummy",
-              EntityType.Builder.of(EntityMummy::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.ARCHERMUMMY = build(registry, "archermummy",
-              EntityType.Builder.of(EntityArcherMummy::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.PHARAO = build(registry, "pharao",
-              EntityType.Builder.of(EntityPharao::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.AMAZON = build(registry, "amazon",
-              EntityType.Builder.of(EntityArcherAmazon::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.AMAZONSPEARMAN = build(registry, "amazonspearman",
-              EntityType.Builder.of(EntityAmazonSpearman::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.AMAZONCHIEF = build(registry, "amazonchief",
-              EntityType.Builder.of(EntityAmazonChief::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.FIREARROW = build(registry, "firearrow",
-              EntityType.Builder.of(FireArrowEntity::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY_FISHHOOK)
-                .sized(0.5F, 0.5F)
-                );
-
-            ModEntities.MC_NORMAL_ARROW = build(registry, "mcnormalarrow",
-              EntityType.Builder.of(CustomArrowEntity::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY_FISHHOOK)
-                .sized(0.5F, 0.5F)
-                );
-
-            ModEntities.DRUID_POTION = build(registry, "druidpotion",
-              EntityType.Builder.<DruidPotionEntity>of(DruidPotionEntity::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY_FISHHOOK)
-                .sized(0.25F, 0.25F)
-                );
-
-            ModEntities.SHIELDMAIDEN = build(registry, "shieldmaiden",
-              EntityType.Builder.of(EntityShieldmaiden::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.NORSEMEN_ARCHER = build(registry, "norsemenarcher",
-              EntityType.Builder.of(EntityNorsemenArcher::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.NORSEMEN_CHIEF = build(registry, "norsemenchief",
-              EntityType.Builder.of(EntityNorsemenChief::new, MobCategory.MONSTER)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY)
-                .sized((float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT));
-
-            ModEntities.SPEAR = build(registry, "spear",
-              EntityType.Builder.<SpearEntity>of(SpearEntity::new, MobCategory.MISC)
-                .clientTrackingRange(ENTITY_TRACKING_RANGE)
-                .updateInterval(ENTITY_UPDATE_FREQUENCY_FISHHOOK)
-                .sized(0.5F, 0.5F)
-                );
+            final FabricRegistry<EntityType<?>> registry = event.getFabricRegistry();
+            ModEntities.CITIZEN = build(registry, "citizen", MobCategory.CREATURE, EntityCitizen::new);
+            ModEntities.FISHHOOK = build(registry, "fishhook", MobCategory.MISC, NewBobberEntity::new, ENTITY_UPDATE_FREQUENCY_FISHHOOK, 0.25F, 0.25F);
+            ModEntities.VISITOR = build(registry, "visitor", MobCategory.CREATURE, VisitorCitizen::new);
+            ModEntities.MERCENARY = build(registry, "mercenary", MobCategory.CREATURE, EntityMercenary::new);
+            ModEntities.BARBARIAN = build(registry, "barbarian", MobCategory.MONSTER, EntityBarbarian::new);
+            ModEntities.ARCHERBARBARIAN = build(registry, "archerbarbarian", MobCategory.MONSTER, EntityArcherBarbarian::new);
+            ModEntities.CHIEFBARBARIAN = build(registry, "chiefbarbarian", MobCategory.MONSTER, EntityChiefBarbarian::new);
+            ModEntities.PIRATE = build(registry, "pirate", MobCategory.MONSTER, EntityPirate::new);
+            ModEntities.ARCHERPIRATE = build(registry, "archerpirate", MobCategory.MONSTER, EntityArcherPirate::new);
+            ModEntities.CHIEFPIRATE = build(registry, "chiefpirate", MobCategory.MONSTER, EntityCaptainPirate::new);
+            ModEntities.SITTINGENTITY = build(registry, "sittingentity", MobCategory.MISC, SittingEntity::new, ENTITY_UPDATE_FREQUENCY, 0F, 0.5F);
+            ModEntities.MINECART = build(registry, "mcminecart", MobCategory.MISC, MinecoloniesMinecart::new, ENTITY_UPDATE_FREQUENCY, 0.98F, 0.7F);
+            ModEntities.MUMMY = build(registry, "mummy", MobCategory.MONSTER, EntityMummy::new);
+            ModEntities.ARCHERMUMMY = build(registry, "archermummy", MobCategory.MONSTER, EntityArcherMummy::new);
+            ModEntities.PHARAO = build(registry, "pharao", MobCategory.MONSTER, EntityPharao::new);
+            ModEntities.AMAZON = build(registry, "amazon", MobCategory.MONSTER, EntityArcherAmazon::new);
+            ModEntities.AMAZONSPEARMAN = build(registry, "amazonspearman", MobCategory.MONSTER, EntityAmazonSpearman::new);
+            ModEntities.AMAZONCHIEF = build(registry, "amazonchief", MobCategory.MONSTER, EntityAmazonChief::new);
+            ModEntities.FIREARROW = build(registry, "firearrow", MobCategory.MISC, FireArrowEntity::new, ENTITY_UPDATE_FREQUENCY_FISHHOOK, 0.5F, 0.5F);
+            ModEntities.MC_NORMAL_ARROW = build(registry, "mcnormalarrow", MobCategory.MISC, CustomArrowEntity::new, ENTITY_UPDATE_FREQUENCY_FISHHOOK, 0.5F, 0.5F);
+            ModEntities.DRUID_POTION = build(registry, "druidpotion", MobCategory.MISC, DruidPotionEntity::new, ENTITY_UPDATE_FREQUENCY_FISHHOOK, 0.25F, 0.25F);
+            ModEntities.SHIELDMAIDEN = build(registry, "shieldmaiden", MobCategory.MONSTER, EntityShieldmaiden::new);
+            ModEntities.NORSEMEN_ARCHER = build(registry, "norsemenarcher", MobCategory.MONSTER, EntityNorsemenArcher::new);
+            ModEntities.NORSEMEN_CHIEF = build(registry, "norsemenchief", MobCategory.MONSTER, EntityNorsemenChief::new);
+            ModEntities.SPEAR = build(registry, "spear", MobCategory.MISC, SpearEntity::new, ENTITY_UPDATE_FREQUENCY_FISHHOOK, 0.5F, 0.5F);
         }
     }
 
-    private static <T extends Entity> EntityType<T> build(FabricRegistry<EntityType<?>> registry, final String key, final EntityType.Builder<T> builder)
+    private static <T extends Entity> EntityType<T> build(final FabricRegistry<EntityType<?>> registry, final String key, final MobCategory category,
+      final EntityType.EntityFactory<T> factory)
     {
-        EntityType<T> entity = builder.build(Constants.MOD_ID + ":" + key);
-        registry.register(new ResourceLocation(Constants.MOD_ID + ":" + key), entity);
+        return build(registry, key, category, factory, ENTITY_UPDATE_FREQUENCY, (float) CITIZEN_WIDTH, (float) CITIZEN_HEIGHT);
+    }
+
+    private static <T extends Entity> EntityType<T> build(final FabricRegistry<EntityType<?>> registry, final String key, final MobCategory category,
+      final EntityType.EntityFactory<T> factory, final int interval, final float width, final float height)
+    {
+        // Vanilla's clientTrackingRange accepts chunks. The shared constant is a distance in blocks.
+        final EntityType<T> entity = FabricEntityTypeBuilder.create(category, factory)
+          .dimensions(EntityDimensions.scalable(width, height))
+          .trackRangeBlocks(ENTITY_TRACKING_RANGE)
+          .trackedUpdateRate(interval)
+          .build();
+        registry.register(new ResourceLocation(Constants.MOD_ID, key), entity);
         return entity;
     }
 

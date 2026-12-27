@@ -622,6 +622,14 @@ public final class MineColoniesGameTests implements FabricGameTest
 
             final Entity entity = entityType.create(level);
             helper.assertTrue(entity != null, "Could not instantiate custom entity type " + id);
+            helper.assertTrue(entityType.clientTrackingRange() * 16 == Constants.ENTITY_TRACKING_RANGE, "Tracking units changed for " + id);
+            final boolean slowUpdate = switch (id.getPath())
+            {
+                case "fishhook", "firearrow", "mcnormalarrow", "druidpotion", "spear" -> true;
+                default -> false;
+            };
+            helper.assertTrue(entityType.updateInterval() == (slowUpdate ? Constants.ENTITY_UPDATE_FREQUENCY_FISHHOOK : Constants.ENTITY_UPDATE_FREQUENCY)
+                && entityType.canSerialize() && entityType.canSummon(), "Unexpected persistence or update policy for " + id);
             entity.setPos(helper.absolutePos(new BlockPos(1 + customEntityCount, 1, 1)).getCenter());
 
             final CompoundTag serialized = entity.saveWithoutId(new CompoundTag());
@@ -1425,6 +1433,36 @@ public final class MineColoniesGameTests implements FabricGameTest
         first.job().setWorkOrder(null);
         first.builder().searchWorkOrder();
         helper.assertTrue(first.job().getWorkOrder() == priority, "Reserved job did not resume");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_invalid_order", timeoutTicks = 200)
+    public void invalidWorkOrderCleansUpOnceAndCannotRemoveItsReplacement(final GameTestHelper helper)
+    {
+        final AssignedBuilder setup = setupAssignedBuilder(helper);
+        setup.citizen().getEntity().orElseThrow().setNoAi(true);
+        final var manager = setup.colony().getWorkManager();
+        final var tag = new net.minecraft.nbt.CompoundTag();
+        registerTestBuilderWorkOrderMapping();
+        WorkOrderBuilding.create(WorkOrderType.BUILD, setup.builder()).write(tag);
+        final TestBuilderWorkOrder old = new TestBuilderWorkOrder();
+        old.read(tag, manager);
+        manager.addWorkOrder(old, false);
+        helper.assertTrue(old.getID() > 0 && old.isValid(setup.colony()), "Missing construction order");
+        setup.job().setWorkOrder(old);
+        old.invalid = true;
+        manager.onColonyTick(setup.colony());
+        manager.onColonyTick(setup.colony());
+        helper.assertTrue(old.removals == 1 && manager.getWorkOrder(old.getID()) == null, "Order did not clean up exactly once");
+        setup.job().complete();
+        helper.assertTrue(!setup.job().hasWorkOrder() && !setup.job().hasBlueprint(), "Invalid order left a worker busy");
+
+        final WorkOrderBuilding current = WorkOrderBuilding.create(WorkOrderType.REPAIR, setup.builder());
+        current.setID(old.getID());
+        manager.addWorkOrder(current, false);
+        manager.removeWorkOrder(old);
+        helper.assertTrue(manager.getWorkOrder(current.getID()) == current, "An obsolete callback cancelled the replacement");
+        manager.removeWorkOrder(current);
         helper.succeed();
     }
 
@@ -6242,7 +6280,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         });
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 440)
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_raid_combat", timeoutTicks = 440)
     public void raiderManagerStartsEligibleBarbarianEvent(final GameTestHelper helper)
     {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack discovery was interrupted");
@@ -6266,6 +6304,7 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(relativeTownHall != null,
           "Raider fixture could not find an isolated Town Hall position");
         final BlockPos townHall = helper.absolutePos(relativeTownHall);
+        final java.util.List<net.minecraft.world.level.ChunkPos> forced = new java.util.ArrayList<>();
         final int forcedChunkRadius = 12;
         final int townHallChunkX = townHall.getX() >> 4;
         final int townHallChunkZ = townHall.getZ() >> 4;
@@ -6273,10 +6312,9 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             for (int chunkZ = townHallChunkZ - forcedChunkRadius; chunkZ <= townHallChunkZ + forcedChunkRadius; chunkZ++)
             {
-                level.setChunkForced(chunkX, chunkZ, true);
+                if (level.setChunkForced(chunkX, chunkZ, true)) forced.add(new net.minecraft.world.level.ChunkPos(chunkX, chunkZ));
             }
         }
-        final boolean[] combatCleanupDeferred = {false};
         final boolean[] combatCleanupDone = {false};
         final Runnable cleanupRaidFixture = () ->
         {
@@ -6286,14 +6324,17 @@ public final class MineColoniesGameTests implements FabricGameTest
             }
             combatCleanupDone[0] = true;
             level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(previousMobSpawning, level.getServer());
-            for (int cleanupChunkX = townHallChunkX - forcedChunkRadius; cleanupChunkX <= townHallChunkX + forcedChunkRadius; cleanupChunkX++)
-            {
-                for (int cleanupChunkZ = townHallChunkZ - forcedChunkRadius; cleanupChunkZ <= townHallChunkZ + forcedChunkRadius; cleanupChunkZ++)
-                {
-                    level.setChunkForced(cleanupChunkX, cleanupChunkZ, false);
-                }
-            }
+            for (final var chunk : forced) level.setChunkForced(chunk.x, chunk.z, false);
         };
+        final BlockPos relativeSite = relativeTownHall;
+        // A forced ticket can be present before the chunk has been promoted to entity ticking.
+        helper.startSequence().thenExecuteAfter(4, () -> startBarbarianRaid(helper, relativeSite, townHall, cleanupRaidFixture));
+    }
+
+    private static void startBarbarianRaid(final GameTestHelper helper, final BlockPos relativeTownHall, final BlockPos townHall, final Runnable cleanupRaidFixture)
+    {
+        final ServerLevel level = helper.getLevel();
+        final boolean[] combatCleanupDeferred = {false};
         try
         {
         level.getChunkAt(townHall);
@@ -6340,8 +6381,9 @@ public final class MineColoniesGameTests implements FabricGameTest
         final AbstractEntityCitizen[] raidTarget = {null};
         for (int i = 0; i < 8; i++)
         {
-            final BlockPos citizenPos = new BlockPos(relativeTownHall.getX() + 2 + (i % 4) * 2,
-              1, relativeTownHall.getZ() + 4 + (i / 4) * 2);
+            final BlockPos citizenPos = townHall.offset(2 + (i % 4) * 2, 0, 4 + (i / 4) * 2);
+            helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, citizenPos) && level.getBlockState(citizenPos.below()).is(Blocks.STONE),
+              "Raid citizen site has no ticking chunk or floor at " + citizenPos);
             final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, citizenPos);
             helper.assertTrue(citizen != null && citizen.getEntity().isPresent(),
               "Raider fixture could not create citizen " + i);
@@ -10947,6 +10989,8 @@ public final class MineColoniesGameTests implements FabricGameTest
               .findFirst().orElse(null);
             helper.assertTrue(order != null,
               "PlantationFieldBuildRequest message did not create the field work order");
+            helper.assertTrue(order.getMeasuredBounds() != null && !order.getMeasuredBounds().getA().equals(order.getMeasuredBounds().getB()),
+              "The loaded work order discarded its measured footprint");
             helper.assertTrue(order.getWorkOrderType() == WorkOrderType.BUILD,
               "PlantationFieldBuildRequest message created the wrong work-order type");
             helper.assertTrue(Constants.DEFAULT_STYLE.equals(order.getStructurePack())
@@ -13127,6 +13171,8 @@ public final class MineColoniesGameTests implements FabricGameTest
               .orElse(null);
             helper.assertTrue(order != null,
               "DecorationBuildRequest message did not create the decoration work order");
+            helper.assertTrue(order.getMeasuredBounds() != null && !order.getMeasuredBounds().getA().equals(order.getMeasuredBounds().getB()),
+              "The loaded work order discarded its measured footprint");
             helper.assertTrue(order.getWorkOrderType() == WorkOrderType.BUILD,
               "DecorationBuildRequest message created the wrong work-order type: " + order.getWorkOrderType());
             helper.assertTrue(Constants.DEFAULT_STYLE.equals(order.getStructurePack()),
@@ -13508,7 +13554,22 @@ public final class MineColoniesGameTests implements FabricGameTest
         private static Blueprint blueprintForReload;
         private java.util.concurrent.CompletableFuture<Blueprint> pending;
         private int reads;
+        private boolean invalid;
+        private int removals;
         private Blueprint blueprint;
+
+        @Override
+        public boolean isValid(final IColony colony)
+        {
+            return !invalid && super.isValid(colony);
+        }
+
+        @Override
+        public void onRemoved(final IColony colony)
+        {
+            ++removals;
+            super.onRemoved(colony);
+        }
 
         public TestBuilderWorkOrder()
         {

@@ -1,35 +1,21 @@
 package com.minecolonies.coremod.network.messages.server;
 
-import com.ldtteam.structurize.storage.ServerFutureProcessor;
-import com.ldtteam.structurize.storage.StructurePacks;
-import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.buildings.IBuilding;
-import com.minecolonies.api.colony.permissions.Action;
-import com.minecolonies.api.colony.workorders.IWorkOrder;
 import com.minecolonies.api.colony.workorders.WorkOrderType;
 import com.minecolonies.api.network.IMessage;
-import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.blocks.BlockPlantationField;
-import com.minecolonies.coremod.colony.buildings.AbstractBuildingStructureBuilder;
 import com.minecolonies.coremod.colony.workorders.WorkOrderPlantationField;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import com.minecolonies.fabric.LogicalSide;
 import com.minecolonies.fabric.network.NetworkEvent;
-import org.apache.commons.lang3.text.WordUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import java.util.Map;
-import java.util.Optional;
 
 /**
  * Message to request a work order for a plantation field.
@@ -149,65 +135,12 @@ public class PlantationFieldBuildRequestMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        final IColony colony = IColonyManager.getInstance().getColonyByPosFromDim(dimension, pos);
-        if (colony == null)
-        {
-            return;
-        }
-        final Player player = ctxIn.getSender();
-
-        //Verify player has permission to change this hut its settings
-        if (!colony.getPermissions().hasPermission(player, Action.MANAGE_HUTS))
-        {
-            return;
-        }
-
-        final Optional<Map.Entry<Integer, IWorkOrder>> wo = colony.getWorkManager().getWorkOrders().entrySet().stream()
-                                                              .filter(entry -> entry.getValue() instanceof WorkOrderPlantationField)
-                                                              .filter(entry -> entry.getValue().getLocation().equals(pos)).findFirst();
-
-        if (wo.isPresent())
-        {
-            colony.getWorkManager().removeWorkOrder(wo.get().getKey());
-            return;
-        }
-
-        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(StructurePacks.getBlueprintFuture(packName, path),
-          player.level(),
-          (blueprint -> {
-              if (blueprint == null)
-              {
-                  Log.getLogger().error(String.format("Schematic %s doesn't exist on the server.", path));
-                  return;
-              }
-
-              final String[] split = path.split("/");
-              final String displayName = split[split.length - 1].replace(".blueprint", "");
-
-              final BlockState structureState = blueprint.getRawBlockState(blueprint.getPrimaryBlockOffset());
-              final WorkOrderType type = structureState != null && !(structureState.getBlock() instanceof BlockPlantationField)
-                                           ? WorkOrderType.BUILD : workOrderType;
-
-              final WorkOrderPlantationField order = WorkOrderPlantationField.create(
-                type,
-                packName,
-                path,
-                WordUtils.capitalizeFully(displayName),
-                pos,
-                rotation.ordinal(),
-                mirror,
-                0);
-
-              if (!builder.equals(BlockPos.ZERO))
-              {
-                  final IBuilding building = colony.getBuildingManager().getBuilding(builder);
-                  if (building instanceof AbstractBuildingStructureBuilder)
-                  {
-                      order.setClaimedBy(builder);
-                  }
-              }
-
-              colony.getWorkManager().addWorkOrder(order, false);
-          })));
+        PlanWorkOrderRequest.toggle(ctxIn.getSender(), dimension, pos, packName, path, builder, WorkOrderPlantationField.class,
+          (plan, name) ->
+          {
+              final BlockState anchor = plan.getRawBlockState(plan.getPrimaryBlockOffset());
+              final WorkOrderType type = anchor != null && !(anchor.getBlock() instanceof BlockPlantationField) ? WorkOrderType.BUILD : workOrderType;
+              return WorkOrderPlantationField.create(type, packName, path, name, pos, rotation.ordinal(), mirror, 0);
+          });
     }
 }

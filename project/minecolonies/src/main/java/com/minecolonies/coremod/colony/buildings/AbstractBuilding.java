@@ -552,10 +552,9 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         }
 
         colony.getWorkManager().addWorkOrder(workOrder, false);
-        colony.getProgressManager().progressWorkOrderPlacement(workOrder);
-
         if (workOrder.getID() != 0)
         {
+            colony.getProgressManager().progressWorkOrderPlacement(workOrder);
             MessageUtils.format(WORK_ORDER_CREATED,
                 workOrder.getDisplayName(),
                 colony.getName(),

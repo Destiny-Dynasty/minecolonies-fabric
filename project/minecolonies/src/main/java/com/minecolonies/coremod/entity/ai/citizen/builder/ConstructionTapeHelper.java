@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.builder;
 
+import com.minecolonies.coremod.colony.workorders.AbstractWorkOrder;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.server.level.ServerLevel;
 import com.minecolonies.fabric.capability.MinecoloniesColonySavedData;
@@ -67,26 +68,32 @@ public final class ConstructionTapeHelper
     private static void updateOrder(final IWorkOrder order, final IColony colony, final boolean place)
     {
         if (!(colony.getWorld() instanceof ServerLevel world)) return;
+        if (order instanceof AbstractWorkOrder local && local.getMeasuredBounds() != null)
+        {
+            updateTape(order, colony, place, world, local.getMeasuredBounds());
+            return;
+        }
         final var pending = order.getBlueprintFuture();
         if (pending == null) return;
         ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(pending, world, plan -> {
             if (plan == null || colony.getWorld() != world) return;
-            if (place)
-            {
-                if (colony.getWorkManager().getWorkOrder(order.getID()) != order) return;
-            }
-            else
-            {
-                // A replacement at this site can complete its blueprint read before the cancelled job.
-                for (final IWorkOrder live : colony.getWorkManager().getWorkOrders().values())
-                {
-                    if (live.getLocation().equals(order.getLocation())) return;
-                }
-            }
-            final var bounds = ColonyUtils.calculateCorners(order.getLocation(), world, plan, order.getRotation(), order.isMirrored());
-            if (place) placeConstructionTape(bounds, world);
-            else removeConstructionTape(bounds, world);
+            updateTape(order, colony, place, world, ColonyUtils.calculateCorners(order.getLocation(), world, plan, order.getRotation(), order.isMirrored()));
         }));
+    }
+
+    private static void updateTape(final IWorkOrder order, final IColony colony, final boolean place,
+                                   final ServerLevel world, final Tuple<BlockPos, BlockPos> bounds)
+    {
+        if (place)
+        {
+            if (colony.getWorkManager().getWorkOrder(order.getID()) == order) placeConstructionTape(bounds, world);
+            return;
+        }
+        for (final IWorkOrder live : colony.getWorkManager().getWorkOrders().values())
+        {
+            if (live.getLocation().equals(order.getLocation())) return;
+        }
+        removeConstructionTape(bounds, world);
     }
 
     public static void placeConstructionTape(@NotNull final IBuilding building, @NotNull final Level world)

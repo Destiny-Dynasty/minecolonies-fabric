@@ -24,7 +24,6 @@ import com.minecolonies.coremod.colony.interactionhandling.StandardInteraction;
 import com.minecolonies.coremod.colony.jobs.JobQuarrier;
 import com.minecolonies.coremod.colony.workorders.WorkOrderMiner;
 import com.minecolonies.coremod.entity.ai.util.BuildingStructureHandler;
-import com.minecolonies.coremod.entity.ai.util.WorkerLoadOnlyStructureHandler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
@@ -389,10 +388,11 @@ public class EntityAIQuarrier extends AbstractEntityAIExcavation<JobQuarrier>
     public boolean requestMaterials()
     {
         StructurePhasePlacementResult result;
-        final WorkerLoadOnlyStructureHandler structure = new WorkerLoadOnlyStructureHandler(world, structurePlacer.getB().getWorldPos(), structurePlacer.getB().getBluePrint(), new PlacementSettings(), true, this);
-        job.getWorkOrder().setIteratorType("default");
-
-        final StructurePlacer placer = new StructurePlacer(structure, job.getWorkOrder().getIteratorType());
+        final var order = job.getWorkOrder();
+        if (order == null || structurePlacer == null || !structurePlacer.getB().hasBluePrint()) return false;
+        if (!"default".equals(order.getIteratorType())) order.setIteratorType("default");
+        final StructurePlacer placer = materialPlacer(order);
+        final var structure = placer.getHandler();
 
         if (requestProgress == null)
         {
@@ -490,7 +490,7 @@ public class EntityAIQuarrier extends AbstractEntityAIExcavation<JobQuarrier>
                 if (result.getBlockResult().getResult() == BlockPlacementResult.Result.FINISHED)
                 {
                     requestState = RequestStage.SOLID;
-                    requestProgress = null;
+                    clearMaterialPass();
                     return true;
                 }
                 else if (requestProgress.getY() != -1 && (result.getIteratorPos().getY() < requestProgress.getY()))

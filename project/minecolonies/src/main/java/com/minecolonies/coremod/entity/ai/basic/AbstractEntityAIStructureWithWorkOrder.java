@@ -5,7 +5,6 @@ import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE
 import com.ldtteam.structurize.placement.BlockPlacementResult;
 import com.ldtteam.structurize.placement.StructurePhasePlacementResult;
 import com.ldtteam.structurize.placement.StructurePlacer;
-import com.ldtteam.structurize.util.BlockUtils;
 import com.ldtteam.structurize.util.PlacementSettings;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.event.BuildingConstructionEvent;
@@ -77,6 +76,51 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
      * We don't want to persist this anywhere on purpose.
      */
     private boolean recalculated = false;
+
+    /** A separate cursor visits the plan without moving the worker's placement cursor. */
+    private StructurePlacer materialPlacer;
+    private BuildingStructureHandler<J, B> materialSource;
+    private IWorkOrder materialOrder;
+
+    protected final StructurePlacer materialPlacer(final IWorkOrder order)
+    {
+        final BuildingStructureHandler<J, B> source = structurePlacer.getB();
+        if (materialPlacer == null || source != materialSource || order != materialOrder)
+        {
+            if (order.getIteratorType().isEmpty()) order.setIteratorType(BuilderModeSetting.getActualValue(building));
+            final var handler = new WorkerLoadOnlyStructureHandler<>(world, source.getWorldPos(), source.getBluePrint(), new PlacementSettings(), true, this);
+            materialPlacer = new StructurePlacer(handler, order.getIteratorType());
+            materialSource = source;
+            materialOrder = order;
+            requestProgress = null;
+            requestState = RequestStage.SOLID;
+        }
+        return materialPlacer;
+    }
+
+    protected final void clearMaterialPass()
+    {
+        materialPlacer = null;
+        materialSource = null;
+        materialOrder = null;
+        requestProgress = null;
+        requestState = RequestStage.SOLID;
+    }
+
+    @Override
+    public void resetCurrentStructure()
+    {
+        clearMaterialPass();
+        recalculated = false;
+        super.resetCurrentStructure();
+    }
+
+    @Override
+    public void onRemoval()
+    {
+        clearMaterialPass();
+        super.onRemoval();
+    }
 
     /**
      * Initialize the builder and add all his tasks.
@@ -190,8 +234,7 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
         }
 
         // Request progress and cached material counts are scoped to this plan.
-        requestState = RequestStage.SOLID;
-        requestProgress = null;
+        clearMaterialPass();
         recalculated = false;
         final int tempRotation = workOrder.getRotation();
         final boolean removal = workOrder.getWorkOrderType() == WorkOrderType.REMOVE;
@@ -241,120 +284,50 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Override
     public boolean requestMaterials()
     {
-        StructurePhasePlacementResult result;
-        final WorkerLoadOnlyStructureHandler structure = new WorkerLoadOnlyStructureHandler(world,
-          structurePlacer.getB().getWorldPos(),
-          structurePlacer.getB().getBluePrint(),
-          new PlacementSettings(),
-          true,
-          this);
-
-        if (job.getWorkOrder().getIteratorType().isEmpty())
-        {
-            final String mode = BuilderModeSetting.getActualValue(building);
-            job.getWorkOrder().setIteratorType(mode);
-        }
-
-        final StructurePlacer placer = new StructurePlacer(structure, job.getWorkOrder().getIteratorType());
-
+        final IWorkOrder order = job.getWorkOrder();
+        if (order == null || structurePlacer == null || !structurePlacer.getB().hasBluePrint()) return false;
+        final StructurePlacer placer = materialPlacer(order);
         if (requestProgress == null)
         {
-            final AbstractBuildingStructureBuilder buildingWorker = building;
-            buildingWorker.resetNeededResources();
+            building.resetNeededResources();
             requestProgress = NULL_POS;
-            requestState = RequestStage.SOLID;
         }
 
-        final RequestStage currState = requestState;
-        switch (currState)
+        final var filter = switch (requestState)
         {
-            case SOLID:
-                result = placer.executeStructureStep(world,
-                  null,
-                  requestProgress,
-                  StructurePlacer.Operation.GET_RES_REQUIREMENTS,
-                  () -> placer.getIterator()
-                    .increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> !BlockUtils.canBlockFloatInAir(info.getBlockInfo().getState()) || isDecoItem(info.getBlockInfo()
-                      .getState()
-                      .getBlock()))),
-                  false);
-                requestProgress = result.getIteratorPos();
-
-                for (final ItemStack stack : result.getBlockResult().getRequiredItems())
-                {
-                    building.addNeededResource(stack, stack.getCount());
-                }
-
-                if (result.getBlockResult().getResult() == BlockPlacementResult.Result.FINISHED)
-                {
-                    requestState = RequestStage.WEAK_SOLID;
-                }
-                return false;
-
-            case WEAK_SOLID:
-                result = placer.executeStructureStep(world,
-                  null,
-                  requestProgress,
-                  StructurePlacer.Operation.GET_RES_REQUIREMENTS,
-                  () -> placer.getIterator().increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> !BlockUtils.isWeakSolidBlock(info.getBlockInfo().getState()))),
-                  false);
-                requestProgress = result.getIteratorPos();
-
-                for (final ItemStack stack : result.getBlockResult().getRequiredItems())
-                {
-                    building.addNeededResource(stack, stack.getCount());
-                }
-
-                if (result.getBlockResult().getResult() == BlockPlacementResult.Result.FINISHED)
-                {
-                    requestState = RequestStage.DECO;
-                }
-                return false;
-
-            case DECO:
-                result = placer.executeStructureStep(world,
-                  null,
-                  requestProgress,
-                  StructurePlacer.Operation.GET_RES_REQUIREMENTS,
-                  () -> placer.getIterator()
-                    .increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> BlockUtils.isAnySolid(info.getBlockInfo().getState()) && !isDecoItem(info.getBlockInfo()
-                      .getState()
-                      .getBlock()))),
-                  false);
-                requestProgress = result.getIteratorPos();
-
-                for (final ItemStack stack : result.getBlockResult().getRequiredItems())
-                {
-                    building.addNeededResource(stack, stack.getCount());
-                }
-
-                if (result.getBlockResult().getResult() == BlockPlacementResult.Result.FINISHED)
-                {
-                    requestState = RequestStage.ENTITIES;
-                }
-                return false;
-            case ENTITIES:
-                result = placer.executeStructureStep(world, null, requestProgress, StructurePlacer.Operation.GET_RES_REQUIREMENTS,
-                  () -> placer.getIterator().increment(DONT_TOUCH_PREDICATE.or((info, pos, handler) -> info.getEntities().length == 0)), true);
-                requestProgress = result.getIteratorPos();
-
-                for (final ItemStack stack : result.getBlockResult().getRequiredItems())
-                {
-                    building.addNeededResource(stack, stack.getCount());
-                }
-
-                if (result.getBlockResult().getResult() == BlockPlacementResult.Result.FINISHED)
-                {
-                    requestState = RequestStage.SOLID;
-                    requestProgress = null;
-                    recalculated = true;
-                    return true;
-                }
-                return false;
-            default:
-                recalculated = true;
-                return true;
+            case SOLID -> skipSolid;
+            case WEAK_SOLID -> skipWeakSolid;
+            case DECO -> skipDecoration;
+            case ENTITIES -> skipEntity;
+        };
+        final StructurePhasePlacementResult result = placer.executeStructureStep(world, null, requestProgress,
+          StructurePlacer.Operation.GET_RES_REQUIREMENTS, () -> placer.getIterator().increment(filter), requestState == RequestStage.ENTITIES);
+        requestProgress = result.getIteratorPos();
+        for (final ItemStack stack : result.getBlockResult().getRequiredItems())
+        {
+            building.addNeededResource(stack, stack.getCount());
         }
+        if (result.getBlockResult().getResult() != BlockPlacementResult.Result.FINISHED) return false;
+
+        switch (requestState)
+        {
+            case SOLID -> requestState = RequestStage.WEAK_SOLID;
+            case WEAK_SOLID -> requestState = RequestStage.DECO;
+            case DECO ->
+            {
+                if (materialSource.getBluePrint().getEntities().length == 0) return finishMaterialPass();
+                requestState = RequestStage.ENTITIES;
+            }
+            case ENTITIES -> { return finishMaterialPass(); }
+        }
+        return false;
+    }
+
+    private boolean finishMaterialPass()
+    {
+        clearMaterialPass();
+        recalculated = true;
+        return true;
     }
 
     @Override
@@ -385,96 +358,64 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Override
     public void executeSpecificCompleteActions()
     {
-        if (job.getBlueprint() == null && job.hasWorkOrder())
-        {
-            //fix for bad structures
-            job.complete();
-        }
-
-        if (job.getBlueprint() == null)
-        {
-            return;
-        }
-
+        clearMaterialPass();
         final IWorkOrder wo = job.getWorkOrder();
-
         if (wo == null)
         {
-            Log.getLogger().error(String.format("Worker (%d:%d) ERROR - Finished, but missing work order(%d)",
-              worker.getCitizenColonyHandler().getColony().getID(),
-              worker.getCitizenData().getId(),
-              job.getWorkOrderId()));
+            handleSpecificCancelActions();
+            return;
         }
-        else
+        if (job.getBlueprint() == null)
         {
-            // TODO: Preferably want to use the display name of the building (in order to respect custom name) however this will require an event rework so it stores text components rather than strings
-            String workOrderName = wo.getTranslationKey();
-            sendCompletionMessage(wo);
-
-            switch (wo.getWorkOrderType())
-            {
-                case BUILD:
-                    job.getColony().getEventDescriptionManager().addEventDescription(new BuildingBuiltEvent(wo.getLocation(), workOrderName));
-                    worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_BUILT);
-                    break;
-                case UPGRADE:
-                    job.getColony().getEventDescriptionManager().addEventDescription(new BuildingUpgradedEvent(wo.getLocation(), workOrderName, wo.getTargetLevel()));
-                    worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_UPGRADED);
-                    break;
-                case REPAIR:
-                    job.getColony().getEventDescriptionManager().addEventDescription(new BuildingRepairedEvent(wo.getLocation(), workOrderName, wo.getCurrentLevel()));
-                    worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_REPAIRED);
-                    break;
-                case REMOVE:
-                    job.getColony().getEventDescriptionManager().addEventDescription(new BuildingDeconstructedEvent(wo.getLocation(), workOrderName, wo.getCurrentLevel()));
-                    worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_REMOVED);
-                    break;
-            }
-
             job.complete();
+            return;
+        }
+        final IBuilding target = wo instanceof WorkOrderBuilding ? job.getColony().getBuildingManager().getBuilding(wo.getLocation()) : null;
+        if (wo instanceof WorkOrderBuilding && target == null && wo.getWorkOrderType() != WorkOrderType.REMOVE)
+        {
+            handleSpecificCancelActions();
+            return;
+        }
+        final String workOrderName = wo.getTranslationKey();
+        sendCompletionMessage(wo);
 
-            if (wo instanceof WorkOrderBuilding)
+        switch (wo.getWorkOrderType())
+        {
+            case BUILD:
+                job.getColony().getEventDescriptionManager().addEventDescription(new BuildingBuiltEvent(wo.getLocation(), workOrderName));
+                worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_BUILT);
+                break;
+            case UPGRADE:
+                job.getColony().getEventDescriptionManager().addEventDescription(new BuildingUpgradedEvent(wo.getLocation(), workOrderName, wo.getTargetLevel()));
+                worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_UPGRADED);
+                break;
+            case REPAIR:
+                job.getColony().getEventDescriptionManager().addEventDescription(new BuildingRepairedEvent(wo.getLocation(), workOrderName, wo.getCurrentLevel()));
+                worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_REPAIRED);
+                break;
+            case REMOVE:
+                job.getColony().getEventDescriptionManager().addEventDescription(new BuildingDeconstructedEvent(wo.getLocation(), workOrderName, wo.getCurrentLevel()));
+                worker.getCitizenColonyHandler().getColony().getStatisticsManager().increment(BUILD_REMOVED);
+                break;
+        }
+
+        job.complete();
+        if (target != null && job.getColony().getBuildingManager().getBuilding(wo.getLocation()) == target)
+        {
+            if (wo.getWorkOrderType() == WorkOrderType.REMOVE)
             {
-                final IBuilding building = job.getColony().getBuildingManager().getBuilding(wo.getLocation());
-                MinecraftForge.EVENT_BUS.post(new BuildingConstructionEvent(building, BuildingConstructionEvent.EventType.fromWorkOrderType(wo.getWorkOrderType())));
-                switch (wo.getWorkOrderType())
+                target.setDeconstructed();
+            }
+            else
+            {
+                final BlockEntity te = worker.level().getBlockEntity(target.getID());
+                if (te instanceof AbstractTileEntityColonyBuilding && ((IBlueprintDataProviderBE) te).getSchematicName().isEmpty())
                 {
-                    case BUILD:
-                    case UPGRADE:
-                    case REPAIR:
-                        if (building == null)
-                        {
-                            Log.getLogger().error(String.format("Builder (%d:%d) ERROR - Finished, but missing building(%s)",
-                              worker.getCitizenColonyHandler().getColony().getID(),
-                              worker.getCitizenData().getId(),
-                              wo.getLocation()));
-                        }
-                        else
-                        {
-                            // Normally levels are done through the schematic data, but in case it is missing we do it manually here.
-                            final BlockEntity te = worker.level().getBlockEntity(building.getID());
-                            if (te instanceof AbstractTileEntityColonyBuilding && ((IBlueprintDataProviderBE) te).getSchematicName().isEmpty())
-                            {
-                                building.onUpgradeComplete(wo.getTargetLevel());
-                                building.setBuildingLevel(wo.getTargetLevel());
-                            }
-                        }
-                        break;
-                    case REMOVE:
-                        if (building == null)
-                        {
-                            Log.getLogger().error(String.format("Builder (%d:%d) ERROR - Finished, but missing building(%s)",
-                              worker.getCitizenColonyHandler().getColony().getID(),
-                              worker.getCitizenData().getId(),
-                              wo.getLocation()));
-                        }
-                        else
-                        {
-                            building.setDeconstructed();
-                        }
-                        break;
+                    target.onUpgradeComplete(wo.getTargetLevel());
+                    target.setBuildingLevel(wo.getTargetLevel());
                 }
             }
+            MinecraftForge.EVENT_BUS.post(new BuildingConstructionEvent(target, BuildingConstructionEvent.EventType.fromWorkOrderType(wo.getWorkOrderType())));
         }
         building.resetNeededResources();
     }
@@ -498,20 +439,15 @@ public abstract class AbstractEntityAIStructureWithWorkOrder<J extends AbstractJ
     @Override
     protected boolean checkIfCanceled()
     {
-        if ((job.getWorkOrder() == null && job.getBlueprint() != null) || (structurePlacer != null && !structurePlacer.getB().hasBluePrint()))
+        final IWorkOrder order = job.getWorkOrder();
+        if ((order == null && (job.hasWorkOrder() || job.getBlueprint() != null)) || (structurePlacer != null && !structurePlacer.getB().hasBluePrint()))
         {
-            job.setBlueprint(null);
-            if (job.hasWorkOrder())
-            {
-                job.getColony().getWorkManager().removeWorkOrder(job.getWorkOrderId());
-            }
-            job.setWorkOrder(null);
-            resetCurrentStructure();
+            handleSpecificCancelActions();
             building.cancelAllRequestsOfCitizen(worker.getCitizenData());
             building.setProgressPos(null, BuildingStructureHandler.Stage.CLEAR);
             return true;
         }
-        return job.getWorkOrder() != null && (!WorldUtil.isBlockLoaded(world, job.getWorkOrder().getLocation())) && getState() != PICK_UP_RESIDUALS;
+        return order != null && getState() != PICK_UP_RESIDUALS && !WorldUtil.isBlockLoaded(world, order.getLocation());
     }
 
     @Override

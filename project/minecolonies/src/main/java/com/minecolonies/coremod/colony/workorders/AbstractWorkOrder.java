@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.workorders;
 
+import com.minecolonies.coremod.util.ColonyUtils;
+import net.minecraft.world.level.Level;
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
@@ -36,6 +38,21 @@ import static com.minecolonies.api.util.constant.Suppression.UNUSED_METHOD_PARAM
  */
 public abstract class AbstractWorkOrder implements IWorkOrder
 {
+    /** Only the two measured corners live as long as the order. Never retain the plan or its future. */
+    @Nullable
+    private net.minecraft.util.Tuple<BlockPos, BlockPos> measuredBounds;
+
+    public final void measureBounds(final Level world, final Blueprint plan)
+    {
+        measuredBounds = ColonyUtils.calculateCorners(getLocation(), world, plan, getRotation(), isMirrored());
+    }
+
+    @Nullable
+    public final net.minecraft.util.Tuple<BlockPos, BlockPos> getMeasuredBounds()
+    {
+        return measuredBounds;
+    }
+
     /**
      * NBT for storage.
      */
@@ -564,6 +581,7 @@ public abstract class AbstractWorkOrder implements IWorkOrder
     @Override
     public void read(@NotNull final CompoundTag compound, final IWorkManager manager)
     {
+        measuredBounds = null;
         id = compound.getInt(TAG_ID);
         if (compound.contains(TAG_TH_PRIORITY))
         {

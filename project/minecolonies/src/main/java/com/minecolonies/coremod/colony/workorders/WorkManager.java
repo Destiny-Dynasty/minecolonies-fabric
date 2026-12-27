@@ -73,7 +73,7 @@ public class WorkManager implements IWorkManager
     @Override
     public void removeWorkOrder(@NotNull final IWorkOrder order)
     {
-        removeWorkOrder(order.getID());
+        if (workOrders.get(order.getID()) == order) removeWorkOrder(order.getID());
     }
 
     /**
@@ -84,13 +84,12 @@ public class WorkManager implements IWorkManager
     @Override
     public void removeWorkOrder(final int orderId)
     {
-        final IWorkOrder workOrder = workOrders.get(orderId);
+        final IWorkOrder workOrder = workOrders.remove(orderId);
         if (workOrder != null)
         {
-            workOrders.remove(orderId);
             colony.removeWorkOrderInView(orderId);
-            workOrder.onRemoved(colony);
             colony.markDirty();
+            workOrder.onRemoved(colony);
         }
     }
 
@@ -240,7 +239,6 @@ public class WorkManager implements IWorkManager
                     o.clearClaimedBy();
                 }
 
-                topWorkOrderId = Math.max(topWorkOrderId, o.getID());
             }
         }
     }
@@ -299,6 +297,7 @@ public class WorkManager implements IWorkManager
             }
         }
 
+        topWorkOrderId = Math.max(topWorkOrderId, order.getID());
         workOrders.put(order.getID(), order);
         order.onAdded(colony, readingFromNbt);
     }
@@ -312,14 +311,13 @@ public class WorkManager implements IWorkManager
     private boolean isWorkOrderWithinColony(final IWorkOrder order)
     {
         final Level world = colony.getWorld();
+        if (order instanceof AbstractWorkOrder local && local.getMeasuredBounds() != null)
+        {
+            final var bounds = local.getMeasuredBounds();
+            return ColonyUtils.ownsBlueprintArea(world, colony.getID(), bounds.getA(), bounds.getB());
+        }
         final Blueprint blueprint = StructurePacks.getBlueprint(order.getStructurePack(), order.getStructurePath());
-        final Tuple<BlockPos, BlockPos> corners
-          = ColonyUtils.calculateCorners(order.getLocation(),
-          world,
-          blueprint,
-          order.getRotation(),
-          order.isMirrored());
-
+        final Tuple<BlockPos, BlockPos> corners = ColonyUtils.calculateCorners(order.getLocation(), world, blueprint, order.getRotation(), order.isMirrored());
         return ColonyUtils.ownsBlueprintArea(world, colony.getID(), corners.getA(), corners.getB());
     }
 
@@ -331,21 +329,23 @@ public class WorkManager implements IWorkManager
     @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
-        @NotNull final Iterator<IWorkOrder> iter = workOrders.values().iterator();
-        while (iter.hasNext())
+        if (workOrders.isEmpty()) return;
+        List<IWorkOrder> invalid = null;
+        for (final IWorkOrder order : workOrders.values())
         {
-            final IWorkOrder o = iter.next();
-            if (!o.isValid(this.colony))
+            if (!order.isValid(this.colony))
             {
-                iter.remove();
-                dirty = true;
+                if (invalid == null) invalid = new ArrayList<>();
+                invalid.add(order);
             }
-            else if (o.isDirty())
+            else if (order.isDirty())
             {
                 dirty = true;
-                o.resetChange();
+                order.resetChange();
             }
         }
+        // onRemoved may schedule or remove other orders, so run callbacks outside the iteration.
+        if (invalid != null) invalid.forEach(this::removeWorkOrder);
     }
 
     /**

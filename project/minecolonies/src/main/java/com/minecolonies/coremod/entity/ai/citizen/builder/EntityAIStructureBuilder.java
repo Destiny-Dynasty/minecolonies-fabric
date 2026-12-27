@@ -174,7 +174,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
         final IBuilding building = job.getColony().getBuildingManager().getBuilding(wo.getLocation());
         if (building == null && wo instanceof WorkOrderBuilding && wo.getWorkOrderType() != WorkOrderType.REMOVE)
         {
-            job.complete();
+            handleSpecificCancelActions();
             return false;
         }
 
