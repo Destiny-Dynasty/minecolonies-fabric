@@ -343,6 +343,45 @@ public final class MineColoniesWorkerGameTests implements FabricGameTest
         helper.succeed();
     }
 
+    @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_swimming", timeoutTicks = 140)
+    public void disabledAndSubmergedWorkersStayInsideThePool(final GameTestHelper helper)
+    {
+        final IBuilding hut = hut(helper, ModBlocks.blockHutFarmer, "agriculture/horticulture/farm1.blueprint");
+        final EntityCitizen swimmer = hire(helper, hut, ModJobs.farmer.get());
+        final var level = helper.getLevel();
+        final BlockPos bottom = hut.getID().east(3);
+        for (int y = -1; y <= 2; y++)
+        {
+            for (int x = -1; x <= 1; x++)
+            {
+                for (int z = -1; z <= 1; z++)
+                {
+                    final boolean water = x == 0 && z == 0 && (y == 0 || y == 1);
+                    level.setBlockAndUpdate(bottom.offset(x, y, z), (water ? Blocks.WATER : Blocks.STONE).defaultBlockState());
+                }
+            }
+        }
+        swimmer.setPos(Vec3.atBottomCenterOf(bottom));
+        swimmer.setNoAi(true);
+        final CompoundTag saved = new CompoundTag();
+        swimmer.addAdditionalSaveData(saved);
+        helper.assertTrue(swimmer.isNoAi() && saved.getBoolean("NoAI"), "Ignored the persisted vanilla NoAI flag");
+        final var state = swimmer.getEntityStateController();
+        for (int i = 0; i < 60 && !swimmer.isActive(); ++i) state.tick();
+        helper.assertTrue(swimmer.isActive(), "Paused worker lost its registration");
+        helper.runAfterDelay(6, () -> {
+            helper.assertTrue(swimmer.isEyeInFluid(net.minecraft.tags.FluidTags.WATER), "Invalid submerged fixture");
+            swimmer.setNoAi(false);
+            helper.assertTrue(!swimmer.isNoAi(), "Worker could not resume");
+        });
+        helper.runAfterDelay(87, () -> {
+            helper.assertTrue(swimmer.blockPosition().equals(bottom) && swimmer.isAlive() && !swimmer.isInWall(),
+              "Submerged worker was relocated into a wall");
+            for (int y = 0; y <= 2; ++y) level.setBlockAndUpdate(bottom.above(y), Blocks.AIR.defaultBlockState());
+            helper.succeed();
+        });
+    }
+
     @GameTest(template = EMPTY_STRUCTURE, batch = "minecolonies_reactivation")
     public void reactivationKeepsSingleTaskGraphAndClearsDebugData(final GameTestHelper helper)
     {

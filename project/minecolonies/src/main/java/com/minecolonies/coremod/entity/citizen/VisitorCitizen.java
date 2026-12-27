@@ -586,9 +586,9 @@ VisitorCitizen extends AbstractEntityCitizen
             if (citizenColonyHandler.getColonyId() != 0 && citizenId != 0 && getOffsetTicks() % TICKS_20 == 0)
             {
                 final IColonyView colonyView = IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), level().dimension());
+                this.citizenDataView = colonyView == null ? null : colonyView.getVisitor(citizenId);
                 if (colonyView != null)
                 {
-                    this.citizenDataView = colonyView.getVisitor(citizenId);
                     getEntityData().set(DATA_STYLE, colonyView.getTextureStyleId());
                 }
             }

@@ -1,7 +1,7 @@
 package com.minecolonies.coremod.entity.citizen;
 
+import net.minecraft.tags.FluidTags;
 import net.minecraft.core.registries.BuiltInRegistries;
-import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.*;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -336,6 +336,8 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_SERVER, this::onTickDecrements, () -> null, 1));
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_SERVER, this::shouldBeInactive, () -> EntityState.INACTIVE, TICKS_20));
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_SERVER, () -> {
+            // Keep registration, health and synchronization alive while vanilla AI is paused.
+            if (isNoAi()) return false;
             if (!MinecoloniesAIMetrics.isEnabled())
             {
                 citizenAI.tick();
@@ -893,19 +895,10 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
      */
     public boolean refreshCitizenDataView()
     {
-        if (citizenColonyHandler.getColonyId() != 0 && citizenId != 0)
-        {
-            final IColonyView colonyView = IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), level().dimension());
-            if (colonyView != null)
-            {
-                this.citizenDataView = colonyView.getCitizen(citizenId);
-                if (navigation instanceof AbstractAdvancedPathNavigate navigator)
-                {
-                    navigator.getPathingOptions().setCanUseRails(canPathOnRails());
-                    navigator.getPathingOptions().setCanClimbVines(canClimbVines());
-                }
-            }
-        }
+        final int colonyId = citizenColonyHandler.getColonyId();
+        final IColonyView colonyView = colonyId == 0 || citizenId == 0 ? null
+          : IColonyManager.getInstance().getColonyView(colonyId, level().dimension());
+        citizenDataView = colonyView == null ? null : colonyView.getCitizen(citizenId);
         return false;
     }
 
@@ -927,8 +920,11 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     private boolean onServerUpdateHandlers()
     {
         // Every 20 ticks
-        citizenExperienceHandler.gatherXp();
-        citizenItemHandler.pickupItems();
+        if (!isNoAi())
+        {
+            citizenExperienceHandler.gatherXp();
+            citizenItemHandler.pickupItems();
+        }
         citizenData.setLastPosition(blockPosition());
         citizenDiseaseHandler.tick();
         onLivingSoundUpdate();
@@ -940,12 +936,38 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             EventHandler.onEnteringChunkEntity(this, currentChunk);
         }
 
-        if ((this.isEyeInFluid(net.minecraft.tags.FluidTags.WATER) || this.isEyeInFluid(net.minecraft.tags.FluidTags.LAVA))
-              && !this.level().getBlockState(BlockPos.containing(this.getX(), this.getEyeY(), this.getZ())).is(Blocks.BUBBLE_COLUMN))
+        if (!isNoAi() && !isPassenger() && (isEyeInFluid(FluidTags.WATER) || isEyeInFluid(FluidTags.LAVA)))
         {
-            this.moveTo(this.position().add(random.nextBoolean() ? 1 : 0, 0, random.nextBoolean() ? 1 : 0));
+            seekAirUnderCeiling();
         }
         return false;
+    }
+
+    /**
+     * FloatGoal handles open water. If a ceiling prevents surfacing, nudge a stationary swimmer
+     * only towards an adjacent opening. Normal movement still resolves collisions and currents.
+     */
+    private void seekAirUnderCeiling()
+    {
+        final var box = getBoundingBox();
+        if (getDeltaMovement().horizontalDistanceSqr() > 0.01 || level().noCollision(this, box.move(0, 0.4, 0))) return;
+        final BlockPos eye = BlockPos.containing(getX(), getEyeY(), getZ());
+        if (level().getBlockState(eye).is(Blocks.BUBBLE_COLUMN)) return;
+        for (final Direction direction : Direction.Plane.HORIZONTAL)
+        {
+            final BlockPos side = eye.relative(direction);
+            if (!WorldUtil.isEntityBlockLoaded(level(), side) || !level().getWorldBorder().isWithinBounds(side)
+                  || !level().getFluidState(side.above()).isEmpty() || level().getFluidState(side).is(FluidTags.LAVA)
+                  || level().getFluidState(side.below()).is(FluidTags.LAVA)) continue;
+            final int dx = direction.getStepX();
+            final int dz = direction.getStepZ();
+            if (level().noCollision(this, box.expandTowards(dx, 0, dz))
+                  && level().noCollision(this, box.move(dx, 0, dz).expandTowards(0, 0.6, 0)))
+            {
+                push(dx * 0.2, 0, dz * 0.2);
+                return;
+            }
+        }
     }
 
     @Override

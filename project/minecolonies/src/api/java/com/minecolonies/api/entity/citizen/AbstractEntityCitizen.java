@@ -273,15 +273,6 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
     }
 
     /**
-     * Returns false if the newer Entity AI code should be run.
-     */
-    @Override
-    public boolean isNoAi()
-    {
-        return false;
-    }
-
-    /**
      * Sets the textures of all citizens and distinguishes between male and female.
      */
     public void setTexture()
