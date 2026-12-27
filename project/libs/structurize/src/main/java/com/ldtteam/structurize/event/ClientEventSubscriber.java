@@ -21,13 +21,22 @@ import com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData;
 import com.ldtteam.structurize.storage.rendering.types.BoxPreviewData;
 import com.ldtteam.structurize.util.WorldRenderMacros;
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
+import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
@@ -47,6 +56,7 @@ import java.util.Map;
 public final class ClientEventSubscriber
 {
     private static boolean registered;
+    private static ResourceKey<Level> dimension;
 
     private ClientEventSubscriber()
     {
@@ -63,6 +73,26 @@ public final class ClientEventSubscriber
         ClientTickEvents.END_CLIENT_TICK.register(ClientEventSubscriber::onClientTickEvent);
         ClientTickEvents.START_CLIENT_TICK.register(ClientEventSubscriber::onPreClientTickEvent);
         WorldRenderEvents.AFTER_TRANSLUCENT.register(ClientEventSubscriber::renderWorld);
+        ClientPlayConnectionEvents.DISCONNECT.register((connection, client) -> client.execute(() -> {
+            dimension = null;
+            RenderingCache.clear();
+            BlueprintHandler.getInstance().clearCache();
+        }));
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> BlueprintHandler.getInstance().clearCache());
+        ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener()
+        {
+            @Override
+            public ResourceLocation getFabricId()
+            {
+                return new ResourceLocation("structurize", "preview_models");
+            }
+
+            @Override
+            public void onResourceManagerReload(final ResourceManager resources)
+            {
+                BlueprintHandler.getInstance().clearCache();
+            }
+        });
     }
 
     private static void renderWorld(final WorldRenderContext context)
@@ -73,7 +103,19 @@ public final class ClientEventSubscriber
             return;
         }
 
+        if (dimension != mc.level.dimension())
+        {
+            if (dimension != null)
+            {
+                RenderingCache.clear();
+                BlueprintHandler.getInstance().clearCache();
+            }
+            dimension = mc.level.dimension();
+        }
+        if (RenderingCache.getBlueprintsToRender().isEmpty() && RenderingCache.getBoxesToRender().isEmpty()
+          && (mc.player == null || !mc.player.getMainHandItem().is(ModItems.tagTool.get()))) return;
         final PoseStack poseStack = context.matrixStack();
+        if (poseStack == null) return;
         final Vec3 viewPosition = context.camera().getPosition();
         final var lineBuffers = WorldRenderMacros.getBufferSource();
         poseStack.pushPose();
@@ -131,12 +173,13 @@ public final class ClientEventSubscriber
         }
         final ItemStack itemStack = player.getItemInHand(InteractionHand.MAIN_HAND);
         if (itemStack.getItem() != ModItems.tagTool.get()
-            || !itemStack.getOrCreateTag().contains(ItemTagTool.TAG_ANCHOR_POS))
+            || !itemStack.hasTag() || !itemStack.getTag().contains(ItemTagTool.TAG_ANCHOR_POS))
         {
             return;
         }
 
         final BlockPos tagAnchor = BlockPosUtil.readFromNBT(itemStack.getTag(), ItemTagTool.TAG_ANCHOR_POS);
+        if (!player.level().hasChunkAt(tagAnchor)) return;
         final BlockEntity blockEntity = player.level().getBlockEntity(tagAnchor);
         WorldRenderMacros.renderRedGlintLineBox(buffers, poseStack, tagAnchor, tagAnchor, 0.02f);
         if (blockEntity instanceof IBlueprintDataProviderBE provider)

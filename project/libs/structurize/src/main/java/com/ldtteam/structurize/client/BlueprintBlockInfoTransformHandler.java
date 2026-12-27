@@ -47,8 +47,20 @@ public class BlueprintBlockInfoTransformHandler
         return getTransformHandler(blockInfo).apply(blockInfo);
     }
 
+    public boolean hasHandlers()
+    {
+        return !blockInfoTransformHandler.isEmpty();
+    }
+
     private Function<BlockInfo, BlockInfo> getTransformHandler(final BlockInfo blockInfo)
     {
-        return blockInfoTransformHandler.keySet().stream().filter(p -> p.test(blockInfo)).findFirst().map(p -> blockInfoTransformHandler.get(p)).orElse(Function.identity());
+        if (!blockInfoTransformHandler.isEmpty())
+        {
+            for (final var handler : blockInfoTransformHandler.entrySet())
+            {
+                if (handler.getKey().test(blockInfo)) return handler.getValue();
+            }
+        }
+        return Function.identity();
     }
 }

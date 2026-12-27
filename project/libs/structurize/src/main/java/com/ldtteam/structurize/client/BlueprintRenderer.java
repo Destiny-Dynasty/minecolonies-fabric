@@ -6,23 +6,22 @@ import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.blueprints.v1.BlueprintUtils;
 import com.ldtteam.structurize.config.BlueprintRenderSettings;
 import com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData;
-import com.ldtteam.structurize.util.BlockInfo;
 import com.ldtteam.structurize.util.BlockUtils;
 import com.ldtteam.structurize.util.BlueprintMissHitResult;
+import com.ldtteam.structurize.util.WorldRenderMacros;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
-import net.minecraft.ReportedException;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.block.BlockRenderDispatcher;
-import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -34,26 +33,23 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static com.ldtteam.structurize.api.util.constant.Constants.RENDER_PLACEHOLDERS;
 
-/**
- * Renders a blueprint preview directly through Fabric's world render buffer.
- *
- * <p>The Forge implementation pre-baked chunk vertex buffers and depended on
- * Forge model data. Vanilla 1.20.1 already exposes the same block and block
- * entity dispatchers, so this port keeps the preview semantics while drawing
- * through the current Fabric {@link WorldRenderContext}.</p>
- */
+/** Fabric model previews with separately cached geometry, entities and block entities. */
 public class BlueprintRenderer implements AutoCloseable
 {
     private static final Logger LOGGER = LogManager.getLogger();
-
     private final BlueprintBlockAccess blockAccess;
-    private Map<BlockPos, BlockState> renderStates;
+    private final PreviewGeometry geometry = new PreviewGeometry();
     private List<Entity> entities = List.of();
     private List<BlockEntity> tileEntities = List.of();
+    private Rotation rotation;
+    private Mirror mirror;
+    private boolean placeholders;
+    private BlockPos preparedAt;
+    private boolean followsTerrain;
+    long lastDraw;
 
     public static BlueprintRenderer buildRendererForBlueprint(final Blueprint blueprint)
     {
@@ -65,207 +61,196 @@ public class BlueprintRenderer implements AutoCloseable
         this.blockAccess = blockAccess;
     }
 
-    /**
-     * Updates the backing simulated level when a preview with the same shape
-     * is replaced by freshly loaded data.
-     */
     public void updateBlueprint(final BlueprintPreviewData previewData)
     {
-        if (previewData == null || previewData.getBlueprint() == null)
+        final Blueprint blueprint = previewData == null ? null : previewData.getBlueprint();
+        if (blueprint != null && blockAccess.getBlueprint() != blueprint)
         {
-            return;
-        }
-        if (blockAccess.getBlueprint() != previewData.getBlueprint()
-            && blockAccess.getBlueprint().hashCode() == previewData.getBlueprint().hashCode())
-        {
-            blockAccess.setBlueprint(previewData.getBlueprint());
-            renderStates = null;
-            previewData.scheduleRefresh();
+            close();
+            blockAccess.setBlueprint(blueprint);
         }
     }
 
-    private void init(final BlockPos anchorPos)
+    long bytes()
     {
+        return geometry.bytes();
+    }
+
+    private void init(final BlockPos anchorPos, final boolean showPlaceholders)
+    {
+        close();
         final Blueprint blueprint = blockAccess.getBlueprint();
         final Minecraft mc = Minecraft.getInstance();
-        final BlockRenderDispatcher blockRenderer = mc.getBlockRenderer();
-        final Level serverLevel = mc.hasSingleplayerServer() && mc.player != null
-            ? mc.getSingleplayerServer().getPlayerList().getPlayer(mc.player.getUUID()).level()
-            : null;
-        final Level referenceLevel = serverLevel == null ? mc.level : serverLevel;
-        final BlockState defaultFluidState = BlockUtils.getFluidForDimension(referenceLevel);
-
-        renderStates = new HashMap<>();
+        final var server = SharedConstants.IS_RUNNING_IN_IDE ? mc.getSingleplayerServer() : null;
+        final Level serverLevel = server == null ? null : server.getLevel(mc.level.dimension());
+        final BlockState fluid = BlockUtils.getFluidForDimension(serverLevel == null ? mc.level : serverLevel);
+        placeholders = showPlaceholders;
+        followsTerrain = false;
+        rotation = blueprint.getRotation();
+        mirror = blueprint.getMirror();
         entities = BlueprintUtils.instantiateEntities(blueprint, blockAccess);
-        final Map<BlockPos, Object> modelData = new HashMap<>();
-        tileEntities = new ArrayList<>(BlueprintUtils.instantiateTileEntities(blueprint, blockAccess, modelData));
+        final List<BlockEntity> source = BlueprintUtils.instantiateTileEntities(blueprint, blockAccess, new HashMap<>());
+        final Map<BlockPos, BlockState> replacements = new HashMap<>();
+        final List<BlockEntity> prepared = new ArrayList<>(source.size());
+        for (final BlockEntity tile : source)
+        {
+            if (!placeholders && tile instanceof BlockEntityTagSubstitution tag)
+            {
+                final var replacement = tag.getReplacement();
+                if (replacement.isEmpty()) continue;
+                replacements.put(tile.getBlockPos(), replacement.getBlockState());
+                final BlockEntity replaced = replacement.createBlockEntity(tile.getBlockPos());
+                if (replaced != null)
+                {
+                    replaced.setLevel(blockAccess);
+                    prepared.add(replaced);
+                }
+            }
+            else prepared.add(tile);
+        }
+        tileEntities = prepared;
         blockAccess.setPreviewBlockEntities(tileEntities);
 
-        for (final BlockInfo blockInfo : blueprint.getBlockInfoAsList())
+        final var builder = geometry.new Builder();
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int y = 0; y < blueprint.getSizeY(); y++)
         {
-            try
+            for (int z = 0; z < blueprint.getSizeZ(); z++)
             {
-                final BlockPos blockPos = blockInfo.getPos();
-                BlockState state = blockInfo.getState();
-
-                if (!BlueprintRenderSettings.instance.renderSettings.get(RENDER_PLACEHOLDERS))
+                for (int x = 0; x < blueprint.getSizeX(); x++)
                 {
-                    if (state.getBlock() == ModBlocks.blockSubstitution.get())
+                    BlockState state = blueprint.getBlockState(cursor.set(x, y, z));
+                    if (state.isAir()) continue;
+                    if (!placeholders)
                     {
-                        state = Blocks.AIR.defaultBlockState();
-                    }
-                    else if (state.getBlock() == ModBlocks.blockTagSubstitution.get())
-                    {
-                        final Optional<BlockEntity> tagEntity = tileEntities.stream()
-                            .filter(entity -> entity.getBlockPos().equals(blockPos)
-                                && entity instanceof BlockEntityTagSubstitution)
-                            .findFirst();
-                        if (tagEntity.isPresent())
+                        if (state.is(ModBlocks.blockSubstitution.get())) continue;
+                        if (state.is(ModBlocks.blockTagSubstitution.get()))
                         {
-                            final BlockEntityTagSubstitution.ReplacementBlock replacement =
-                                ((BlockEntityTagSubstitution) tagEntity.get()).getReplacement();
-                            state = replacement.getBlockState();
-                            tileEntities = new ArrayList<>(tileEntities);
-                            tileEntities.remove(tagEntity.get());
-                            final BlockEntity replacementEntity = replacement.createBlockEntity(blockPos);
-                            if (replacementEntity != null)
+                            state = replacements.getOrDefault(cursor, Blocks.AIR.defaultBlockState());
+                        }
+                        if (state.is(ModBlocks.blockFluidSubstitution.get())) state = fluid;
+                        if (state.is(ModBlocks.blockSolidSubstitution.get()))
+                        {
+                            followsTerrain = true;
+                            if (serverLevel != null)
                             {
-                                replacementEntity.setLevel(blockAccess);
-                                tileEntities.add(replacementEntity);
+                                final BlockState terrain = BlockUtils.getWorldgenBlock(serverLevel, anchorPos.offset(cursor),
+                                  blueprint.getRawBlockStateFunction().compose(value -> value.subtract(anchorPos)));
+                                if (terrain != null) state = terrain;
                             }
                         }
-                        else
-                        {
-                            state = Blocks.AIR.defaultBlockState();
-                        }
                     }
-
-                    if (state.getBlock() == ModBlocks.blockFluidSubstitution.get())
+                    if (state.getRenderShape() == RenderShape.MODEL)
                     {
-                        state = defaultFluidState;
-                    }
-                    if (SharedConstants.IS_RUNNING_IN_IDE && serverLevel != null
-                        && state.getBlock() == ModBlocks.blockSolidSubstitution.get())
-                    {
-                        final BlockState worldgenState = BlockUtils.getWorldgenBlock(serverLevel,
-                            anchorPos.offset(blockPos),
-                            blueprint.getRawBlockStateFunction().compose(value -> value.subtract(anchorPos)));
-                        if (worldgenState != null)
-                        {
-                            state = worldgenState;
-                        }
+                        builder.add(blockAccess, state, cursor.immutable());
                     }
                 }
-
-                renderStates.put(blockPos, state);
-            }
-            catch (final ReportedException exception)
-            {
-                LOGGER.error("Error while preparing structure part for rendering", exception);
             }
         }
-        // Retain replacement block entities created while resolving placeholder blocks too.
-        blockAccess.setPreviewBlockEntities(tileEntities);
+        builder.upload();
+        preparedAt = anchorPos;
     }
 
-    /**
-     * Draws the preview using the active Fabric world render context.
-     */
     public void draw(final BlueprintPreviewData previewData, final BlockPos pos, final WorldRenderContext context)
     {
         final Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || blockAccess.getBlueprint() == null)
-        {
-            return;
-        }
-
+        if (mc.level == null || pos == null || context.matrixStack() == null) return;
         updateBlueprint(previewData);
         final Blueprint blueprint = blockAccess.getBlueprint();
-        final BlockPos anchorPos = pos.subtract(blueprint.getPrimaryBlockOffset());
-        blockAccess.setWorldPos(anchorPos);
+        if (blueprint == null) return;
+        final BlockPos anchor = pos.subtract(blueprint.getPrimaryBlockOffset());
+        final var frustum = context.frustum();
+        if (frustum != null && !frustum.isVisible(new AABB(anchor.getX(), anchor.getY(), anchor.getZ(),
+              anchor.getX() + blueprint.getSizeX(), anchor.getY() + blueprint.getSizeY(), anchor.getZ() + blueprint.getSizeZ()))) return;
 
-        final AABB blueprintBounds = new AABB(BlockPos.ZERO)
-            .expandTowards(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1)
-            .move(anchorPos);
-        if (!context.frustum().isVisible(blueprintBounds))
+        blockAccess.setWorldPos(anchor);
+        final boolean showPlaceholders = Boolean.TRUE.equals(BlueprintRenderSettings.instance.renderSettings.get(RENDER_PLACEHOLDERS));
+        if (previewData.shouldRefresh() || preparedAt == null || rotation != blueprint.getRotation() || mirror != blueprint.getMirror()
+          || placeholders != showPlaceholders || (followsTerrain && !anchor.equals(preparedAt)))
         {
-            return;
+            init(anchor, showPlaceholders);
         }
 
-        if (previewData.shouldRefresh() || renderStates == null)
+        final PoseStack poses = context.matrixStack();
+        final MultiBufferSource buffers = context.consumers() == null ? WorldRenderMacros.getBufferSource() : context.consumers();
+        final Vec3 camera = context.camera().getPosition();
+        poses.pushPose();
+        try
         {
-            init(anchorPos);
+            poses.translate(anchor.getX() - camera.x(), anchor.getY() - camera.y(), anchor.getZ() - camera.z());
+            geometry.draw(blockAccess, poses, buffers);
+            if (!entities.isEmpty()) drawEntities(mc, context, anchor, poses, buffers);
+            if (!tileEntities.isEmpty()) drawBlockEntities(mc, context, anchor, poses, buffers);
         }
-
-        final PoseStack poseStack = context.matrixStack();
-        final MultiBufferSource buffers = context.consumers();
-        final BlockRenderDispatcher blockRenderer = mc.getBlockRenderer();
-        final Vec3 cameraPosition = context.camera().getPosition();
-
-        poseStack.pushPose();
-        // Apply anchor-camera as one delta to avoid large-world float cancellation causing preview drift.
-        poseStack.translate(anchorPos.getX() - cameraPosition.x(),
-            anchorPos.getY() - cameraPosition.y(), anchorPos.getZ() - cameraPosition.z());
-        for (final Map.Entry<BlockPos, BlockState> entry : renderStates.entrySet())
+        finally
         {
-            final BlockState state = entry.getValue();
-            if (state.getRenderShape() == RenderShape.INVISIBLE
-                || state.getRenderShape() == RenderShape.ENTITYBLOCK_ANIMATED)
-            {
-                continue;
-            }
-
-            poseStack.pushPose();
-            final BlockPos blockPos = entry.getKey();
-            poseStack.translate(blockPos.getX(), blockPos.getY(), blockPos.getZ());
-            if (!FabricPreviewModelRenderer.render(blockAccess, state, blockPos, poseStack, buffers))
-            {
-                blockRenderer.renderSingleBlock(state, poseStack, buffers,
-                    LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-            }
-            poseStack.popPose();
+            poses.popPose();
         }
+    }
 
-        mc.getEntityRenderDispatcher().prepare(blockAccess, context.camera(), mc.crosshairPickEntity);
-        for (final Entity entity : entities)
+    private void drawEntities(final Minecraft mc, final WorldRenderContext context, final BlockPos anchor,
+                              final PoseStack poses, final MultiBufferSource buffers)
+    {
+        final var dispatcher = mc.getEntityRenderDispatcher();
+        dispatcher.prepare(blockAccess, context.camera(), mc.crosshairPickEntity);
+        try
         {
-            if (!context.frustum().isVisible(entity.getBoundingBox().move(anchorPos)))
+            for (final Entity entity : entities)
             {
-                continue;
-            }
-            try
-            {
-                mc.getEntityRenderDispatcher().render(entity,
-                    entity.getX(), entity.getY(), entity.getZ(), entity.getYRot(), context.tickDelta(),
-                    poseStack, buffers, LightTexture.pack(15, 15));
-            }
-            catch (final ClassCastException exception)
-            {
-                LOGGER.debug("Skipping entity that cannot be preview-rendered", exception);
+                if (context.frustum() != null && !context.frustum().isVisible(entity.getBoundingBox().move(anchor))) continue;
+                try
+                {
+                    dispatcher.render(entity, entity.getX(), entity.getY(), entity.getZ(), entity.getYRot(), context.tickDelta(),
+                      poses, buffers, LightTexture.FULL_BRIGHT);
+                }
+                catch (final ClassCastException exception)
+                {
+                    LOGGER.debug("Skipping entity that cannot be preview-rendered", exception);
+                }
             }
         }
-
-        mc.getBlockEntityRenderDispatcher().prepare(blockAccess, context.camera(), BlueprintMissHitResult.MISS);
-        for (final BlockEntity tileEntity : tileEntities)
+        finally
         {
-            if (!context.frustum().isVisible(new AABB(tileEntity.getBlockPos()).move(anchorPos)))
-            {
-                continue;
-            }
-            final BlockPos blockPos = tileEntity.getBlockPos();
-            poseStack.pushPose();
-            poseStack.translate(blockPos.getX(), blockPos.getY(), blockPos.getZ());
-            mc.getBlockEntityRenderDispatcher().render(tileEntity, context.tickDelta(), poseStack, buffers);
-            poseStack.popPose();
+            dispatcher.prepare(mc.level, context.camera(), mc.crosshairPickEntity);
         }
-        poseStack.popPose();
+    }
+
+    private void drawBlockEntities(final Minecraft mc, final WorldRenderContext context, final BlockPos anchor,
+                                   final PoseStack poses, final MultiBufferSource buffers)
+    {
+        final var dispatcher = mc.getBlockEntityRenderDispatcher();
+        dispatcher.prepare(blockAccess, context.camera(), BlueprintMissHitResult.MISS);
+        try
+        {
+            for (final BlockEntity tile : tileEntities)
+            {
+                final BlockPos pos = tile.getBlockPos();
+                if (context.frustum() != null && !context.frustum().isVisible(new AABB(pos).move(anchor))) continue;
+                poses.pushPose();
+                try
+                {
+                    poses.translate(pos.getX(), pos.getY(), pos.getZ());
+                    dispatcher.render(tile, context.tickDelta(), poses, buffers);
+                }
+                finally
+                {
+                    poses.popPose();
+                }
+            }
+        }
+        finally
+        {
+            dispatcher.prepare(mc.level, context.camera(), mc.hitResult);
+        }
     }
 
     @Override
     public void close()
     {
-        renderStates = null;
+        preparedAt = null;
+        geometry.close();
         entities = List.of();
         tileEntities = List.of();
+        blockAccess.setPreviewBlockEntities(tileEntities);
     }
 }

@@ -91,7 +91,7 @@ public class BlueprintBlockAccess extends Level
     /**
      * Current rendering worldPos so we can use local real world info
      */
-    private BlockPos worldPos;
+    private BlockPos worldPos = BlockPos.ZERO;
 
     /**
      * Constructor to create a new world/blockAccess
@@ -121,9 +121,12 @@ public class BlueprintBlockAccess extends Level
     private static Level anyLevel()
     {
         final Minecraft mc = Minecraft.getInstance();
-        return SharedConstants.IS_RUNNING_IN_IDE && mc.hasSingleplayerServer() ?
-            mc.getSingleplayerServer().getPlayerList().getPlayer(mc.player.getUUID()).level() :
-            mc.level;
+        if (SharedConstants.IS_RUNNING_IN_IDE && mc.getSingleplayerServer() != null && mc.player != null)
+        {
+            final var player = mc.getSingleplayerServer().getPlayerList().getPlayer(mc.player.getUUID());
+            if (player != null) return player.level();
+        }
+        return mc.level;
     }
 
     public Blueprint getBlueprint()
@@ -167,7 +170,8 @@ public class BlueprintBlockAccess extends Level
     @Override
     public BlockState getBlockState(final BlockPos pos)
     {
-        final BlockState state = BlueprintUtils.getBlockInfoFromPos(blueprint, pos).getState();
+        final BlockState state = blueprint.getRawBlockState(pos);
+        if (state == null) return Blocks.AIR.defaultBlockState();
         if (state.getBlock() == ModBlocks.blockSolidSubstitution.get())
         {
             return BlockUtils.getSubstitutionBlockAtWorld(anyLevel(), worldPos.offset(pos), blueprint.getRawBlockStateFunction().compose(b -> b.subtract(worldPos)));
@@ -203,7 +207,7 @@ public class BlueprintBlockAccess extends Level
     {
         final int posX = SectionPos.sectionToBlockCoord(chunkX);
         final int posZ = SectionPos.sectionToBlockCoord(chunkZ);
-        return posX <= blueprint.getSizeX() && posZ <= blueprint.getSizeZ();
+        return posX >= 0 && posZ >= 0 && posX < blueprint.getSizeX() && posZ < blueprint.getSizeZ();
     }
 
     @Override

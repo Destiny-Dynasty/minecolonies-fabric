@@ -1,160 +1,113 @@
 package com.ldtteam.structurize.client;
 
-import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData;
-import it.unimi.dsi.fastutil.ints.Int2LongArrayMap;
-import it.unimi.dsi.fastutil.ints.Int2LongMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectArrayMap;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.level.block.Mirror;
-import net.minecraft.world.level.block.Rotation;
 
-import java.util.Iterator;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
-/**
- * The Blueprint render handler on the client side.
- */
+/** Bounded render-thread cache. File names, rotations and hash codes are not blueprint identities. */
 public final class BlueprintHandler
 {
-    /**
-     * A static instance on the client.
-     */
-    private static final BlueprintHandler ourInstance = new BlueprintHandler();
-    private static final int CACHE_SIZE = 30;
-    private static final long CACHE_EVICT_TIME = 45_000L;
+    private static final BlueprintHandler INSTANCE = new BlueprintHandler();
+    private static final int CACHE_SIZE = 8;
+    private static final long MAX_BYTES = 32L << 20;
+    private static final long CACHE_EVICT_TIME = 15_000L;
 
-    private final Int2ObjectArrayMap<BlueprintRenderer> rendererCache = new Int2ObjectArrayMap<>(CACHE_SIZE);
-    private final Int2LongArrayMap evictTimeCache = new Int2LongArrayMap(CACHE_SIZE);
+    private final Map<Blueprint, BlueprintRenderer> renderers = new IdentityHashMap<>();
+    private long cachedBytes;
 
-    /**
-     * Private constructor to hide public one.
-     */
     private BlueprintHandler()
     {
-        /*
-         * Intentionally left empty.
-         */
     }
 
-    /**
-     * Get the static instance.
-     *
-     * @return a static instance of this class.
-     */
     public static BlueprintHandler getInstance()
     {
-        return ourInstance;
+        return INSTANCE;
     }
 
-    /**
-     * Draw a blueprint with a rotation, mirror and offset.
-     *
-     * @param previewData the blueprint and context to draw.
-     * @param pos       its position.
-     */
-    public void draw(final BlueprintPreviewData previewData, final BlockPos pos, final WorldRenderContext ctx)
+    public void draw(final BlueprintPreviewData preview, final BlockPos pos, final WorldRenderContext context)
     {
-        if (previewData == null || previewData.getBlueprint() == null)
-        {
-            Log.getLogger().warn("Trying to draw null blueprint!");
-            return;
-        }
-        Minecraft.getInstance().getProfiler().push("struct_render_cache");
-
-        final int blueprintHash = getRenderHashFor(previewData.getBlueprint());
-        final BlueprintRenderer rendererRef = rendererCache.get(blueprintHash);
-        final BlueprintRenderer renderer = rendererRef == null ? BlueprintRenderer.buildRendererForBlueprint(previewData.getBlueprint()) : rendererRef;
-
-        if (rendererRef == null)
-        {
-            rendererCache.put(blueprintHash, renderer);
-        }
-
-        renderer.draw(previewData, pos, ctx);
-        evictTimeCache.put(blueprintHash, System.currentTimeMillis());
-
-        Minecraft.getInstance().getProfiler().pop();
+        draw(preview, pos, null, context);
     }
 
-    /**
-     * Calcualtes a custom render hash for blueprints, including rotation and mirroring
-     * // TODO: No longer needed once rendering is able to rotate/mirror the displayed schematic
-     * @param blueprint
-     * @return
-     */
-    private static int getRenderHashFor(final Blueprint blueprint)
+    public void drawAtListOfPositions(final BlueprintPreviewData preview, final List<BlockPos> points, final WorldRenderContext context)
     {
-        int result = blueprint.hashCode();
-        result = 31 * result + blueprint.getRotation().hashCode();
-        return 31 * result + blueprint.getMirror().hashCode();
+        if (!points.isEmpty()) draw(preview, null, points, context);
     }
 
-    /**
-     * Cleans entries that are older than CACHE_EVICT_TIME.
-     */
+    private void draw(final BlueprintPreviewData preview, final BlockPos pos, final List<BlockPos> points, final WorldRenderContext context)
+    {
+        final Blueprint blueprint = preview == null ? null : preview.getBlueprint();
+        if (blueprint == null) return;
+        final var profiler = Minecraft.getInstance().getProfiler();
+        profiler.push("struct_render_cache");
+        try
+        {
+            final BlueprintRenderer renderer = renderers.computeIfAbsent(blueprint, BlueprintRenderer::buildRendererForBlueprint);
+            final long previous = renderer.bytes();
+            renderer.lastDraw = Util.getMillis();
+            try
+            {
+                if (points == null) renderer.draw(preview, pos, context);
+                else for (final BlockPos point : points) renderer.draw(preview, point, context);
+            }
+            finally
+            {
+                cachedBytes += renderer.bytes() - previous;
+                while (renderers.size() > CACHE_SIZE || (cachedBytes > MAX_BYTES && renderers.size() > 1))
+                {
+                    Blueprint oldest = null;
+                    long last = Long.MAX_VALUE;
+                    for (final var entry : renderers.entrySet())
+                    {
+                        if (entry.getKey() != blueprint && entry.getValue().lastDraw < last)
+                        {
+                            oldest = entry.getKey();
+                            last = entry.getValue().lastDraw;
+                        }
+                    }
+                    release(renderers.remove(oldest));
+                }
+            }
+        }
+        finally
+        {
+            profiler.pop();
+        }
+    }
+
+    private void release(final BlueprintRenderer renderer)
+    {
+        cachedBytes -= renderer.bytes();
+        renderer.close();
+    }
+
     public void cleanCache()
     {
-        final long now = System.currentTimeMillis();
-        final Iterator<Int2LongMap.Entry> iter = evictTimeCache.int2LongEntrySet().iterator();
-
-        while (iter.hasNext())
+        if (renderers.isEmpty()) return;
+        final long cutoff = Util.getMillis() - CACHE_EVICT_TIME;
+        final var entries = renderers.values().iterator();
+        while (entries.hasNext())
         {
-            final Int2LongMap.Entry entry = iter.next();
-            if (entry.getLongValue() + CACHE_EVICT_TIME < now)
+            final BlueprintRenderer renderer = entries.next();
+            if (renderer.lastDraw < cutoff)
             {
-                rendererCache.remove(entry.getIntKey()).close();
-                iter.remove();
+                entries.remove();
+                release(renderer);
             }
         }
     }
 
-    /**
-     * Clear all entries.
-     */
     public void clearCache()
     {
-        evictTimeCache.clear();
-        rendererCache.values().forEach(BlueprintRenderer::close);
-        rendererCache.clear();
-    }
-
-    /**
-     * Render a blueprint at a list of points.
-     *
-     * @param points       the points to render it at.
-     * @param partialTicks the partial ticks.
-     */
-    public void drawAtListOfPositions(final BlueprintPreviewData previewData,
-        final List<BlockPos> points,
-        final WorldRenderContext ctx)
-    {
-        if (points.isEmpty() || previewData == null || previewData.getBlueprint() == null)
-        {
-            return;
-        }
-
-        Minecraft.getInstance().getProfiler().push("struct_render_multi");
-
-        final int blueprintHash = previewData.getBlueprint().hashCode();
-        final BlueprintRenderer rendererRef = rendererCache.get(blueprintHash);
-        final BlueprintRenderer renderer = rendererRef == null ? BlueprintRenderer.buildRendererForBlueprint(previewData.getBlueprint()) : rendererRef;
-
-        if (rendererRef == null)
-        {
-            rendererCache.put(blueprintHash, renderer);
-        }
-
-        for (final BlockPos coord : points)
-        {
-            renderer.draw(previewData, coord, ctx);
-        }
-
-        evictTimeCache.put(blueprintHash, System.currentTimeMillis());
-
-        Minecraft.getInstance().getProfiler().pop();
+        renderers.values().forEach(BlueprintRenderer::close);
+        renderers.clear();
+        cachedBytes = 0;
     }
 }

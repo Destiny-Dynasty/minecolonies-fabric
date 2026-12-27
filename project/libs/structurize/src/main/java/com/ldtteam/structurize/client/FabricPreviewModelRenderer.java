@@ -56,13 +56,19 @@ final class FabricPreviewModelRenderer
         // rather than DEFAULT, whose blockRenderLayer is null in the Renderer API.
         final RenderMaterial defaultMaterial = renderer.materialFinder().blendMode(BlendMode.SOLID).find();
         final List<RenderContext.QuadTransform> transforms = new ArrayList<>();
-        final QuadEmitter transformedEmitter = transformedEmitter(meshBuilder.getEmitter(), transforms);
+        final QuadEmitter delegate = meshBuilder.getEmitter();
         final Supplier<RandomSource> random = () -> RandomSource.create(pos.asLong());
         final RenderContext[] contextHolder = new RenderContext[1];
 
         final RenderContext context = new RenderContext()
         {
-            @Override public QuadEmitter getEmitter() { return transformedEmitter; }
+            private QuadEmitter transformed;
+            @Override public QuadEmitter getEmitter()
+            {
+                if (transforms.isEmpty()) return delegate;
+                if (transformed == null) transformed = transformedEmitter(delegate, transforms);
+                return transformed;
+            }
             @Override public void pushTransform(final QuadTransform transform) { transforms.add(transform); }
             @Override public void popTransform() { if (!transforms.isEmpty()) transforms.remove(transforms.size() - 1); }
             @Override public boolean hasTransform() { return !transforms.isEmpty(); }

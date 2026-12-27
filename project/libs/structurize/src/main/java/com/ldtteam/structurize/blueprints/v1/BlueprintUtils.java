@@ -14,6 +14,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.core.BlockPos;
 import org.jetbrains.annotations.Nullable;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -66,20 +67,28 @@ public final class BlueprintUtils
      */
     public static List<BlockEntity> instantiateTileEntities(final Blueprint blueprint, final BlueprintBlockAccess blockAccess, final Map<BlockPos, Object> teModelData)
     {
-        return blueprint.getBlockInfoAsList()
-            .stream()
-            .map(blockInfo -> BlueprintBlockInfoTransformHandler.getInstance().Transform(blockInfo))
-            .filter(BlockInfo::hasTileEntityData)
-            .map(blockInfo -> {
-                @Nullable
-                final BlockEntity be = constructTileEntity(blockInfo, blockAccess);
-                if (be != null)
+        final var transforms = BlueprintBlockInfoTransformHandler.getInstance();
+        final boolean transform = transforms.hasHandlers();
+        final CompoundTag[][][] nbt = blueprint.getTileEntities();
+        final List<BlockEntity> result = new ArrayList<>();
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int y = 0; y < blueprint.getSizeY(); y++)
+        {
+            for (int z = 0; z < blueprint.getSizeZ(); z++)
+            {
+                for (int x = 0; x < blueprint.getSizeX(); x++)
                 {
+                    // A registered transform may synthesize a block entity on an otherwise empty position.
+                    if (!transform && nbt[y][z][x] == null) continue;
+                    final BlockInfo raw = blueprint.getBlockInfo(cursor.set(x, y, z));
+                    final BlockInfo info = transform ? transforms.Transform(raw) : raw;
+                    if (info == null || !info.hasTileEntityData()) continue;
+                    final BlockEntity entity = constructTileEntity(info, blockAccess);
+                    if (entity != null) result.add(entity);
                 }
-                return be;
-            })
-            .filter(Objects::nonNull)
-            .toList();
+            }
+        }
+        return result;
     }
 
     /**
