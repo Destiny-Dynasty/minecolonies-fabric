@@ -277,7 +277,7 @@ public class EntityAISleep implements IStateAI
      */
     private boolean isBedOccupied(IBuilding hut, BlockPos bed)
     {
-        for (ICitizenData citizen : hut.getAllAssignedCitizen())
+        for (ICitizenData citizen : hut.getAssignedCitizenSnapshot())
         {
             if (this.citizen.getCivilianID() != citizen.getId())
             {

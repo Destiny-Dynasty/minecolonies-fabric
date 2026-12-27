@@ -71,8 +71,8 @@ public class RecallCitizenMessage extends AbstractBuildingServerMessage<IBuildin
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony, final IBuilding building)
     {
-        final List<ICitizenData> citizens = new ArrayList<>(building.getAllAssignedCitizen());
-        for (int i = 0; i < building.getAllAssignedCitizen().size(); i++)
+        final List<ICitizenData> citizens = new ArrayList<>(building.getAssignedCitizenSnapshot());
+        for (int i = 0; i < building.getAssignedCitizenSnapshot().size(); i++)
         {
             Optional<AbstractEntityCitizen> optionalEntityCitizen = citizens.get(i).getEntity();
             final ICitizenData citizenData = citizens.get(i);

@@ -105,7 +105,7 @@ public class WindowHireWorker extends AbstractWindowSkeleton
         super.registerButton(BUTTON_JOB, this::jobClicked);
         super.registerButton(TOGGLE_SHOW_EMPLOYED, this::showEmployedToggled);
 
-        moduleViews.addAll(building.getModuleViews(IAssignmentModuleView.class));
+        moduleViews.addAll(building.getModuleViewSnapshot(IAssignmentModuleView.class));
         selectedModule = moduleViews.get(0);
 
         setupSettings(findPaneOfTypeByID(BUTTON_MODE, Button.class));

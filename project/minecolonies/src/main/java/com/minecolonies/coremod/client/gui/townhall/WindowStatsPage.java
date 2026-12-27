@@ -129,13 +129,13 @@ public class WindowStatsPage extends AbstractWindowTownHall
         {
             if (building instanceof AbstractBuildingView)
             {
-                for (final WorkerBuildingModuleView module : building.getModuleViews(WorkerBuildingModuleView.class))
+                for (final WorkerBuildingModuleView module : building.getModuleViewSnapshot(WorkerBuildingModuleView.class))
                 {
                     int alreadyAssigned = -1;
                     if (module instanceof CombinedHiringLimitModuleView)
                     {
                         alreadyAssigned = 0;
-                        for (final WorkerBuildingModuleView combinedModule : building.getModuleViews(WorkerBuildingModuleView.class))
+                        for (final WorkerBuildingModuleView combinedModule : building.getModuleViewSnapshot(WorkerBuildingModuleView.class))
                         {
                             alreadyAssigned += combinedModule.getAssignedCitizens().size();
                         }

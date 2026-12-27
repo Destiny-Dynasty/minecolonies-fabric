@@ -40,26 +40,31 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
     @Override
     public boolean removeCitizen(@NotNull final ICitizenData citizen)
     {
-        if (assignedCitizen.contains(citizen))
+        // Equals compares colony/citizen numbers. A stale reference must not evict a new holder of a reused id.
+        for (int index = 0; index < assignedCitizen.size(); ++index)
         {
-            assignedCitizen.remove(citizen);
-            markDirty();
-            onRemoval(citizen);
-            return true;
+            if (assignedCitizen.get(index) == citizen)
+            {
+                assignedCitizen.remove(index);
+                building.onAssignmentsChanged();
+                markDirty();
+                onRemoval(citizen);
+                return true;
+            }
         }
-        onRemoval(citizen);
         return false;
     }
 
     @Override
     public boolean assignCitizen(final ICitizenData citizen)
     {
-        if (assignedCitizen.contains(citizen) || isFull() || citizen == null)
+        if (citizen == null || citizen.getColony() != building.getColony() || assignedCitizen.contains(citizen) || isFull())
         {
             return false;
         }
 
         assignedCitizen.add(citizen);
+        building.onAssignmentsChanged();
         onAssignment(citizen);
         markDirty();
         return true;
@@ -111,7 +116,11 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
     @Override
     public boolean hasAssignedCitizen(final ICitizenData citizen)
     {
-        return assignedCitizen.contains(citizen);
+        for (int index = 0; index < assignedCitizen.size(); ++index)
+        {
+            if (assignedCitizen.get(index) == citizen) return true;
+        }
+        return false;
     }
 
     @Override

@@ -159,7 +159,7 @@ public class BuildingDyer extends AbstractBuilding
             if (recipe == null && stackPredicate.test(new ItemStack(Items.WHITE_WOOL)))
             {
                 final Set<IItemHandler> handlers = new HashSet<>();
-                for (final ICitizenData workerEntity : building.getAllAssignedCitizen())
+                for (final ICitizenData workerEntity : building.getAssignedCitizenSnapshot())
                 {
                     handlers.add(workerEntity.getInventory());
                 }

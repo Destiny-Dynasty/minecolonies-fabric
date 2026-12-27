@@ -89,7 +89,7 @@ public class SpecialAssignmentModuleWindow extends AbstractModuleWindow
         super.onOpened();
         final List<Tuple<String, Integer>> workers = new ArrayList<>();
 
-        for (final IAssignmentModuleView module : buildingView.getModuleViews(IAssignmentModuleView.class))
+        for (final IAssignmentModuleView module : buildingView.getModuleViewSnapshot(IAssignmentModuleView.class))
         {
             for (final int worker : module.getAssignedCitizens())
             {

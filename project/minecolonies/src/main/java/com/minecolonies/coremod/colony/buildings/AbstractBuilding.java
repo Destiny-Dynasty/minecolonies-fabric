@@ -162,6 +162,8 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     /**
      * Set of building modules this building has.
      */
+    private final ModuleContainerUtils.Index<IBuildingModule> moduleIndex = new ModuleContainerUtils.Index<>();
+    private Set<ICitizenData> assignedSnapshot;
     protected List<IBuildingModule>                  modules    = new ArrayList<>();
     protected Int2ObjectOpenHashMap<IBuildingModule> modulesMap = new Int2ObjectOpenHashMap<>();
 
@@ -182,7 +184,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public boolean hasModule(final Class<? extends IBuildingModule> clazz)
     {
-        return ModuleContainerUtils.hasModule(modules, clazz);
+        return !getModuleSnapshot(clazz).isEmpty();
     }
 
     @Override
@@ -195,19 +197,22 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public <T extends IBuildingModule> T getFirstModuleOccurance(final Class<T> clazz)
     {
-        return ModuleContainerUtils.getFirstModuleOccurance(modules,
-          clazz,
-          "The module of class: " + clazz.toString() + "should never be null! Building: " + getBuildingType().getTranslationKey() + " pos:" + getID().toShortString());
+        final List<T> matches = getModuleSnapshot(clazz);
+        if (!matches.isEmpty()) return matches.get(0);
+        throw new IllegalStateException("Missing module " + clazz.getName() + " in " + getBuildingType().getTranslationKey() + " at " + getID().toShortString());
     }
 
     @NotNull
     @Override
     public <T extends IBuildingModule> T getModuleMatching(final Class<T> clazz, final Predicate<? super T> modulePredicate)
     {
-        return ModuleContainerUtils.getModuleMatching(modules,
-          clazz,
-          modulePredicate,
-          "no matching module for Building: " + getBuildingType().getTranslationKey() + " pos:" + getID().toShortString());
+        final List<T> matches = getModuleSnapshot(clazz);
+        for (int i = 0; i < matches.size(); ++i)
+        {
+            final T module = matches.get(i);
+            if (modulePredicate.test(module)) return module;
+        }
+        throw new IllegalStateException("No matching " + clazz.getName() + " in " + getBuildingType().getTranslationKey() + " at " + getID().toShortString());
     }
 
     @Override
@@ -226,7 +231,13 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public <T extends IBuildingModule> List<T> getModulesByType(final Class<T> clazz)
     {
-        return ModuleContainerUtils.getModules(modules, clazz);
+        return new ArrayList<>(getModuleSnapshot(clazz));
+    }
+
+    @Override
+    public <T extends IBuildingModule> List<T> getModuleSnapshot(final Class<T> type)
+    {
+        return moduleIndex.snapshot(modules, type);
     }
 
     @Override
@@ -239,6 +250,8 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         }
         modulesMap.put(module.getProducer().getRuntimeID(),module);
         this.modules.add(module);
+        moduleIndex.invalidate();
+        onAssignmentsChanged();
     }
 
     /**
@@ -276,7 +289,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public void onWakeUp()
     {
-        getModulesByType(IBuildingEventsModule.class).forEach(IBuildingEventsModule::onWakeUp);
+        getModuleSnapshot(IBuildingEventsModule.class).forEach(IBuildingEventsModule::onWakeUp);
     }
 
     /**
@@ -306,7 +319,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public void onPlayerEnterBuilding(final Player player)
     {
-        getModulesByType(IBuildingEventsModule.class).forEach(module -> module.onPlayerEnterBuilding(player));
+        getModuleSnapshot(IBuildingEventsModule.class).forEach(module -> module.onPlayerEnterBuilding(player));
     }
 
     @Override
@@ -378,7 +391,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
         if (compound.contains(TAG_BUILDING_MODULES))
         {
-            for (IPersistentModule module : getModulesByType(IPersistentModule.class))
+            for (IPersistentModule module : getModuleSnapshot(IPersistentModule.class))
             {
                 if (compound.getCompound(TAG_BUILDING_MODULES).contains(module.getProducer().key))
                 {
@@ -392,7 +405,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         }
         else
         {
-            getModulesByType(IPersistentModule.class).forEach(module -> module.deserializeNBT(compound));
+            getModuleSnapshot(IPersistentModule.class).forEach(module -> module.deserializeNBT(compound));
         }
     }
 
@@ -419,7 +432,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         compound.putString(TAG_CUSTOM_NAME, customName);
 
         CompoundTag modules = new CompoundTag();
-        for (IPersistentModule module : getModulesByType(IPersistentModule.class))
+        for (IPersistentModule module : getModuleSnapshot(IPersistentModule.class))
         {
             final CompoundTag tag = new CompoundTag();
             module.serializeNBT(tag);
@@ -470,7 +483,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         ChunkDataHelper.claimBuildingChunks(colony, false, this.getID(), getClaimRadius(getBuildingLevel()), getCorners());
         ConstructionTapeHelper.removeConstructionTape(getCorners(), world);
 
-        getModulesByType(IBuildingEventsModule.class).forEach(IBuildingEventsModule::onDestroyed);
+        getModuleSnapshot(IBuildingEventsModule.class).forEach(IBuildingEventsModule::onDestroyed);
     }
 
     /**
@@ -660,7 +673,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
                 final IBuilding building = colony.getBuildingManager().getBuilding(buildingPos);
                 if (building != null)
                 {
-                    for (final AbstractAssignedCitizenModule module : building.getModulesByType(AbstractAssignedCitizenModule.class))
+                    for (final AbstractAssignedCitizenModule module : building.getModuleSnapshot(AbstractAssignedCitizenModule.class))
                     {
                         for (final ICitizenData citizen : module.getAssignedCitizen())
                         {
@@ -676,12 +689,28 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public Set<ICitizenData> getAllAssignedCitizen()
     {
-        final Set<ICitizenData> citizens = new HashSet<>();
-        for (final AbstractAssignedCitizenModule module : getModulesByType(AbstractAssignedCitizenModule.class))
+        return new HashSet<>(getAssignedCitizenSnapshot());
+    }
+
+    @Override
+    public void onAssignmentsChanged()
+    {
+        assignedSnapshot = null;
+    }
+
+    @Override
+    public Set<ICitizenData> getAssignedCitizenSnapshot()
+    {
+        if (assignedSnapshot == null)
         {
-            citizens.addAll(module.getAssignedCitizen());
+            final Set<ICitizenData> citizens = new LinkedHashSet<>();
+            for (final AbstractAssignedCitizenModule module : getModuleSnapshot(AbstractAssignedCitizenModule.class))
+            {
+                citizens.addAll(module.getAssignedCitizen());
+            }
+            assignedSnapshot = citizens.isEmpty() ? Set.of() : Collections.unmodifiableSet(citizens);
         }
-        return citizens;
+        return assignedSnapshot;
     }
 
     /**
@@ -772,7 +801,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public void onColonyTick(final IColony colony)
     {
-        getModulesByType(ITickingModule.class).forEach(module -> module.onColonyTick(colony));
+        getModuleSnapshot(ITickingModule.class).forEach(module -> module.onColonyTick(colony));
         if (pendingPickupPriority >= 0 && colony.getWorld() != null
               && colony.getWorld().getGameTime() >= pendingPickupDue)
         {
@@ -796,7 +825,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
      */
     public boolean isMinimumStockRequest(final IRequest<? extends IDeliverable> request)
     {
-        for (final IMinimumStockModule module : getModulesByType(IMinimumStockModule.class))
+        for (final IMinimumStockModule module : getModuleSnapshot(IMinimumStockModule.class))
         {
             if (module.isMinimumStockRequest(request))
             {
@@ -1031,7 +1060,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             }
         }
 
-        getModulesByType(IBuildingEventsModule.class).forEach(module -> module.onUpgradeComplete(newLevel));
+        getModuleSnapshot(IBuildingEventsModule.class).forEach(module -> module.onUpgradeComplete(newLevel));
         colony.getResearchManager().checkAutoStartResearch();
         colony.getBuildingManager().onBuildingUpgradeComplete(this, newLevel);
     }
@@ -1181,12 +1210,12 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         {
             toKeep.put(stack -> ItemStackUtils.CAN_EAT.test(stack) && canEat(stack), new Tuple<>(getBuildingLevel() * 2, true));
         }
-        for (final IHasRequiredItemsModule module : getModulesByType(IHasRequiredItemsModule.class))
+        for (final IHasRequiredItemsModule module : getModuleSnapshot(IHasRequiredItemsModule.class))
         {
             toKeep.putAll(module.getRequiredItemsAndAmount());
         }
 
-        getModulesByType(IAltersRequiredItems.class).forEach(module -> module.alterItemsToBeKept((stack, qty, inv) -> toKeep.put(stack, new Tuple<>(qty, inv))));
+        getModuleSnapshot(IAltersRequiredItems.class).forEach(module -> module.alterItemsToBeKept((stack, qty, inv) -> toKeep.put(stack, new Tuple<>(qty, inv))));
         return toKeep;
     }
 
@@ -1205,13 +1234,13 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public List<IItemHandler> getHandlers()
     {
-        if (this.getAllAssignedCitizen().isEmpty() || colony == null || colony.getWorld() == null)
+        if (this.getAssignedCitizenSnapshot().isEmpty() || colony == null || colony.getWorld() == null)
         {
             return Collections.emptyList();
         }
 
         final Set<IItemHandler> handlers = new HashSet<>();
-        for (final ICitizenData workerEntity : this.getAllAssignedCitizen())
+        for (final ICitizenData workerEntity : this.getAssignedCitizenSnapshot())
         {
             handlers.add(workerEntity.getInventory());
         }
@@ -1247,7 +1276,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
      */
     public ICraftingBuildingModule getCraftingModuleForRecipe(final IToken<?> token)
     {
-        for (final ICraftingBuildingModule module : getModulesByType(ICraftingBuildingModule.class))
+        for (final ICraftingBuildingModule module : getModuleSnapshot(ICraftingBuildingModule.class))
         {
             if (module.holdsRecipe(token))
             {
@@ -1274,7 +1303,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             return directModule;
         }
 
-        for (final ICraftingBuildingModule module : getModulesByType(ICraftingBuildingModule.class))
+        for (final ICraftingBuildingModule module : getModuleSnapshot(ICraftingBuildingModule.class))
         {
             final IRecipeStorage runtimeRecipe = module.getFirstRecipe(
               stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, output));
@@ -1346,7 +1375,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             return false;
         }
 
-        for (final AbstractAssignedCitizenModule module : getModulesByType(AbstractAssignedCitizenModule.class))
+        for (final AbstractAssignedCitizenModule module : getModuleSnapshot(AbstractAssignedCitizenModule.class))
         {
             for (final ICitizenData citizen : module.getAssignedCitizen())
             {
@@ -1490,7 +1519,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     public void registerBlockPosition(@NotNull final BlockState blockState, @NotNull final BlockPos pos, @NotNull final Level world)
     {
         super.registerBlockPosition(blockState, pos, world);
-        getModulesByType(IModuleWithExternalBlocks.class).forEach(module -> module.onBlockPlacedInBuilding(blockState, pos, world));
+        getModuleSnapshot(IModuleWithExternalBlocks.class).forEach(module -> module.onBlockPlacedInBuilding(blockState, pos, world));
     }
 
     /**
@@ -2013,7 +2042,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     {
         final ImmutableList.Builder<IRequestResolver<?>> builder = ImmutableList.builder();
 
-        for (final ICreatesResolversModule module : getModulesByType(ICreatesResolversModule.class))
+        for (final ICreatesResolversModule module : getModuleSnapshot(ICreatesResolversModule.class))
         {
             builder.addAll(module.createResolvers());
         }
@@ -2133,7 +2162,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     public Map<ItemStorage, Integer> reservedStacksExcluding(@NotNull final IRequest<? extends IDeliverable> excluded)
     {
         final Map<ItemStorage, Integer> map = new HashMap<>();
-        for (final IHasRequiredItemsModule module : getModulesByType(IHasRequiredItemsModule.class))
+        for (final IHasRequiredItemsModule module : getModuleSnapshot(IHasRequiredItemsModule.class))
         {
             for (final Map.Entry<ItemStorage, Integer> content : module.reservedStacksExcluding(excluded).entrySet())
             {

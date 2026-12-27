@@ -46,7 +46,7 @@ public class StationRequestResolver extends BuildingRequestResolver
                     return false;
                 }
 
-                for (final IAssignsCitizen module : theBuilding.getModulesByType(IAssignsCitizen.class))
+                for (final IAssignsCitizen module : theBuilding.getModuleSnapshot(IAssignsCitizen.class))
                 {
                     for (final ICitizenData citizen : module.getAssignedCitizen())
                     {
@@ -73,7 +73,7 @@ public class StationRequestResolver extends BuildingRequestResolver
         }
 
         boolean foundMatch = false;
-        for (final AbstractAssignedCitizenModule module : building.getModulesByType(AbstractAssignedCitizenModule.class))
+        for (final AbstractAssignedCitizenModule module : building.getModuleSnapshot(AbstractAssignedCitizenModule.class))
         {
             for (final ICitizenData citizen : module.getAssignedCitizen())
             {

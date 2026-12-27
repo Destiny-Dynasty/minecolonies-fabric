@@ -82,7 +82,7 @@ public class MinerLevelManagementModuleView extends AbstractBuildingModuleView
     @Override
     public boolean isPageVisible()
     {
-        for (final WorkerBuildingModuleView workerBuildingModuleView : buildingView.getModuleViews(WorkerBuildingModuleView.class))
+        for (final WorkerBuildingModuleView workerBuildingModuleView : buildingView.getModuleViewSnapshot(WorkerBuildingModuleView.class))
         {
             if (workerBuildingModuleView.getJobEntry() == ModJobs.quarrier.get() && !workerBuildingModuleView.getAssignedCitizens().isEmpty())
             {

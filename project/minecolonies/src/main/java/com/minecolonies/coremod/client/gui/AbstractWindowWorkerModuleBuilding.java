@@ -166,7 +166,7 @@ public abstract class AbstractWindowWorkerModuleBuilding<B extends IBuildingView
         super.onOpened();
         final List<Tuple<String, Integer>> workers = new ArrayList<>();
 
-        for (final WorkerBuildingModuleView module : buildingView.getModuleViews(WorkerBuildingModuleView.class))
+        for (final WorkerBuildingModuleView module : buildingView.getModuleViewSnapshot(WorkerBuildingModuleView.class))
         {
             for (final int worker : module.getAssignedCitizens())
             {

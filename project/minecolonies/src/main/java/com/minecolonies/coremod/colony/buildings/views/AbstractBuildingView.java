@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.views;
 
+import com.minecolonies.api.colony.modules.ModuleContainerUtils;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.ldtteam.blockui.views.BOWindow;
@@ -34,7 +35,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.BuildingConstants.NO_WORK_ORDER;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_RS_BUILDING_DATASTORE;
@@ -144,6 +144,7 @@ public abstract class AbstractBuildingView implements IBuildingView
      * Set of building modules this building has.
      */
     protected Int2ObjectOpenHashMap<IBuildingModuleView> moduleViews = new Int2ObjectOpenHashMap<>();
+    private final ModuleContainerUtils.Index<IBuildingModuleView> viewIndex = new ModuleContainerUtils.Index<>();
 
     /**
      * Building type
@@ -373,7 +374,7 @@ public abstract class AbstractBuildingView implements IBuildingView
     @Nullable
     public BOWindow getWindow()
     {
-        if (!getModuleViews(WorkerBuildingModuleView.class).isEmpty())
+        if (!getModuleViewSnapshot(WorkerBuildingModuleView.class).isEmpty())
         {
             return new WindowHutWorkerModulePlaceholder<>(this, getCustomName());
         }
@@ -650,25 +651,18 @@ public abstract class AbstractBuildingView implements IBuildingView
     @Override
     public <T extends IBuildingModuleView> T getModuleViewByType(final Class<T> clazz)
     {
-        for (final IBuildingModuleView view : moduleViews.values())
-        {
-            if (clazz.isInstance(view))
-            {
-                return (T) view;
-            }
-        }
-        return null;
+        final List<T> views = getModuleViewSnapshot(clazz);
+        return views.isEmpty() ? null : views.get(0);
     }
 
     @Override
     public <T extends IBuildingModuleView> T getModuleViewMatching(final Class<T> clazz, final Predicate<? super T> modulePredicate)
     {
-        for (final IBuildingModuleView module : moduleViews.values())
+        final List<T> views = getModuleViewSnapshot(clazz);
+        for (int i = 0; i < views.size(); ++i)
         {
-            if (clazz.isInstance(module) && modulePredicate.test(clazz.cast(module)))
-            {
-                return (T) module;
-            }
+            final T module = views.get(i);
+            if (modulePredicate.test(module)) return module;
         }
         return null;
     }
@@ -677,23 +671,27 @@ public abstract class AbstractBuildingView implements IBuildingView
     @Override
     public <T extends IBuildingModuleView> List<T> getModuleViews(final Class<T> clazz)
     {
-        return this.moduleViews.values().stream()
-                 .filter(clazz::isInstance)
-                 .map(c -> (T) c)
-                 .collect(Collectors.toList());
+        return new ArrayList<>(getModuleViewSnapshot(clazz));
+    }
+
+    @Override
+    public <T extends IBuildingModuleView> List<T> getModuleViewSnapshot(final Class<T> type)
+    {
+        return viewIndex.snapshot(moduleViews.values(), type);
     }
 
     @Override
     public void registerModule(final IBuildingModuleView iModuleView)
     {
         iModuleView.setBuildingView(this);
-        this.moduleViews.put(iModuleView.getProducer().getRuntimeID(),iModuleView);
+        this.moduleViews.put(iModuleView.getProducer().getRuntimeID(), iModuleView);
+        viewIndex.invalidate();
     }
 
     @Override
     public List<IBuildingModuleView> getAllModuleViews()
     {
-        return Collections.unmodifiableList(new ArrayList<>(this.moduleViews.values()));
+        return getModuleViewSnapshot(IBuildingModuleView.class);
     }
 
     @Override
@@ -712,7 +710,7 @@ public abstract class AbstractBuildingView implements IBuildingView
     public Set<Integer> getAllAssignedCitizens()
     {
         final Set<Integer> assignees = new HashSet<>();
-        for (final WorkerBuildingModuleView view : getModuleViews(WorkerBuildingModuleView.class))
+        for (final WorkerBuildingModuleView view : getModuleViewSnapshot(WorkerBuildingModuleView.class))
         {
             assignees.addAll(view.getAssignedCitizens());
         }

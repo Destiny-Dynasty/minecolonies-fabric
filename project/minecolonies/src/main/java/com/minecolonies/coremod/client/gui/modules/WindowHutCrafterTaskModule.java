@@ -56,7 +56,7 @@ public class WindowHutCrafterTaskModule extends AbstractModuleWindow
         final List<IToken<?>> tasks = new ArrayList<>();
 
 
-        for (final WorkerBuildingModuleView moduleView : buildingView.getModuleViews(WorkerBuildingModuleView.class))
+        for (final WorkerBuildingModuleView moduleView : buildingView.getModuleViewSnapshot(WorkerBuildingModuleView.class))
         {
             for (final int citizenId : moduleView.getAssignedCitizens())
             {

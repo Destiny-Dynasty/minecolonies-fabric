@@ -461,6 +461,17 @@ public interface IBuilding extends IBuildingContainer, IModuleContainer<IBuildin
      */
     Set<ICitizenData> getAllAssignedCitizen();
 
+    /** A read-only snapshot that stays valid if a worker changes buildings during iteration. */
+    default Set<ICitizenData> getAssignedCitizenSnapshot()
+    {
+        return java.util.Collections.unmodifiableSet(getAllAssignedCitizen());
+    }
+
+    /** Notify the building immediately after changing membership, before assignment callbacks. */
+    default void onAssignmentsChanged()
+    {
+    }
+
     /**
      * Get all handlers associated with this building.
      *

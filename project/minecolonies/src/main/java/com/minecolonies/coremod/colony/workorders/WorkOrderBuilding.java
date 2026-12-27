@@ -194,7 +194,7 @@ public class WorkOrderBuilding extends AbstractWorkOrder
           .getBuildings()
           .values()
           .stream()
-          .noneMatch(building -> building instanceof BuildingBuilder && !building.getAllAssignedCitizen().isEmpty()
+          .noneMatch(building -> building instanceof BuildingBuilder && !building.getAssignedCitizenSnapshot().isEmpty()
                                    && building.getPosition().distSqr(getLocation()) <= MAX_DISTANCE_SQ);
     }
 

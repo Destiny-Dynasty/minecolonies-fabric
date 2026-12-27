@@ -87,7 +87,7 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
             qty += resource.getAmount();
         }
 
-        final Set<ICitizenData> set = building.getAllAssignedCitizen();
+        final Set<ICitizenData> set = building.getAssignedCitizenSnapshot();
         final ICitizenData data = set.isEmpty() ? null : set.iterator().next();
         if (data != null && data.getJob() instanceof AbstractJobStructure)
         {
@@ -116,7 +116,7 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
      */
     private void updateAvailableResources()
     {
-        final Set<ICitizenData> set = building.getAllAssignedCitizen();
+        final Set<ICitizenData> set = building.getAssignedCitizenSnapshot();
         final ICitizenData data = set.isEmpty() ? null : set.iterator().next();
         if (data == null)
         {
@@ -220,7 +220,7 @@ public class BuildingResourcesModule extends AbstractBuildingModule implements I
         BuilderBucket last = buckets.isEmpty() ? null : buckets.removeLast();
 
         final int stacks = (int) Math.ceil((double) amount / res.getMaxStackSize());
-        final int max = building.getAllAssignedCitizen().iterator().next().getInventory().getSlots() - 9;
+        final int max = building.getAssignedCitizenSnapshot().iterator().next().getInventory().getSlots() - 9;
 
         if (last == null || last.getTotalStacks() >= max || last.getTotalStacks() + stacks >= max)
         {

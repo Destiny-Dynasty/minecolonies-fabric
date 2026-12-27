@@ -1414,7 +1414,7 @@ public class CitizenData implements ICitizenData
 
             if (building != null)
             {
-                for (final IAssignsJob module : building.getModulesByType(IAssignsJob.class))
+                for (final IAssignsJob module : building.getModuleSnapshot(IAssignsJob.class))
                 {
                     if (module.getJobEntry().equals(job.getJobRegistryEntry()) && module.assignCitizen(this))
                     {

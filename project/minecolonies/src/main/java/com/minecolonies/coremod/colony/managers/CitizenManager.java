@@ -353,7 +353,7 @@ public class CitizenManager implements ICitizenManager
 
         for (@NotNull final IBuilding building : colony.getBuildingManager().getBuildings().values())
         {
-            for (final AbstractAssignedCitizenModule assignedCitizenModule : building.getModulesByType(AbstractAssignedCitizenModule.class))
+            for (final AbstractAssignedCitizenModule assignedCitizenModule : building.getModuleSnapshot(AbstractAssignedCitizenModule.class))
             {
                 assignedCitizenModule.removeCitizen((ICitizenData) citizen);
             }
@@ -395,8 +395,8 @@ public class CitizenManager implements ICitizenManager
                 if (b.hasModule(BuildingModules.BED) && b.hasModule(WorkAtHomeBuildingModule.class))
                 {
                     final WorkAtHomeBuildingModule module = b.getFirstModuleOccurance(WorkAtHomeBuildingModule.class);
-                    newMaxCitizens += b.getAllAssignedCitizen().size();
-                    potentialMax += module.getModuleMax() - b.getAllAssignedCitizen().size();
+                    newMaxCitizens += b.getAssignedCitizenSnapshot().size();
+                    potentialMax += module.getModuleMax() - b.getAssignedCitizenSnapshot().size();
                 }
                 else if (b.hasModule(LivingBuildingModule.class))
                 {

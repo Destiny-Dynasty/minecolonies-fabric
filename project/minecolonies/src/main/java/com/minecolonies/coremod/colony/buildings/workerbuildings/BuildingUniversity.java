@@ -184,7 +184,7 @@ public class BuildingUniversity extends AbstractBuilding
         if (getBuildingLevel() >= OFFLINE_PROCESSING_LEVEL_CAP && time > 0)
         {
             MessageUtils.format(MESSAGE_RESEARCHERS_MORE_KNOWLEDGE).sendTo(colony).forAllPlayers();
-            for (final ICitizenData citizenData : getAllAssignedCitizen())
+            for (final ICitizenData citizenData : getAssignedCitizenSnapshot())
             {
                 if (citizenData.getJob() != null)
                 {

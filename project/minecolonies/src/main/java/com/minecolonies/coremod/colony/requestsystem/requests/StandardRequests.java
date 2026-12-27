@@ -770,7 +770,7 @@ public final class StandardRequests
             return 0;
         }
 
-        for (final WorkerBuildingModuleView moduleView : view.getModuleViews(WorkerBuildingModuleView.class))
+        for (final WorkerBuildingModuleView moduleView : view.getModuleViewSnapshot(WorkerBuildingModuleView.class))
         {
             for (int worker : moduleView.getAssignedCitizens())
             {

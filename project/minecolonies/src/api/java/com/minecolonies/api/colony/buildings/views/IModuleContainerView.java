@@ -74,6 +74,12 @@ public interface IModuleContainerView
      */
     <T extends IBuildingModuleView> List<T> getModuleViews(Class<T> clazz);
 
+    /** Read-only module views in the same order as getModuleViews. */
+    default <T extends IBuildingModuleView> List<T> getModuleViewSnapshot(final Class<T> type)
+    {
+        return List.copyOf(getModuleViews(type));
+    }
+
     /**
      * Register a view module with the building.
      * @param iModuleView the view.

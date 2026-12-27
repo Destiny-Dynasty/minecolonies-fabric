@@ -74,7 +74,7 @@ public class ItemScrollGuardHelp extends AbstractItemScroll
         }
 
         itemStack.shrink(1);
-        final List<ICitizenData> guards = new ArrayList<>(building.getAllAssignedCitizen());
+        final List<ICitizenData> guards = new ArrayList<>(building.getAssignedCitizenSnapshot());
 
         if (world.random.nextInt(10) == 0 || colony.getWorld() != world)
         {

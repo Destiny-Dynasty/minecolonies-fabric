@@ -91,7 +91,7 @@ public class CombatUtils
         if (target.level() != user.level() || user.getCitizenData() == null
               || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)
               || user.getCitizenColonyHandler().getColony() == null) return;
-        for (final ICitizenData citizen : post.getAllAssignedCitizen())
+        for (final ICitizenData citizen : post.getAssignedCitizenSnapshot())
         {
             if (citizen == user.getCitizenData()) continue;
             if (citizen.getEntity().orElse(null) instanceof EntityCitizen guard && guard.isAlive()

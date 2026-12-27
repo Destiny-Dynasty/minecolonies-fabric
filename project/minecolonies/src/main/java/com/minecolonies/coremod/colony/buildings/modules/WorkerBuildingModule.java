@@ -180,7 +180,7 @@ public class WorkerBuildingModule extends AbstractAssignedCitizenModule
     @Override
     void onAssignment(final ICitizenData citizen)
     {
-        for (final AbstractCraftingBuildingModule module : building.getModulesByType(AbstractCraftingBuildingModule.class))
+        for (final AbstractCraftingBuildingModule module : building.getModuleSnapshot(AbstractCraftingBuildingModule.class))
         {
             module.updateWorkerAvailableForRecipes();
         }

@@ -62,7 +62,7 @@ public class RecallCitizenHutMessage extends AbstractBuildingServerMessage<IBuil
     {
         final BlockPos location = building.getPosition();
         final Level world = colony.getWorld();
-        for (final ICitizenData citizenData : building.getAllAssignedCitizen())
+        for (final ICitizenData citizenData : building.getAssignedCitizenSnapshot())
         {
             Optional<AbstractEntityCitizen> optionalEntityCitizen = citizenData.getEntity();
             if (!optionalEntityCitizen.isPresent())

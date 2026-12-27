@@ -28,6 +28,6 @@ public class MinerBuildingModule extends WorkerBuildingModule implements ITickin
     @Override
     public boolean isFull()
     {
-        return building.getAllAssignedCitizen().size() >= getModuleMax();
+        return building.getAssignedCitizenSnapshot().size() >= getModuleMax();
     }
 }

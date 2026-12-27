@@ -194,9 +194,9 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
     @Override
     public void onUpgradeComplete(final int newLevel)
     {
-        if (getAllAssignedCitizen() != null)
+        if (getAssignedCitizenSnapshot() != null)
         {
-            for (final ICitizenData optCitizen : getAllAssignedCitizen())
+            for (final ICitizenData optCitizen : getAssignedCitizenSnapshot())
             {
                 if (optCitizen.getEntity().isPresent())
                 {
@@ -278,8 +278,8 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
             buf.writeBlockPos(pos);
         }
 
-        buf.writeInt(this.getAllAssignedCitizen().size());
-        for (final ICitizenData citizen : this.getAllAssignedCitizen())
+        buf.writeInt(this.getAssignedCitizenSnapshot().size());
+        for (final ICitizenData citizen : this.getAssignedCitizenSnapshot())
         {
             buf.writeInt(citizen.getId());
         }
@@ -331,7 +331,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
         if (patrolTimer > 0 && getSetting(GUARD_TASK).getValue().equals(GuardTaskSetting.PATROL))
         {
             patrolTimer--;
-            if (patrolTimer <= 0 && !getAllAssignedCitizen().isEmpty())
+            if (patrolTimer <= 0 && !getAssignedCitizenSnapshot().isEmpty())
             {
                 // Next patrol point
                 startPatrolNext();
@@ -356,7 +356,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
 
         arrivedAtPatrol.add(guard);
 
-        if (getAllAssignedCitizen().size() <= arrivedAtPatrol.size() || patrolTimer <= 0)
+        if (getAssignedCitizenSnapshot().size() <= arrivedAtPatrol.size() || patrolTimer <= 0)
         {
             // Next patrol point
             startPatrolNext();
@@ -380,7 +380,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
         getNextPatrolTarget(true);
         patrolTimer = 5;
 
-        for (final ICitizenData curguard : getAllAssignedCitizen())
+        for (final ICitizenData curguard : getAssignedCitizenSnapshot())
         {
             if (curguard.getEntity().isPresent())
             {
@@ -411,7 +411,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
 
         if (lastPatrolPoint == null)
         {
-            lastPatrolPoint = getAllAssignedCitizen().iterator().next().getLastPosition();
+            lastPatrolPoint = getAssignedCitizenSnapshot().iterator().next().getLastPosition();
             return lastPatrolPoint;
         }
 
@@ -626,7 +626,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
 
         rallyLocation = location;
 
-        for (final ICitizenData iCitizenData : getAllAssignedCitizen())
+        for (final ICitizenData iCitizenData : getAssignedCitizenSnapshot())
         {
             if (reduceSaturation && iCitizenData.getSaturation() < LOW_SATURATION)
             {
@@ -642,7 +642,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
     {
         this.followPlayerUUID = player.getUUID();
 
-        for (final ICitizenData iCitizenData : getAllAssignedCitizen())
+        for (final ICitizenData iCitizenData : getAssignedCitizenSnapshot())
         {
             final AbstractJobGuard<?> job = iCitizenData.getJob(AbstractJobGuard.class);
             if (job != null && job.getWorkerAI() != null)

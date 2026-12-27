@@ -66,14 +66,14 @@ public class GuardBuildingModule extends WorkAtHomeBuildingModule implements IBu
     @Override
     public boolean isFull()
     {
-        return building.getAllAssignedCitizen().size() >= getModuleMax();
+        return building.getAssignedCitizenSnapshot().size() >= getModuleMax();
     }
 
     @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
         // Give the other assignment module also a chance.
-        if (random.nextInt(building.getModulesByType(GuardBuildingModule.class).size()) == 0)
+        if (random.nextInt(building.getModuleSnapshot(GuardBuildingModule.class).size()) == 0)
         {
             return;
         }

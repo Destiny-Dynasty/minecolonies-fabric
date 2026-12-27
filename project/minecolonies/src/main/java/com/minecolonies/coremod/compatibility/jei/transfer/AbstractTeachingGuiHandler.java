@@ -52,7 +52,7 @@ public abstract class AbstractTeachingGuiHandler<W extends AbstractContainerScre
     @Nullable
     protected JobBasedRecipeCategory<?> getRecipeCategory(@NotNull final AbstractBuildingView view)
     {
-        for (final CraftingModuleView moduleView : view.getModuleViews(CraftingModuleView.class))
+        for (final CraftingModuleView moduleView : view.getModuleViewSnapshot(CraftingModuleView.class))
         {
             if (!isSupportedCraftingModule(moduleView)) continue;
 

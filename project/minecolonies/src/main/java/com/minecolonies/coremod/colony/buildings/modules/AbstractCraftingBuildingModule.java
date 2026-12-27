@@ -363,7 +363,7 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
     private List<Tuple<IRecipeStorage, Integer>> getPendingRequestQueueExcluding(@Nullable final IRequest<? extends IDeliverable> excluded)
     {
         final List<Tuple<IRecipeStorage, Integer>> recipes = new ArrayList<>();
-        for (final ICitizenData citizen : building.getAllAssignedCitizen())
+        for (final ICitizenData citizen : building.getAssignedCitizenSnapshot())
         {
             if (citizen.getJob() instanceof AbstractJobCrafter)
             {
@@ -422,7 +422,7 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
             addRecipeToList(token, false);
             markDirty();
 
-            if (building.getAllAssignedCitizen().isEmpty())
+            if (building.getAssignedCitizenSnapshot().isEmpty())
             {
                 return true;
             }
@@ -734,7 +734,7 @@ public abstract class AbstractCraftingBuildingModule extends AbstractBuildingMod
             if (storage != null && (stackPredicate.test(storage.getPrimaryOutput()) || storage.getAlternateOutputs().stream().anyMatch(i -> stackPredicate.test(i))))
             {
                 final Set<IItemHandler> handlers = new HashSet<>();
-                for (final ICitizenData workerEntity : building.getAllAssignedCitizen())
+                for (final ICitizenData workerEntity : building.getAssignedCitizenSnapshot())
                 {
                     handlers.add(workerEntity.getInventory());
                 }

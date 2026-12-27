@@ -776,7 +776,7 @@ public class CustomRecipe
         {
             final IRecipeStorage compareStorage = this.getRecipeStorage();
             final ResourceLocation recipeSource = this.getRecipeId();
-            for (final ICraftingBuildingModule module : building.getModulesByType(ICraftingBuildingModule.class))
+            for (final ICraftingBuildingModule module : building.getModuleSnapshot(ICraftingBuildingModule.class))
             {
                 for (IToken<?> recipeToken : module.getRecipes())
                 {

@@ -620,12 +620,12 @@ public class EventHandler
                 if (ForgeEventFactory.canLivingConvert(entity, ModEntities.VISITOR, null))
                 {
                     IVisitorData visitorData = (IVisitorData) colony.getVisitorManager().createAndRegisterCivilianData();
-                    BlockPos tavernPos = colony.getBuildingManager().getRandomBuilding(b -> !b.getModulesByType(TavernBuildingModule.class).isEmpty());
+                    BlockPos tavernPos = colony.getBuildingManager().getRandomBuilding(b -> !b.getModuleSnapshot(TavernBuildingModule.class).isEmpty());
                     IBuilding tavern = colony.getBuildingManager().getBuilding(tavernPos);
 
                     visitorData.setHomeBuilding(tavern);
                     visitorData.setBedPos(tavernPos);
-                    tavern.getModulesByType(TavernBuildingModule.class).forEach(mod -> mod.getExternalCitizens().add(visitorData.getId()));
+                    tavern.getModuleSnapshot(TavernBuildingModule.class).forEach(mod -> mod.getExternalCitizens().add(visitorData.getId()));
 
                     int recruitLevel = world.random.nextInt(10 * tavern.getBuildingLevel()) + 15;
                     List<com.minecolonies.api.util.Tuple<Item, Integer>> recruitCosts = IColonyManager.getInstance().getCompatibilityManager().getRecruitmentCostsWeights();

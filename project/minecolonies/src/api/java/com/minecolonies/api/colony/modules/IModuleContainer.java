@@ -69,6 +69,12 @@ public interface IModuleContainer<T>
      */
     @NotNull <T2 extends T> List<T2> getModulesByType(Class<T2> clazz);
 
+    /** Read-only module list in registration order. A new registration leaves older snapshots intact. */
+    default <M extends T> List<M> getModuleSnapshot(final Class<M> type)
+    {
+        return List.copyOf(getModulesByType(type));
+    }
+
     /**
      * Register a specific module to the object.
      *

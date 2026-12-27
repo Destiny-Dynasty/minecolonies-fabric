@@ -1,5 +1,6 @@
 package com.minecolonies.api.colony.modules;
 
+import java.util.concurrent.ConcurrentHashMap;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -16,6 +17,28 @@ public class ModuleContainerUtils
 {
     private ModuleContainerUtils()
     {
+    }
+
+    /** Per owner, with no global references to worlds, modules, views or their classes. */
+    public static final class Index<T>
+    {
+        private final ConcurrentHashMap<Class<?>, List<?>> byType = new ConcurrentHashMap<>(4);
+
+        public <M extends T> List<M> snapshot(final Collection<T> modules, final Class<M> type)
+        {
+            final List<?> cached = byType.get(type);
+            if (cached != null) return (List<M>) cached;
+
+            // All module registration runs on the owning side. Only publish complete, immutable lists.
+            final List<M> matches = List.copyOf(getModules(modules, type));
+            byType.put(type, matches);
+            return matches;
+        }
+
+        public void invalidate()
+        {
+            byType.clear();
+        }
     }
 
     /**
