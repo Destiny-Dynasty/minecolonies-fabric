@@ -1,8 +1,7 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers;
 
-import com.google.common.collect.Lists;
+import com.minecolonies.api.colony.requestsystem.request.RequestState;
 import com.minecolonies.api.colony.ICitizenData;
-import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.workerbuildings.IWareHouse;
 import com.minecolonies.api.colony.requestsystem.location.ILocation;
 import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
@@ -10,17 +9,12 @@ import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.requestable.IRequestable;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.constant.TranslationConstants;
 import com.minecolonies.coremod.colony.Colony;
 import com.minecolonies.coremod.colony.buildings.modules.CourierAssignmentModule;
-import com.minecolonies.coremod.colony.buildings.modules.DeliverymanAssignmentModule;
-import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingDeliveryman;
 import com.minecolonies.coremod.colony.jobs.JobDeliveryman;
 import com.minecolonies.coremod.colony.requestsystem.resolvers.core.AbstractRequestResolver;
-import net.minecraft.core.BlockPos;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.NotNull;
@@ -68,9 +62,11 @@ public abstract class DeliverymenRequestResolver<R extends IRequestable> extends
             return citizenList;
         }
 
-        for (final ICitizenData data : wareHouse.getFirstModuleOccurance(CourierAssignmentModule.class).getAssignedCitizen())
+        final CourierAssignmentModule assignment = wareHouse.getFirstModuleOccurance(CourierAssignmentModule.class);
+        if (assignment == null) return citizenList;
+        for (final ICitizenData data : assignment.getAssignedCitizen())
         {
-            if (data.isWorking())
+            if (data.isWorking() && data.getJob() instanceof JobDeliveryman)
             {
                 citizenList.add(data);
             }
@@ -89,61 +85,34 @@ public abstract class DeliverymenRequestResolver<R extends IRequestable> extends
     @Override
     public List<IToken<?>> attemptResolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends R> request)
     {
-        if (manager.getColony().getWorld().isClientSide)
-        {
-            return null;
-        }
-
-        ICitizenData chosenCourier = null;
-
-        Tuple<Double, Integer> bestScore = null;
-        for (final ICitizenData citizen : getResolveAbleDeliverymen(manager))
-        {
-            if (citizen.isWorking())
-            {
-                Tuple<Double, Integer> localScore = ((JobDeliveryman) citizen.getJob()).getScoreForDelivery(request);
-                if (bestScore == null || localScore.getA() < bestScore.getA())
-                {
-                    bestScore = localScore;
-                    chosenCourier = citizen;
-                }
-            }
-        }
-
-        if (chosenCourier == null)
-        {
-            return null;
-        }
-
-        return Lists.newArrayList();
+        // No child requests are required. Score the queues only in resolveRequest, when we can assign work.
+        return canResolveRequest(manager, request) ? List.of() : null;
     }
 
     @Override
     public void resolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends R> request) throws RuntimeException
     {
-        ICitizenData chosenCourier = null;
-
-        Tuple<Double, Integer> bestScore = null;
+        JobDeliveryman chosen = null;
+        Tuple<Double, Integer> best = null;
         for (final ICitizenData citizen : getResolveAbleDeliverymen(manager))
         {
-            if (citizen.isWorking())
+            final JobDeliveryman job = (JobDeliveryman) citizen.getJob();
+            if (job.hasTask(request.getId())) return;
+            final Tuple<Double, Integer> score = job.getScoreForDelivery(request);
+            if (best == null || score.getA() < best.getA())
             {
-                Tuple<Double, Integer> localScore = ((JobDeliveryman) citizen.getJob()).getScoreForDelivery(request);
-                if (bestScore == null || localScore.getA() < bestScore.getA())
-                {
-                    bestScore = localScore;
-                    chosenCourier = citizen;
-                }
+                best = score;
+                chosen = job;
             }
         }
-
-        if (chosenCourier == null)
+        if (chosen != null)
         {
-            return;
+            chosen.addRequest(request.getId(), best.getB());
         }
-
-        final JobDeliveryman job = (JobDeliveryman) chosenCourier.getJob();
-        job.addRequest(request.getId(), bestScore.getB());
+        else if (request.getState() == RequestState.IN_PROGRESS)
+        {
+            manager.updateRequestState(request.getId(), RequestState.FAILED);
+        }
     }
 
     @Nullable
@@ -163,22 +132,12 @@ public abstract class DeliverymenRequestResolver<R extends IRequestable> extends
     public void onAssignedRequestCancelled(
       @NotNull final IRequestManager manager, @NotNull final IRequest<? extends R> request)
     {
-        if (!manager.getColony().getWorld().isClientSide)
+        if (manager.getColony().getWorld().isClientSide) return;
+        // Cancellation is also possible before assignment, or during removal of the courier.
+        for (final ICitizenData citizen : manager.getColony().getCitizenManager().getCitizenSnapshot())
         {
-            final Colony colony = (Colony) manager.getColony();
-            final ICitizenData freeDeliveryMan = colony.getCitizenManager().getCitizenSnapshot()
-                                                   .stream()
-                                                   .filter(c -> c.getJob() instanceof JobDeliveryman && ((JobDeliveryman) c.getJob()).getTaskQueue().contains(request.getId()))
-                                                   .findFirst()
-                                                   .orElse(null);
-
-            if (freeDeliveryMan == null)
+            if (citizen.getJob() instanceof JobDeliveryman job && job.hasTask(request.getId()))
             {
-                Log.getLogger().error("Parent cancellation of delivery request failed! Unknown request: " + request.getId(), new Exception());
-            }
-            else
-            {
-                final JobDeliveryman job = (JobDeliveryman) freeDeliveryMan.getJob();
                 job.onTaskDeletion(request.getId());
             }
         }

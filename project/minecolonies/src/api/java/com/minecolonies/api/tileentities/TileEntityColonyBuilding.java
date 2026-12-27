@@ -223,7 +223,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
 
         if (theBuilding != null)
         {
-            for (final BlockPos pos : theBuilding.getContainers())
+            for (final BlockPos pos : theBuilding.getContainerSnapshot())
             {
                 if (WorldUtil.isBlockLoaded(level, pos))
                 {
@@ -595,7 +595,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
                 final Level world = colony.getWorld();
                 if (world != null)
                 {
-                    for (final BlockPos pos : building.getContainers())
+                    for (final BlockPos pos : building.getContainerSnapshot())
                     {
                         if (WorldUtil.isBlockLoaded(world, pos) && !pos.equals(this.worldPosition))
                         {

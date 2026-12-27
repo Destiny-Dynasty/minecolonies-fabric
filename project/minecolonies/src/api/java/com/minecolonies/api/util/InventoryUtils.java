@@ -1,8 +1,10 @@
 package com.minecolonies.api.util;
 
+import it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenCustomHashMap;
+import it.unimi.dsi.fastutil.Hash;
+import com.minecolonies.fabric.inventory.SidedInvWrapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
@@ -42,6 +44,32 @@ import com.minecolonies.fabric.capability.CapabilityHooks;
  */
 public class InventoryUtils
 {
+    private static final Direction[] SIDES = Direction.values();
+
+    // Request matching can intentionally ignore parts of an item's NBT. Physical
+    // transfers still use exact tags. Keys stay local to the current operation.
+    private static final StackMatch REQUEST_MATCH = new StackMatch(false);
+    private static final StackMatch DELIVERY_MATCH = new StackMatch(true);
+
+    // Request filters can intentionally ignore cosmetic data. Once stock has been picked,
+    // the individual stacks (including names and custom tags) must survive the handover.
+    private record StackMatch(boolean exact) implements Hash.Strategy<ItemStack>
+    {
+        @Override
+        public int hashCode(final ItemStack stack)
+        {
+            return ItemStackUtils.isEmpty(stack) ? 0 : stack.getItem().hashCode();
+        }
+
+        @Override
+        public boolean equals(final ItemStack first, final ItemStack second)
+        {
+            if (first == null || second == null) return first == second;
+            return first == second || (exact ? ItemStack.isSameItemSameTags(first, second)
+              : ItemStackUtils.compareItemStacksIgnoreStackSize(first, second));
+        }
+    }
+
     /**
      * Several values to spawn items in the world.
      */
@@ -190,12 +218,11 @@ public class InventoryUtils
      */
     public static boolean shrinkItemCountInItemHandler(final IItemHandler itemHandler, @NotNull final Predicate<ItemStack> itemStackSelectionPredicate)
     {
-        final Predicate<ItemStack> predicate = ItemStackUtils.NOT_EMPTY_PREDICATE.and(itemStackSelectionPredicate);
-        for (int slot = 0; slot < itemHandler.getSlots(); slot++)
+        for (int slot = 0, size = itemHandler.getSlots(); slot < size; slot++)
         {
-            if (predicate.test(itemHandler.getStackInSlot(slot)))
+            final ItemStack stack = itemHandler.getStackInSlot(slot);
+            if (!stack.isEmpty() && itemStackSelectionPredicate.test(stack) && !itemHandler.extractItem(slot, 1, false).isEmpty())
             {
-                itemHandler.getStackInSlot(slot).shrink(1);
                 return true;
             }
         }
@@ -271,9 +298,10 @@ public class InventoryUtils
         }
 
         int count = 0;
-        for (final ItemStack stack : filterItemHandler(itemHandler, itemStackSelectionPredicate))
+        for (int slot = 0, size = itemHandler.getSlots(); slot < size; ++slot)
         {
-            count += stack.getCount();
+            final ItemStack stack = itemHandler.getStackInSlot(slot);
+            if (!stack.isEmpty() && itemStackSelectionPredicate.test(stack)) count += stack.getCount();
         }
         return count;
     }
@@ -393,9 +421,7 @@ public class InventoryUtils
             Log.getLogger().error("This is not supposed to happen, please notify the developers!", new Exception("hasItemInItemHandler got a null itemHandler"));
             return 0;
         }
-        return IntStream.range(0, itemHandler.getSlots())
-                 .filter(slot -> ItemStackUtils.isEmpty(itemHandler.getStackInSlot(slot)))
-                 .count();
+        return itemHandler.getSlots() - getAmountOfStacksInItemHandler(itemHandler);
     }
 
     /**
@@ -404,40 +430,94 @@ public class InventoryUtils
      * @param itemHandler              {@link IItemHandler} to add itemstack to.
      * @param itemStack                ItemStack to add.
      * @param itemStackToKeepPredicate The {@link Predicate} that determines which ItemStacks to keep in the inventory. Return false to replace.
-     * @return itemStack which has been replaced, null if none has been replaced.
+     * @return the displaced stack, the unplaced remainder, or an empty stack on insertion without a swap.
      */
-    @Nullable
+    @NotNull
     public static ItemStack forceItemStackToItemHandler(
       @NotNull final IItemHandler itemHandler,
       @NotNull final ItemStack itemStack,
       @NotNull final Predicate<ItemStack> itemStackToKeepPredicate)
     {
-        final ItemStack standardInsertionResult = addItemStackToItemHandlerWithResult(itemHandler, itemStack);
+        final ItemStack remainder = insert(itemHandler, itemStack, false);
+        if (remainder.isEmpty()) return ItemStack.EMPTY;
+        final ItemStack displaced = swap(itemHandler, remainder, itemStackToKeepPredicate, ignored -> true);
+        return displaced == null ? remainder : displaced;
+    }
 
-        if (!ItemStackUtils.isEmpty(standardInsertionResult))
+    /**
+     * Move exactly one order, possibly spread across multiple source slots. A failed capacity check
+     * leaves the order in the source. A swap is allowed only if the source can accept the displaced stack.
+     * Both handlers must describe distinct inventories on the same logical thread.
+     */
+    public static boolean transferExactStack(final IItemHandler source, final IItemHandler target,
+      final ItemStack requested, @Nullable final Predicate<ItemStack> keepInTarget)
+    {
+        if (source == target || requested.isEmpty()) return false;
+        final boolean fits = insert(target, requested, true).isEmpty();
+        if (!fits && keepInTarget == null) return false;
+        // Do not collapse different tags when a recipe uses a relaxed matching rule.
+        int remaining = requested.getCount();
+        final int slots = source.getSlots();
+        for (int slot = 0; slot < slots && remaining > 0; ++slot)
         {
-            for (int i = 0; i < itemHandler.getSlots() && !ItemStackUtils.isEmpty(standardInsertionResult); i++)
-            {
-                final ItemStack localStack = itemHandler.getStackInSlot(i);
-                if (ItemStackUtils.isEmpty(localStack) || !itemStackToKeepPredicate.test(localStack))
-                {
-                    final ItemStack removedStack = itemHandler.extractItem(i, Integer.MAX_VALUE, false);
-                    final ItemStack localInsertionResult = itemHandler.insertItem(i, standardInsertionResult, false);
+            final ItemStack held = source.getStackInSlot(slot);
+            if (!ItemStack.isSameItemSameTags(held, requested)) continue;
+            final ItemStack available = source.extractItem(slot, remaining, true);
+            if (!available.isEmpty() && !fits && !source.isItemValid(slot, held)) return false;
+            remaining -= available.getCount();
+        }
+        if (remaining != 0) return false;
 
-                    if (ItemStackUtils.isEmpty(localInsertionResult))
-                    {
-                        //Insertion successful. Returning the extracted stack.
-                        return removedStack.copy();
-                    }
-                    else
-                    {
-                        //Insertion failed. The inserted stack was not accepted completely. Undo the extraction.
-                        itemHandler.insertItem(i, removedStack, false);
-                    }
-                }
+        // Snapshot before extraction. The public caller may have supplied a live source stack.
+        final ItemStack cargo = requested.copy();
+        remaining = cargo.getCount();
+        for (int slot = 0; slot < slots && remaining > 0; ++slot)
+        {
+            if (ItemStack.isSameItemSameTags(source.getStackInSlot(slot), cargo))
+            {
+                remaining -= source.extractItem(slot, remaining, false).getCount();
             }
         }
-        return standardInsertionResult;
+        if (remaining != 0)
+        {
+            insert(source, cargo.copyWithCount(cargo.getCount() - remaining), false);
+            return false;
+        }
+        if (fits)
+        {
+            final ItemStack rest = insert(target, cargo, false);
+            if (rest.isEmpty()) return true;
+            insert(source, rest, false);
+            return false;
+        }
+        final ItemStack displaced = swap(target, cargo, keepInTarget, stack -> insert(source, stack, true).isEmpty());
+        insert(source, displaced == null ? cargo : displaced, false);
+        return displaced != null;
+    }
+
+    @Nullable
+    private static ItemStack swap(final IItemHandler target, final ItemStack incoming,
+      final Predicate<ItemStack> keep, final Predicate<ItemStack> canReturn)
+    {
+        if (incoming.getCount() > incoming.getMaxStackSize()) return null;
+        for (int slot = 0, slots = target.getSlots(); slot < slots; ++slot)
+        {
+            final ItemStack existing = target.getStackInSlot(slot);
+            if (existing.isEmpty() || ItemStack.isSameItemSameTags(existing, incoming)
+                  || target.getSlotLimit(slot) < incoming.getCount() || !target.isItemValid(slot, incoming)
+                  || !target.isItemValid(slot, existing) || keep.test(existing) || !canReturn.test(existing)) continue;
+            if (!ItemStack.matches(existing, target.extractItem(slot, existing.getCount(), true))) continue;
+            final ItemStack displaced = target.extractItem(slot, existing.getCount(), false);
+            if (displaced.isEmpty()) continue;
+            // A sided handler can reject insertion even when the slot's nominal capacity is sufficient.
+            if (target.insertItem(slot, incoming, true).isEmpty())
+            {
+                target.insertItem(slot, incoming, false);
+                return displaced;
+            }
+            target.insertItem(slot, displaced, false);
+        }
+        return null;
     }
 
     /**
@@ -448,7 +528,12 @@ public class InventoryUtils
      */
     public static int getAmountOfStacksInItemHandler(@NotNull final IItemHandler itemHandler)
     {
-        return getItemHandlerAsList(itemHandler).size();
+        int count = 0;
+        for (int slot = 0, size = itemHandler.getSlots(); slot < size; ++slot)
+        {
+            if (!itemHandler.getStackInSlot(slot).isEmpty()) ++count;
+        }
+        return count;
     }
 
     /**
@@ -521,13 +606,23 @@ public class InventoryUtils
     @NotNull
     public static Set<IItemHandler> getItemHandlersFromProvider(@NotNull final ICapabilityProvider provider)
     {
-        final Set<IItemHandler> handlerList = new HashSet<>();
-        for (final Direction side : Direction.values())
+        final IItemHandler full = provider.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        if (provider instanceof TileEntityColonyBuilding || provider instanceof TileEntityRack)
         {
-            provider.getCapability(ForgeCapabilities.ITEM_HANDLER, side).ifPresent(handlerList::add);
+            return full == null ? Set.of() : Set.of(full);
         }
-        provider.getCapability(ForgeCapabilities.ITEM_HANDLER, null).ifPresent(handlerList::add);
-        return handlerList;
+
+        final Set<IItemHandler> handlers = new LinkedHashSet<>();
+        for (final Direction side : SIDES)
+        {
+            final IItemHandler face = provider.getCapability(ForgeCapabilities.ITEM_HANDLER, side).orElse(null);
+            if (face != null && !(face instanceof SidedInvWrapper sided && sided.isViewOf(full)))
+            {
+                handlers.add(face);
+            }
+        }
+        if (full != null) handlers.add(full);
+        return handlers;
     }
 
     /**
@@ -742,7 +837,7 @@ public class InventoryUtils
         int totalCount = 0;
         final Level world = provider.getColony().getWorld();
 
-        for (final BlockPos pos : provider.getContainers())
+        for (final BlockPos pos : provider.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
@@ -778,7 +873,7 @@ public class InventoryUtils
         int totalCount = 0;
         final Level world = provider.getColony().getWorld();
 
-        for (final BlockPos pos : provider.getContainers())
+        for (final BlockPos pos : provider.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
@@ -833,7 +928,7 @@ public class InventoryUtils
         int totalCount = 0;
         final Level world = provider.getColony().getWorld();
 
-        for (final BlockPos pos : provider.getContainers())
+        for (final BlockPos pos : provider.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
@@ -862,7 +957,7 @@ public class InventoryUtils
         int totalCount = 0;
         final Level world = ownBuilding.getColony().getWorld();
 
-        for (final BlockPos pos : ownBuilding.getContainers())
+        for (final BlockPos pos : ownBuilding.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
@@ -889,7 +984,7 @@ public class InventoryUtils
         int totalCount = 0;
         final Level world = provider.getColony().getWorld();
 
-        for (final BlockPos pos : provider.getContainers())
+        for (final BlockPos pos : provider.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
@@ -922,7 +1017,7 @@ public class InventoryUtils
 
         final Map<ItemStorage, Integer> allMatching = new HashMap<>();
 
-        for (final BlockPos pos : provider.getContainers())
+        for (final BlockPos pos : provider.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
@@ -1053,69 +1148,24 @@ public class InventoryUtils
      */
     public static boolean addItemStackToItemHandler(@NotNull final IItemHandler itemHandler, @Nullable final ItemStack itemStack)
     {
-        if (itemHandler.getSlots() == 0)
+        return !ItemStackUtils.isEmpty(itemStack) && insert(itemHandler, itemStack, true).isEmpty()
+                 && insert(itemHandler, itemStack, false).isEmpty();
+    }
+
+    /** Check capacity using each slot's actual insertion rules, including partial stacks. */
+    public static boolean canInsertAll(final IItemHandler inventory, final ItemStack stack)
+    {
+        return insert(inventory, stack, true).isEmpty();
+    }
+
+    /** Handlers must not mutate their input. Rejected slots can reuse it, including damaged items. */
+    private static ItemStack insert(final IItemHandler inventory, ItemStack stack, final boolean simulate)
+    {
+        for (int i = 0, slots = inventory.getSlots(); i < slots && !stack.isEmpty(); ++i)
         {
-            return false;
+            stack = inventory.insertItem(i, stack, simulate);
         }
-
-        if (!ItemStackUtils.isEmpty(itemStack))
-        {
-            if (itemStack.isDamaged())
-            {
-                int slot = getFirstOpenSlotFromItemHandler(itemHandler);
-
-                if (slot >= 0)
-                {
-                    itemHandler.insertItem(slot, itemStack, false);
-                    return true;
-                }
-                else
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                ItemStack resultStack = itemStack.copy();
-                int slot = 0;
-                boolean placed = false;
-
-                while (!ItemStackUtils.isEmpty(resultStack) && slot < itemHandler.getSlots())
-                {
-                    resultStack = itemHandler.insertItem(slot, resultStack, true);
-                    if (ItemStackUtils.isEmpty(resultStack))
-                    {
-                        placed = true;
-                        break;
-                    }
-                    slot++;
-                }
-
-                if (!placed)
-                {
-                    return false;
-                }
-
-                slot = 0;
-                resultStack = itemStack;
-                while (!ItemStackUtils.isEmpty(resultStack) && slot < itemHandler.getSlots())
-                {
-                    resultStack = itemHandler.insertItem(slot, resultStack, false);
-                    if (ItemStackUtils.isEmpty(resultStack))
-                    {
-                        return true;
-                    }
-                    slot++;
-                }
-
-                // This can never happen! We checked if it is possible. This is not possible.
-                return false;
-            }
-        }
-        else
-        {
-            return false;
-        }
+        return stack;
     }
 
     /**
@@ -1151,44 +1201,7 @@ public class InventoryUtils
      */
     public static ItemStack addItemStackToItemHandlerWithResult(@NotNull final IItemHandler itemHandler, @Nullable final ItemStack itemStack)
     {
-        if (!ItemStackUtils.isEmpty(itemStack))
-        {
-            int slot;
-
-            if (itemStack.isDamaged())
-            {
-                slot = getFirstOpenSlotFromItemHandler(itemHandler);
-
-                if (slot >= 0)
-                {
-                    itemHandler.insertItem(slot, itemStack.copy(), false);
-                    return ItemStackUtils.EMPTY;
-                }
-                else
-                {
-                    return itemStack;
-                }
-            }
-            else
-            {
-                ItemStack leftOver = itemStack;
-                slot = itemHandler.getSlots() == 0 ? -1 : 0;
-                while (!ItemStackUtils.isEmpty(leftOver) && slot != -1 && slot != itemHandler.getSlots())
-                {
-                    leftOver = itemHandler.insertItem(slot, leftOver.copy(), false);
-                    if (!ItemStackUtils.isEmpty(leftOver))
-                    {
-                        slot++;
-                    }
-                }
-
-                return leftOver;
-            }
-        }
-        else
-        {
-            return itemStack;
-        }
+        return ItemStackUtils.isEmpty(itemStack) ? itemStack : insert(itemHandler, itemStack, false);
     }
 
     /**
@@ -1706,41 +1719,18 @@ public class InventoryUtils
       final int count,
       @NotNull final IItemHandler targetHandler)
     {
-        ItemStack sourceStack = sourceHandler.extractItem(sourceIndex, count, true);
-
-        if (ItemStackUtils.isEmpty(sourceStack))
+        if (sourceHandler == targetHandler || count <= 0) return false;
+        final ItemStack available = sourceHandler.extractItem(sourceIndex, count, true);
+        if (available.getCount() != count || !insert(targetHandler, available, true).isEmpty()) return false;
+        final ItemStack taken = sourceHandler.extractItem(sourceIndex, count, false);
+        if (taken.getCount() != count)
         {
-            return true;
-        }
-
-        boolean success = false;
-        for (int i = 0; i < targetHandler.getSlots(); i++)
-        {
-            sourceStack = targetHandler.insertItem(i, sourceStack, true);
-            if (ItemStackUtils.isEmpty(sourceStack))
-            {
-                success = true;
-                break;
-            }
-        }
-
-        if (!success)
-        {
+            if (!taken.isEmpty()) sourceHandler.insertItem(sourceIndex, taken, false);
             return false;
         }
-
-        sourceStack = sourceHandler.extractItem(sourceIndex, count, false);
-
-        for (int i = 0; i < targetHandler.getSlots(); i++)
-        {
-            sourceStack = targetHandler.insertItem(i, sourceStack, false);
-            if (ItemStackUtils.isEmpty(sourceStack))
-            {
-                return true;
-            }
-        }
-
-        sourceHandler.insertItem(sourceIndex, sourceStack, false);
+        final ItemStack remainder = insert(targetHandler, taken, false);
+        if (remainder.isEmpty()) return true;
+        sourceHandler.insertItem(sourceIndex, remainder, false);
         return false;
     }
 
@@ -2127,24 +2117,20 @@ public class InventoryUtils
       final int count,
       @NotNull final IItemHandler targetHandler)
     {
-        int totalCount = count;
-
-        int index = findFirstSlotInItemHandlerWith(handler, stackPredicate);
-        while (index != -1)
+        if (handler == targetHandler || count <= 0) return false;
+        // Always advance. Searching from slot zero on a rejected transfer could stall the entire server tick.
+        int remaining = count;
+        for (int index = 0, slots = handler.getSlots(); index < slots; ++index)
         {
-            final int localCount = Math.min(totalCount, handler.getStackInSlot(index).getCount());
-            if (transferXOfItemStackIntoNextFreeSlotInItemHandler(handler, index, localCount, targetHandler))
+            final ItemStack stack = handler.getStackInSlot(index);
+            if (stack.isEmpty() || !stackPredicate.test(stack)) continue;
+            final int amount = Math.min(remaining, stack.getCount());
+            if (transferXOfItemStackIntoNextFreeSlotInItemHandler(handler, index, amount, targetHandler))
             {
-                totalCount -= localCount;
+                remaining -= amount;
+                if (remaining == 0) return true;
             }
-
-            if (totalCount <= 0)
-            {
-                return true;
-            }
-            index = findFirstSlotInItemHandlerWith(handler, stackPredicate);
         }
-
         return false;
     }
 
@@ -2340,28 +2326,14 @@ public class InventoryUtils
      */
     public static void removeStackFromItemHandler(final IItemHandler handler, final ItemStack input, final int count)
     {
-        final ItemStack workingStack = input.copy();
-        int localCount = count;
-        int tries = 0;
-        while (tries < count)
+        int remaining = count;
+        for (int slot = 0, size = handler.getSlots(); slot < size && remaining > 0; ++slot)
         {
-            final int slot = findFirstSlotInItemHandlerNotEmptyWith(handler, stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(workingStack, stack));
-            if (slot == -1)
+            final ItemStack stack = handler.getStackInSlot(slot);
+            if (!stack.isEmpty() && ItemStackUtils.compareItemStacksIgnoreStackSize(input, stack))
             {
-                return;
+                remaining -= handler.extractItem(slot, remaining, false).getCount();
             }
-
-            final int removedSize = ItemStackUtils.getSize(handler.extractItem(slot, localCount, false));
-
-            if (removedSize == count)
-            {
-                return;
-            }
-            else
-            {
-                localCount -= removedSize;
-            }
-            tries++;
         }
     }
 
@@ -2593,23 +2565,37 @@ public class InventoryUtils
      */
     public static boolean areAllItemsInItemHandlerList(@NotNull final List<ItemStack> stacks, @NotNull final Collection<IItemHandler> handlers)
     {
-        if (stacks.isEmpty())
+        return containsAll(stacks, handlers, REQUEST_MATCH);
+    }
+
+    /** Checks the physical stock recorded for a completed delivery. */
+    public static boolean containsDeliveries(final List<ItemStack> stacks, final Collection<IItemHandler> handlers)
+    {
+        return containsAll(stacks, handlers, DELIVERY_MATCH);
+    }
+
+    private static boolean containsAll(final List<ItemStack> stacks, final Collection<IItemHandler> handlers, final StackMatch match)
+    {
+        if (stacks.isEmpty()) return true;
+        for (final Map.Entry<ItemStack, Integer> order : countStacks(stacks, match).entrySet())
         {
-            return true;
+            int missing = order.getValue();
+            final ItemStack requested = order.getKey();
+            for (final IItemHandler handler : handlers)
+            {
+                if (missing <= 0) break;
+                for (int slot = 0, size = handler.getSlots(); slot < size && missing > 0; ++slot)
+                {
+                    final ItemStack held = handler.getStackInSlot(slot);
+                    if (!held.isEmpty() && match.equals(requested, held))
+                    {
+                        missing -= held.getCount();
+                    }
+                }
+            }
+            if (missing > 0) return false;
         }
-
-        if (handlers.isEmpty())
-        {
-            return false;
-        }
-
-        final Map<ItemStack, Integer> requiredCountForStacks = getMergedCountedStacksFromList(stacks);
-
-        return requiredCountForStacks.keySet().stream().allMatch(itemStack -> {
-            final int countInHandlerList =
-              handlers.stream().mapToInt(handler -> getItemCountInItemHandler(handler, itemStack1 -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, itemStack1))).sum();
-            return countInHandlerList >= requiredCountForStacks.get(itemStack);
-        });
+        return true;
     }
 
     /**
@@ -2620,22 +2606,18 @@ public class InventoryUtils
      */
     public static Map<ItemStack, Integer> getMergedCountedStacksFromList(@NotNull final List<ItemStack> stacks)
     {
-        final Map<ItemStack, Integer> requiredCountForStacks = Maps.newHashMap();
-        stacks.forEach(targetStack -> {
-            final Optional<ItemStack>
-              alreadyContained = requiredCountForStacks.keySet().stream().filter(itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, targetStack)).findFirst();
+        return countStacks(stacks, REQUEST_MATCH);
+    }
 
-            if (alreadyContained.isPresent())
-            {
-                requiredCountForStacks.put(alreadyContained.get(), requiredCountForStacks.get(alreadyContained.get()) + targetStack.getCount());
-            }
-            else
-            {
-                requiredCountForStacks.put(targetStack, targetStack.getCount());
-            }
-        });
-
-        return requiredCountForStacks;
+    private static Map<ItemStack, Integer> countStacks(final List<ItemStack> stacks, final StackMatch match)
+    {
+        final Object2IntLinkedOpenCustomHashMap<ItemStack> counts =
+          new Object2IntLinkedOpenCustomHashMap<>(Math.min(stacks.size(), 32), match);
+        for (final ItemStack stack : stacks)
+        {
+            if (!ItemStackUtils.isEmpty(stack)) counts.addTo(stack, stack.getCount());
+        }
+        return counts;
     }
 
     /**
@@ -2682,55 +2664,10 @@ public class InventoryUtils
      */
     public static List<ItemStack> getContainedFromItemHandler(@NotNull final List<ItemStack> stacks, @NotNull final IItemHandler handler)
     {
-        final List<ItemStack> result = Lists.newArrayList();
-
-        final Map<ItemStack, Integer> inputCounts = getMergedCountedStacksFromList(stacks);
-        final Map<ItemStack, Integer> inventoryCounts = getMergedCountedStacksFromList(getItemHandlerAsList(handler));
-
-        final Map<ItemStack, Integer> resultingContained = new HashMap<>();
-        inputCounts
-          .forEach((itemStack, count) -> {
-
-              int remainingCount = count;
-              for (Map.Entry<ItemStack, Integer> entry : inventoryCounts.entrySet())
-              {
-                  ItemStack containedStack = entry.getKey();
-                  final Integer containedCount = entry.getValue();
-                  if (ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, containedStack))
-                  {
-                      remainingCount -= containedCount;
-                  }
-              }
-
-              if (remainingCount <= 0)
-              {
-                  resultingContained.put(itemStack, count);
-              }
-          });
-
-        resultingContained
-          .forEach((itemStack, count) -> {
-              final int fullStackCount = count / itemStack.getMaxStackSize();
-              final int missingPartialCount = count % itemStack.getMaxStackSize();
-
-              for (int i = 0; i < fullStackCount; i++)
-              {
-                  final ItemStack targetStack = itemStack.copy();
-                  targetStack.setCount(targetStack.getMaxStackSize());
-
-                  result.add(targetStack);
-              }
-
-              if (missingPartialCount != 0)
-              {
-                  final ItemStack targetStack = itemStack.copy();
-                  targetStack.setCount(missingPartialCount);
-
-                  result.add(targetStack);
-              }
-          });
-
-        return result;
+        final Map<ItemStack, Integer> requested = getMergedCountedStacksFromList(stacks);
+        final Map<ItemStack, Integer> inventory = getMergedCountedStacksFromList(getItemHandlerAsList(handler));
+        requested.entrySet().removeIf(order -> inventory.getOrDefault(order.getKey(), 0) < order.getValue());
+        return splitMergedCountedStacksIntoMaxContentStacks(requested);
     }
 
     /**
@@ -2741,7 +2678,7 @@ public class InventoryUtils
      */
     public static List<ItemStack> processItemStackListAndMerge(@NotNull final List<ItemStack> stacks)
     {
-        return splitMergedCountedStacksIntoMaxContentStacks(getMergedCountedStacksFromList(stacks));
+        return splitMergedCountedStacksIntoMaxContentStacks(countStacks(stacks, DELIVERY_MATCH));
     }
 
     /**
@@ -2752,7 +2689,7 @@ public class InventoryUtils
      * @param sourceInventories The source inventory.
      * @param toSwap            The list of stacks to swap.
      * @param toKeepInTarget    The predicate that determines what not to swap in the target.
-     * @return True when moving was successfull, false when not
+     * @return true once every requested count is in the target, including items it already held.
      */
     public static boolean moveItemStacksWithPossibleSwap(
       @NotNull final IItemHandler targetInventory,
@@ -2760,30 +2697,28 @@ public class InventoryUtils
       @NotNull final List<ItemStack> toSwap,
       @NotNull final Predicate<ItemStack> toKeepInTarget)
     {
-        if (targetInventory.getSlots() < toSwap.size())
+        final Map<ItemStack, Integer> orders = countStacks(toSwap, DELIVERY_MATCH);
+        final Predicate<ItemStack> keep = toKeepInTarget.or(orders::containsKey);
+        for (final Map.Entry<ItemStack, Integer> order : orders.entrySet())
         {
-            return false;
-        }
-
-        final Predicate<ItemStack> wantToKeep = toKeepInTarget.or(stack -> ItemStackUtils.compareItemStackListIgnoreStackSize(toSwap, stack));
-
-        for (final ItemStack itemStack : toSwap)
-        {
-            for (final IItemHandler sourceInventory : sourceInventories)
+            final ItemStack requested = order.getKey();
+            if (requested.isEmpty()) continue;
+            int needed = order.getValue() - getItemCountInItemHandler(targetInventory,
+              stack -> ItemStack.isSameItemSameTags(stack, requested));
+            for (final IItemHandler source : sourceInventories)
             {
-                if (tryRemoveStackFromItemHandler(sourceInventory, itemStack))
+                if (needed <= 0) break;
+                if (targetInventory == source) continue;
+                for (int slot = 0, size = source.getSlots(); slot < size && needed > 0; ++slot)
                 {
-                    ItemStack forcingResult = forceItemStackToItemHandler(targetInventory, itemStack, wantToKeep);
-
-                    if (forcingResult != null && !forcingResult.isEmpty())
-                    {
-                        addItemStackToItemHandler(sourceInventory, forcingResult);
-                    }
+                    final ItemStack stack = source.getStackInSlot(slot);
+                    if (stack.isEmpty() || !ItemStack.isSameItemSameTags(stack, requested)) continue;
+                    final int amount = Math.min(needed, stack.getCount());
+                    if (transferExactStack(source, targetInventory, stack.copyWithCount(amount), keep)) needed -= amount;
                 }
             }
-            return false;
+            if (needed > 0) return false;
         }
-
         return true;
     }
 
@@ -3192,7 +3127,7 @@ public class InventoryUtils
     {
         final Level world = building.getColony().getWorld();
         final List<ItemStack> allInInv = new ArrayList<>();
-        for (final BlockPos pos : building.getContainers())
+        for (final BlockPos pos : building.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {

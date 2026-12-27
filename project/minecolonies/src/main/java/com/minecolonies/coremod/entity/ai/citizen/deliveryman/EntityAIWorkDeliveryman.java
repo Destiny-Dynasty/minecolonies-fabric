@@ -1,23 +1,25 @@
 package com.minecolonies.coremod.entity.ai.citizen.deliveryman;
 
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import java.util.LinkedHashSet;
+import java.util.function.Predicate;
+import java.util.Set;
+import java.util.HashSet;
+import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.workerbuildings.IWareHouse;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
 import com.minecolonies.api.colony.requestsystem.location.ILocation;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
-import com.minecolonies.api.colony.requestsystem.requestable.IRequestable;
 import com.minecolonies.api.colony.requestsystem.requestable.deliveryman.Delivery;
 import com.minecolonies.api.colony.requestsystem.requestable.deliveryman.IDeliverymanRequestable;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
-import com.minecolonies.api.tileentities.AbstractTileEntityColonyBuilding;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.api.tileentities.TileEntityRack;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
-import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.MinecoloniesAIMetrics;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
@@ -42,7 +44,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.util.constant.Constants.TICKS_SECOND;
@@ -98,7 +99,9 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
     /**
      * Amount of stacks the worker already kept in the current gathering process.
      */
-    private List<ItemStorage> alreadyKept = new ArrayList<>();
+    private final List<ItemStorage> alreadyKept = new ArrayList<>();
+    @Nullable
+    private IToken<?> pickupToken;
 
     /**
      * Initialize the deliveryman and add all his tasks.
@@ -144,60 +147,60 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
     {
         setDelay(WALK_DELAY);
         final IRequest<? extends IDeliverymanRequestable> currentTask = job.getCurrentTask();
-
         if (!(currentTask instanceof PickupRequest))
         {
-            // The current task has changed since the Decision-state. Restart.
+            resetPickup();
             return START_WORKING;
         }
-
-        if (cannotHoldMoreItems())
+        if (!currentTask.getId().equals(pickupToken))
         {
-            this.alreadyKept = new ArrayList<>();
-            this.currentSlot = 0;
+            resetPickup();
+            pickupToken = currentTask.getId();
+        }
+        if (cannotHoldMoreItems() || worker.getInventoryCitizen().isFull())
+        {
+            resetPickup();
             return DUMPING;
         }
-
         worker.getCitizenData().setVisibleStatus(DELIVERING);
-
-        final BlockPos pickupTarget = currentTask.getRequester().getLocation().getInDimensionLocation();
-        if (pickupTarget != BlockPos.ZERO && !worker.isWorkerAtSiteWithMove(pickupTarget, MIN_DISTANCE_TO_WAREHOUSE))
+        final ILocation location = currentTask.getRequester().getLocation();
+        final BlockPos target = location.getInDimensionLocation();
+        final IBuilding pickupBuilding = building.getColony().getBuildingManager().getBuilding(target);
+        if (pickupBuilding == null || !location.isReachableFromLocation(worker.getLocation()))
         {
-            return PICKUP;
-        }
-
-        final IBuilding pickupBuilding = building.getColony().getBuildingManager().getBuilding(pickupTarget);
-        if (pickupBuilding == null)
-        {
+            resetPickup();
             job.finishRequest(false);
             return START_WORKING;
         }
-
-        if (pickupFromBuilding(pickupBuilding))
+        if (!BlockPos.ZERO.equals(target) && !worker.isWorkerAtSiteWithMove(target, MIN_DISTANCE_TO_WAREHOUSE)) return PICKUP;
+        final IItemHandler handler = pickupBuilding.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        if (handler == null)
         {
-            this.alreadyKept = new ArrayList<>();
-            this.currentSlot = 0;
-            job.finishRequest(true);
-
-            if (currentTask.getRequest().getPriority() >= PRIORITY_FORCING_DUMP)
-            {
-                return DUMPING;
-            }
-            else
-            {
-                return START_WORKING;
-            }
+            resetPickup();
+            job.finishRequest(false);
+            return START_WORKING;
         }
-        else if (InventoryUtils.openSlotCount(worker.getInventoryCitizen()) <= 0)
+        if (pickupFromBuilding(pickupBuilding, handler))
         {
-            this.alreadyKept = new ArrayList<>();
-            this.currentSlot = 0;
+            resetPickup();
+            job.finishRequest(true);
+            return currentTask.getRequest().getPriority() >= PRIORITY_FORCING_DUMP ? DUMPING : START_WORKING;
+        }
+        if (worker.getInventoryCitizen().isFull())
+        {
+            resetPickup();
             return DUMPING;
         }
-
         setDelay(5);
-        currentSlot++;
+        ++currentSlot;
         return PICKUP;
+    }
+
+    private void resetPickup()
+    {
+        pickupToken = null;
+        currentSlot = 0;
+        alreadyKept.clear();
     }
 
     /**
@@ -206,53 +209,18 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
      * @param building building to gather it from.
      * @return true when finished.
      */
-    private boolean pickupFromBuilding(@NotNull final IBuilding building)
+    private boolean pickupFromBuilding(@NotNull final IBuilding building, final IItemHandler handler)
     {
-        if (cannotHoldMoreItems() || InventoryUtils.openSlotCount(worker.getInventoryCitizen()) <= 0)
-        {
-            return false;
-        }
+        final int slots = handler.getSlots();
+        while (currentSlot < slots && handler.getStackInSlot(currentSlot).isEmpty()) ++currentSlot;
+        if (currentSlot >= slots) return true;
+        final ItemStack stack = handler.getStackInSlot(currentSlot);
+        final int amount = Math.min(stack.getCount(), workerRequiresItem(building, stack, alreadyKept));
+        if (amount <= 0 || !InventoryUtils.transferXOfItemStackIntoNextFreeSlotInItemHandler(
+              handler, currentSlot, amount, worker.getInventoryCitizen())) return false;
 
-        final IItemHandler handler = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
-        if (handler == null)
-        {
-            return false;
-        }
-        
-        if (currentSlot >= handler.getSlots())
-        {
-            return true;
-        }
-
-        ItemStack stack = handler.getStackInSlot(currentSlot);
-
-        while(stack.isEmpty())
-        {
-            currentSlot++;
-            if (currentSlot >= handler.getSlots())
-            {
-                return true;
-            }
-            stack = handler.getStackInSlot(currentSlot);            
-        }
-
-        final int amount = workerRequiresItem(building, stack, alreadyKept);
-        if (amount <= 0)
-        {
-            return false;
-        }
-
-        if (ItemStackUtils.isEmpty(handler.getStackInSlot(currentSlot)))
-        {
-            return false;
-        }
-
-        final ItemStack activeStack = handler.extractItem(currentSlot, amount, false);
-        InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(activeStack, worker.getInventoryCitizen());
         building.markDirty();
         worker.decreaseSaturationForContinuousAction();
-
-        // The worker gets a little bit of exp for every itemstack he grabs.
         worker.getCitizenExperienceHandler().addExperience(0.01D);
         worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, SLOT_HAND);
         return false;
@@ -293,7 +261,7 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
     private IAIState dump()
     {
         final @Nullable IWareHouse warehouse = getAndCheckWareHouse();
-        if (warehouse == null)
+        if (warehouse == null || warehouse.getTileEntity() == null)
         {
             return START_WORKING;
         }
@@ -309,6 +277,7 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
             MinecoloniesAIMetrics.recordWarehouseReturn();
         }
         warehouse.getTileEntity().dumpInventoryIntoWareHouse(worker.getInventoryCitizen());
+        job.clearCarriedDeliveries();
         worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, SLOT_HAND);
 
         return START_WORKING;
@@ -326,151 +295,92 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
     }
 
     /**
-     * Deliver the items to the hut. TODO: Current precondition: The dman's inventory may only consist of the requested itemstack.
+     * Deliver only cargo assigned to this trip, keeping unrelated items in the courier inventory.
      *
      * @return the next state.
      */
     private IAIState deliver()
     {
-        final IRequest<? extends IDeliverymanRequestable> currentTask = job.getCurrentTask();
-
-        if (!(currentTask instanceof DeliveryRequest))
-        {
-            // The current task has changed since the Decision-state.
-            // Since prepareDelivery() was called earlier, go dumping first and then restart.
-            return DUMPING;
-        }
+        final IRequest<? extends IDeliverymanRequestable> current = job.getCurrentTask();
+        if (!(current instanceof DeliveryRequest)) return DUMPING;
 
         worker.getCitizenData().setVisibleStatus(DELIVERING);
-
-        final ILocation targetBuildingLocation = ((Delivery) currentTask.getRequest()).getTarget();
-        if (!targetBuildingLocation.isReachableFromLocation(worker.getLocation()))
+        final ILocation destination = ((Delivery) current.getRequest()).getTarget();
+        final BlockPos target = destination.getInDimensionLocation();
+        if (!destination.isReachableFromLocation(worker.getLocation()))
         {
-            Log.getLogger().info(worker.getCitizenColonyHandler().getColony().getName() + ": " + worker.getName() + ": Can't inter dimension yet: ");
-            return START_WORKING;
+            job.finishRequest(false);
+            return DUMPING;
         }
-
-        if (!worker.isWorkerAtSiteWithMove(targetBuildingLocation.getInDimensionLocation(), MIN_DISTANCE_TO_WAREHOUSE))
+        if (!worker.isWorkerAtSiteWithMove(target, MIN_DISTANCE_TO_WAREHOUSE))
         {
             setDelay(WALK_DELAY);
             return DELIVERY;
         }
+
+        // A delivery can be cancelled while walking. Never use the new queue head to redirect unrelated cargo.
+        final List<IRequest<? extends Delivery>> batch = job.getCarriedDeliveries(current);
+        if (batch.isEmpty()) return DUMPING;
         MinecoloniesAIMetrics.recordDeliveryDestination();
-
-        final BlockEntity tileEntity = world.getBlockEntity(targetBuildingLocation.getInDimensionLocation());
-
-        if (!(tileEntity instanceof TileEntityColonyBuilding) || ((AbstractTileEntityColonyBuilding) tileEntity).getBuilding() == null)
+        if (!(world.getBlockEntity(target) instanceof TileEntityColonyBuilding tile) || tile.getBuilding() == null)
         {
-            // TODO: Non-Colony deliveries are unsupported yet. Fix that at some point in time.
-            job.finishRequest(true);
-            return START_WORKING;
-        }
-
-        final IBuilding targetBuilding = ((AbstractTileEntityColonyBuilding) tileEntity).getBuilding();
-
-        boolean success = true;
-        boolean extracted = false;
-        int deliveredItemCount = 0;
-        final IItemHandler workerInventory = worker.getInventoryCitizen();
-        final List<ItemStorage> itemsToDeliver = job.getTaskListWithSameDestination((IRequest<? extends Delivery>) currentTask).stream().map(r -> new ItemStorage(r.getRequest().getStack())).collect(Collectors.toList());
-
-        for (int i = 0; i < workerInventory.getSlots(); i++)
-        {
-            if (workerInventory.getStackInSlot(i).isEmpty())
-            {
-                continue;
-            }
-
-            if (!itemsToDeliver.contains(new ItemStorage(workerInventory.getStackInSlot(i))))
-            {
-                continue;
-            }
-
-            final ItemStack stack = workerInventory.extractItem(i, Integer.MAX_VALUE, false);
-            final int count = stack.getCount();
-            if (ItemStackUtils.isEmpty(stack))
-            {
-                continue;
-            }
-
-            extracted = true;
-            final ItemStack insertionResultStack;
-
-            // TODO: Please only push items into the target that were actually requested.
-            if (targetBuilding instanceof AbstractBuilding)
-            {
-                insertionResultStack = InventoryUtils.forceItemStackToItemHandler(
-                  targetBuilding.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null), stack, ((IBuilding) targetBuilding)::isItemStackInRequest);
-            }
-            else
-            {
-                // Buildings that are not inherently part of the request system, but just receive a delivery, cannot have their items replaced.
-                // Therefore, the keep-predicate always returns true.
-                insertionResultStack =
-                  InventoryUtils.forceItemStackToItemHandler(targetBuilding.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null),
-                    stack,
-                    itemStack -> true);
-            }
-
-            if (!ItemStackUtils.isEmpty(insertionResultStack))
-            {
-                // A stack was replaced (meaning the inventory didn't have enough space).
-
-                if (ItemStack.matches(insertionResultStack, stack) && worker.getCitizenData() != null)
-                {
-                    // The replaced stack is the same as the one we tried to put into the inventory.
-                    // Meaning, replacing failed.
-                    success = false;
-
-                    if (targetBuilding.hasModule(WorkerBuildingModule.class))
-                    {
-                        worker.getCitizenData()
-                          .triggerInteraction(new PosBasedInteraction(Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_NAMEDCHESTFULL,
-                            targetBuilding.getFirstModuleOccurance(WorkerBuildingModule.class).getFirstCitizen().getName()),
-                            ChatPriority.IMPORTANT,
-                            Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_CHESTFULL),
-                            targetBuilding.getID()));
-                    }
-                    else
-                    {
-                        worker.getCitizenData()
-                          .triggerInteraction(new PosBasedInteraction(Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_CHESTFULL,
-                            Component.literal(" :" + targetBuilding.getSchematicName())),
-                            ChatPriority.IMPORTANT,
-                            Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_CHESTFULL),
-                            targetBuildingLocation.getInDimensionLocation()));
-                    }
-                }
-
-                //Insert the result back into the inventory so we do not lose it.
-                workerInventory.insertItem(i, insertionResultStack, false);
-            }
-            final int insertedCount = count - insertionResultStack.getCount();
-            deliveredItemCount += insertedCount;
-            worker.getCitizenColonyHandler().getColony().getStatisticsManager().incrementBy(ITEMS_DELIVERED, insertedCount);
-        }
-
-        if (!extracted)
-        {
-            // This can only happen if the dman's inventory was completely empty.
-            // Let the retry-system handle this case.
-            worker.decreaseSaturationForContinuousAction();
-            worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, SLOT_HAND);
             job.finishRequest(false);
-
-            // No need to go dumping in this case.
-            return START_WORKING;
+            return DUMPING;
         }
-
-        worker.getCitizenExperienceHandler().addExperience(1.5D);
-        worker.decreaseSaturationForContinuousAction();
-        worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, SLOT_HAND);
-        job.finishRequest(true);
-        if (deliveredItemCount > 0)
+        final IBuilding hut = tile.getBuilding();
+        final IItemHandler inventory = hut.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        if (inventory == null)
         {
-            MinecoloniesAIMetrics.recordDelivery(deliveredItemCount, itemsToDeliver.size() > 1);
+            job.finishRequest(false);
+            return DUMPING;
         }
-        return success ? START_WORKING : DUMPING;
+
+        final Predicate<ItemStack> keep = hut instanceof AbstractBuilding ? hut::isItemStackInRequest : stack -> true;
+        final Set<IToken<?>> delivered = new HashSet<>();
+        int items = 0;
+        final Set<IToken<?>> blocked = new LinkedHashSet<>();
+        for (final IRequest<? extends Delivery> task : batch)
+        {
+            if (!job.hasTask(task.getId()) || delivered.contains(task.getId())) continue;
+            final ItemStack requested = task.getRequest().getStack();
+            if (InventoryUtils.transferExactStack(worker.getInventoryCitizen(), inventory, requested, keep))
+            {
+                items += requested.getCount();
+                delivered.add(task.getId());
+            }
+            else if (InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(),
+              item -> ItemStack.isSameItemSameTags(requested, item)) >= requested.getCount())
+            {
+                if (blocked.isEmpty()) reportFullHut(hut);
+                blocked.add(task.getId());
+            }
+        }
+
+        worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, SLOT_HAND);
+        final boolean wait = job.finishDeliveries(batch, delivered, blocked);
+        if (items > 0)
+        {
+            worker.decreaseSaturationForContinuousAction();
+            worker.getCitizenExperienceHandler().addExperience(1.5D);
+            worker.getCitizenColonyHandler().getColony().getStatisticsManager().incrementBy(ITEMS_DELIVERED, items);
+            MinecoloniesAIMetrics.recordDelivery(items, delivered.size() > 1);
+        }
+        if (wait)
+        {
+            setDelay(TICKS_SECOND * 5);
+            return DELIVERY;
+        }
+        return blocked.isEmpty() ? START_WORKING : DUMPING;
+    }
+
+    private void reportFullHut(final IBuilding hut)
+    {
+        final WorkerBuildingModule module = hut.getFirstModuleOccurance(WorkerBuildingModule.class);
+        final var recipient = module == null ? null : module.getFirstCitizen();
+        worker.getCitizenData().triggerInteraction(new PosBasedInteraction(
+          recipient == null ? Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_CHESTFULL, Component.literal(hut.getSchematicName()))
+            : Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_NAMEDCHESTFULL, recipient.getName()),
+          ChatPriority.IMPORTANT, Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_CHESTFULL), hut.getID()));
     }
 
     /**
@@ -480,83 +390,45 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
      */
     private IAIState prepareDelivery()
     {
-        final IRequest<? extends IRequestable> currentTask = job.getCurrentTask();
-        if (!(currentTask instanceof DeliveryRequest))
+        final IRequest<?> current = job.getCurrentTask();
+        if (!(current instanceof DeliveryRequest)) return START_WORKING;
+        final int limit = 1 + Math.max(0, getSecondarySkillLevel()) / 5;
+        final List<IRequest<? extends Delivery>> tasks = job.getTaskListWithSameDestination((IRequest<? extends Delivery>) current, limit);
+        final List<ItemStack> reserved = new ArrayList<>(tasks.size());
+        for (final IRequest<? extends Delivery> task : tasks)
         {
-            // The current task has changed since the Decision-state.
-            // Restart.
-            return START_WORKING;
-        }
-
-        final List<IRequest<? extends Delivery>> taskList = job.getTaskListWithSameDestination((IRequest<? extends Delivery>) currentTask);
-        final List<ItemStack> alreadyInInv = new ArrayList<>();
-        IRequest<? extends Delivery> nextPickUp = null;
-
-        int parallelDeliveryCount = 0;
-        for (final IRequest<? extends Delivery> task : taskList)
-        {
-            parallelDeliveryCount++;
-            int totalCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(),
-              itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(task.getRequest().getStack(), itemStack));
-            int hasCount = 0;
-            for (final ItemStack stack : alreadyInInv)
+            final ItemStack requested = task.getRequest().getStack();
+            int available = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(),
+              stack -> ItemStack.isSameItemSameTags(stack, requested));
+            for (final ItemStack previous : reserved)
             {
-                if (ItemStackUtils.compareItemStacksIgnoreStackSize(stack, task.getRequest().getStack()))
+                if (ItemStack.isSameItemSameTags(previous, requested)) available -= previous.getCount();
+            }
+            if (!requested.isEmpty() && available >= requested.getCount())
+            {
+                reserved.add(requested);
+                job.addConcurrentDelivery(task.getId());
+                continue;
+            }
+            final ILocation from = task.getRequest().getStart();
+            if (!requested.isEmpty() && from.isReachableFromLocation(worker.getLocation()))
+            {
+                final BlockPos source = from.getInDimensionLocation();
+                if (walkToBlock(source)) return PREPARE_DELIVERY;
+                final int missing = requested.getCount() - Math.max(0, available);
+                if (gatherIfInTileEntity(world.getBlockEntity(source), requested.copyWithCount(missing)))
                 {
-                    hasCount += stack.getCount();
+                    job.addConcurrentDelivery(task.getId());
+                    return PREPARE_DELIVERY;
                 }
             }
-
-            if (totalCount < hasCount + task.getRequest().getStack().getCount())
-            {
-                nextPickUp = task;
-                break;
-            }
-            else
-            {
-                alreadyInInv.add(task.getRequest().getStack());
-            }
-        }
-
-        if (nextPickUp == null || parallelDeliveryCount > 1 + (getSecondarySkillLevel() / 5))
-        {
-            return DELIVERY;
-        }
-
-        final ILocation location = nextPickUp.getRequest().getStart();
-
-        if (!location.isReachableFromLocation(worker.getLocation()))
-        {
+            // The optional stop failed. Preserve the goods already collected for this destination.
+            job.removeConcurrentDelivery(task.getId());
+            if (!reserved.isEmpty()) return DELIVERY;
             job.finishRequest(false);
             return START_WORKING;
         }
-
-        if (walkToBlock(location.getInDimensionLocation()))
-        {
-            return PREPARE_DELIVERY;
-        }
-
-        if (getInventory().isFull())
-        {
-            return DUMPING;
-        }
-
-        final BlockEntity tileEntity = world.getBlockEntity(location.getInDimensionLocation());
-        job.addConcurrentDelivery(nextPickUp.getId());
-        if (gatherIfInTileEntity(tileEntity, nextPickUp.getRequest().getStack()))
-        {
-            return PREPARE_DELIVERY;
-        }
-
-        if (parallelDeliveryCount > 1)
-        {
-            job.removeConcurrentDelivery(nextPickUp.getId());
-            return DELIVERY;
-        }
-
-        job.finishRequest(false);
-        job.removeConcurrentDelivery(nextPickUp.getId());
-        return START_WORKING;
+        return DELIVERY;
     }
 
     /**
@@ -569,25 +441,25 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
      */
     public boolean gatherIfInTileEntity(final BlockEntity entity, final ItemStack is)
     {
-        if (ItemStackUtils.isEmpty(is))
+        if (is.isEmpty()) return false;
+        if (entity instanceof ChestBlockEntity)
         {
-            return false;
-        }
-
-        if ((entity instanceof TileEntityColonyBuilding && InventoryUtils.hasBuildingEnoughElseCount(((TileEntityColonyBuilding) entity).getBuilding(), new ItemStorage(is), is.getCount()) >= is.getCount()) ||
-              (entity instanceof TileEntityRack && ((TileEntityRack) entity).getCount(new ItemStorage(is)) >= is.getCount()))
-        {
-            final IItemHandler handler = com.minecolonies.fabric.capability.CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).resolve().orElse(null);
-            if (handler != null)
+            boolean registered = false;
+            for (final IWareHouse warehouse : building.getColony().getBuildingManager().getWareHouses())
             {
-                return InventoryUtils.transferItemStackIntoNextFreeSlotFromItemHandler(handler,
-                  stack -> !ItemStackUtils.isEmpty(stack) && ItemStackUtils.compareItemStacksIgnoreStackSize(is, stack, true, true),
-                  is.getCount(),
-                  worker.getInventoryCitizen());
+                if (warehouse.hasContainerPosition(entity.getBlockPos()))
+                {
+                    registered = true;
+                    break;
+                }
             }
+            if (!registered) return false;
         }
-
-        return false;
+        else if (!(entity instanceof TileEntityRack)) return false;
+        final IItemHandler handler = com.minecolonies.fabric.capability.CapabilityHooks
+          .getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        // Use the actual accessible slots for availability and extraction, including the hut's own inventory.
+        return handler != null && InventoryUtils.transferExactStack(handler, worker.getInventoryCitizen(), is, null);
     }
 
     /**
@@ -621,8 +493,8 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
         }
         if (currentTask instanceof DeliveryRequest)
         {
-            // Before a delivery can be made, the inventory first needs to be dumped.
-            if (!worker.getInventoryCitizen().isEmpty())
+            // A saved trip can resume with cargo, without returning it to the warehouse first.
+            if (!worker.getInventoryCitizen().isEmpty() && !job.isCarrying(currentTask.getId()))
             {
                 return DUMPING;
             }

@@ -54,6 +54,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
     @SuppressWarnings("squid:S1170")
 
     private       List<ItemStack> deliveries = Lists.newArrayList();
+    private       ImmutableList<ItemStack> deliverySnapshot;
 
     private ImmutableList<ItemStack> itemExamples;
 
@@ -137,7 +138,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
     public void setState(@NotNull final IRequestManager manager, @NotNull final RequestState state)
     {
         this.state = state;
-        manager.log("Updated state from: " + getId() + " to: " + state);
+        if (manager.isRequestLoggingEnabled()) manager.log("Updated state from: " + getId() + " to: " + state);
 
         if (this.hasParent() && this.getParent() != null)
         {
@@ -366,7 +367,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
             if (childRequest.getState() == RequestState.IN_PROGRESS && getState().ordinal() < RequestState.IN_PROGRESS.ordinal())
             {
                 setState(manager, RequestState.IN_PROGRESS);
-                manager.log("First child entering progression: " + child + " setting progression state for: " + getId());
+                if (manager.isRequestLoggingEnabled()) manager.log("First child entering progression: " + child + " setting progression state for: " + getId());
             }
         }
         catch (final IllegalArgumentException ex)
@@ -383,25 +384,28 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
     @Override
     public boolean canBeDelivered()
     {
-        return !getDeliveries().isEmpty();
+        return !deliveries.isEmpty();
     }
 
     @NotNull
     @Override
     public ImmutableList<ItemStack> getDeliveries()
     {
-        return ImmutableList.copyOf(deliveries);
+        if (deliverySnapshot == null) deliverySnapshot = ImmutableList.copyOf(deliveries);
+        return deliverySnapshot;
     }
 
     @Override
     public void overrideCurrentDeliveries(@NotNull final ImmutableList<ItemStack> stacks)
     {
         this.deliveries = Lists.newArrayList(stacks);
+        deliverySnapshot = stacks;
     }
 
     @Override
     public void addDelivery(@NotNull final ItemStack stack)
     {
+        deliverySnapshot = null;
         this.deliveries.add(stack);
         this.deliveries = InventoryUtils.processItemStackListAndMerge(this.deliveries);
     }
@@ -409,6 +413,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
     @Override
     public void addDelivery(@NotNull final List<ItemStack> list)
     {
+        deliverySnapshot = null;
         this.deliveries.addAll(list);
         this.deliveries = InventoryUtils.processItemStackListAndMerge(this.deliveries);
     }
@@ -416,6 +421,7 @@ public abstract class AbstractRequest<R extends IRequestable> implements IReques
     @Override
     public void resetDeliveries()
     {
+        deliverySnapshot = null;
         this.deliveries.clear();
     }
 

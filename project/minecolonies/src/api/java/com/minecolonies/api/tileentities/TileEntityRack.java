@@ -78,7 +78,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     /**
      * Amount of free slots
      */
-    private int freeSlots = 0;
+    private int freeSlots = inventory.getSlots();
 
     /**
      * Last optional we created.
@@ -264,6 +264,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         }
 
         inventory = tempInventory;
+        updateContent();
         final BlockState state = level.getBlockState(worldPosition);
         level.sendBlockUpdated(worldPosition, state, state, 0x03);
         invalidateCap();
@@ -360,7 +361,9 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
             return null;
         }
 
-        final BlockEntity tileEntity = level.getBlockEntity(worldPosition.relative(getBlockState().getValue(AbstractBlockMinecoloniesRack.FACING)));
+        final BlockPos neighbor = worldPosition.relative(getBlockState().getValue(AbstractBlockMinecoloniesRack.FACING));
+        if (level == null || !WorldUtil.isBlockLoaded(level, neighbor)) return null;
+        final BlockEntity tileEntity = level.getBlockEntity(neighbor);
         if (tileEntity instanceof TileEntityRack && !(tileEntity instanceof AbstractTileEntityColonyBuilding))
         {
             return (AbstractTileEntityRack) tileEntity;

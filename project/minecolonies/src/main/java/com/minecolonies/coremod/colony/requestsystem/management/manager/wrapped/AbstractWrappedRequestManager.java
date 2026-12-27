@@ -284,6 +284,12 @@ public abstract class AbstractWrappedRequestManager implements IRequestManager
     }
 
     @Override
+    public boolean isRequestLoggingEnabled()
+    {
+        return wrappedManager.isRequestLoggingEnabled();
+    }
+
+    @Override
     public void log(final String message)
     {
         wrappedManager.log(message);

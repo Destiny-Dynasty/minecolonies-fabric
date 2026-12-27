@@ -39,21 +39,23 @@ public class StandardDataStoreManager implements IDataStoreManager
     @Override
     public <T extends IDataStore> T get(final IToken<?> id, final TypeToken<T> type)
     {
-        return get(id, () -> StandardFactoryController.getInstance().getNewInstance(type));
+        final IDataStore existing = storeMap.get(id);
+        if (existing != null) return (T) existing;
+        return register(id, StandardFactoryController.getInstance().getNewInstance(type));
     }
 
     @Override
     public <T extends IDataStore> T get(final IToken<?> id, final Supplier<T> factory)
     {
-        if (!storeMap.containsKey(id))
-        {
-            final T defaultInstance = factory.get();
+        final IDataStore existing = storeMap.get(id);
+        return existing == null ? register(id, factory.get()) : (T) existing;
+    }
 
-            defaultInstance.setId(id);
-            storeMap.put(id, defaultInstance);
-        }
-
-        return (T) storeMap.get(id);
+    private <T extends IDataStore> T register(final IToken<?> id, final T instance)
+    {
+        instance.setId(id);
+        storeMap.put(id, instance);
+        return instance;
     }
 
     @Override

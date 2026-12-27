@@ -768,7 +768,7 @@ public final class ItemStackUtils
      */
     public static boolean compareItemStacksIgnoreStackSize(final ItemStack itemStack1, final ItemStack itemStack2, final boolean matchDamage, final boolean matchNBT, final boolean min)
     {
-        return compareItemStacksIgnoreStackSize(itemStack1, itemStack2, matchDamage, matchNBT, false, false);
+        return compareItemStacksIgnoreStackSize(itemStack1, itemStack2, matchDamage, matchNBT, min, false);
     }
 
     /**
@@ -801,16 +801,8 @@ public final class ItemStackUtils
 
         if (itemStack1.getItem() == itemStack2.getItem() && (!matchDamage || itemStack1.getDamageValue() == itemStack2.getDamageValue()))
         {
-            if (!matchNBT)
-            {
-                // Not comparing nbt
-                return true;
-            }
-
-            if (min && itemStack1.getCount() > itemStack2.getCount())
-            {
-                return false;
-            }
+            if (min && itemStack1.getCount() > itemStack2.getCount()) return false;
+            if (!matchNBT) return true;
 
             if (itemStack1.hasTag() || itemStack2.hasTag())
             {

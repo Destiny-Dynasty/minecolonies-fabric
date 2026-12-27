@@ -1,6 +1,5 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers;
 
-import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
 import com.google.common.reflect.TypeToken;
@@ -20,7 +19,6 @@ import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.coremod.colony.Colony;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
-import com.minecolonies.coremod.colony.requestsystem.management.IStandardRequestManager;
 import com.minecolonies.coremod.colony.requestsystem.requesters.BuildingBasedRequester;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
@@ -181,45 +179,7 @@ public class StandardPlayerRequestResolver implements IPlayerRequestResolver
     @Override
     public void onColonyUpdate(@NotNull final IRequestManager manager, @NotNull final Predicate<IRequest<?>> shouldTriggerReassign)
     {
-        new ArrayList<>(assignedRequests).stream()
-          .map(manager::getRequestForToken)
-          .forEach(request ->
-          {
-              if (request != null)
-              {
-                  if (shouldTriggerReassign.test(request))
-                  {
-                      final IToken<?> newResolverToken = manager.reassignRequest(request.getId(), ImmutableList.of(token));
-                      if (newResolverToken != null && !newResolverToken.equals(token))
-                      {
-                          assignedRequests.remove(request.getId());
-                      }
-                  }
-                  else
-                  {
-                      IRequest<?> req = request;
-                      while (req.hasParent())
-                      {
-                          req = manager.getRequestForToken(req.getParent());
-                          if (req != null && shouldTriggerReassign.test(req))
-                          {
-                              if (req.hasChildren())
-                              {
-                                  final ImmutableCollection<IToken<?>> currentChildren = req.getChildren();
-                                  currentChildren.forEach(((IStandardRequestManager) manager).getRequestHandler()::onRequestCancelledDirectly);
-                              }
-
-                              IToken<?> newResolverToken = manager.reassignRequest(req.getId(), ImmutableList.of(getId()));
-                              if (newResolverToken != getId())
-                              {
-                                  assignedRequests.remove(request.getId());
-                                  break;
-                              }
-                          }
-                      }
-                  }
-              }
-          });
+        RequestReassignment.check(manager, shouldTriggerReassign, token, assignedRequests, assignedRequests::remove);
     }
 
     public void setAllAssignedRequests(final Set<IToken<?>> assignedRequests)

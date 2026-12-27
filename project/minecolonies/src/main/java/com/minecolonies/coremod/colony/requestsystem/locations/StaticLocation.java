@@ -95,7 +95,7 @@ public class StaticLocation implements ILocation
     public int hashCode()
     {
         int result = pos.hashCode();
-        result = 31 * result + getDimension().location().toString().hashCode();
+        result = 31 * result + getDimension().location().hashCode();
         return result;
     }
 

@@ -1,0 +1,361 @@
+package com.minecolonies.fabric.gametest;
+
+import net.minecraft.core.Direction;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.WorldlyContainer;
+import com.minecolonies.fabric.inventory.SidedInvWrapper;
+import com.minecolonies.api.util.ItemStackUtils;
+import com.minecolonies.api.inventory.api.CombinedItemHandler;
+import com.minecolonies.coremod.colony.requestsystem.resolvers.StandardRetryingRequestResolver;
+import com.minecolonies.coremod.colony.requestsystem.locations.StaticLocation;
+import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
+import java.util.function.BiFunction;
+import java.util.Map;
+import java.util.Collection;
+import java.util.ArrayList;
+import java.lang.reflect.Proxy;
+import com.minecolonies.api.colony.requestsystem.StandardFactoryController;
+import com.minecolonies.api.colony.requestsystem.data.IRequestSystemDeliveryManJobDataStore;
+import com.minecolonies.api.colony.requestsystem.token.IToken;
+import com.minecolonies.api.inventory.InventoryCitizen;
+import com.minecolonies.api.util.InventoryUtils;
+import com.minecolonies.api.util.constant.TypeConstants;
+import com.minecolonies.coremod.colony.requestsystem.data.StandardRequestSystemDeliveryManJobDataStore;
+import com.minecolonies.fabric.inventory.ItemStackHandler;
+import io.netty.buffer.Unpooled;
+import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+
+import java.util.List;
+import java.util.Set;
+
+public final class MineColoniesLogisticsGameTests implements FabricGameTest
+{
+    private static final String BATCH = "minecolonies_logistics";
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void blockedCourierCannotSpinOrInventProgress(final GameTestHelper helper)
+    {
+        final ItemStackHandler source = new ItemStackHandler(2)
+        {
+            private int checks;
+
+            @Override
+            public ItemStack extractItem(final int slot, final int amount, final boolean simulate)
+            {
+                if (++checks > 12) throw new AssertionError("Repeatedly trying the same blocked slot");
+                return slot == 0 ? ItemStack.EMPTY : super.extractItem(slot, amount, simulate);
+            }
+        };
+        source.setStackInSlot(0, new ItemStack(Items.STONE, 5));
+        source.setStackInSlot(1, new ItemStack(Items.STONE, 4));
+        final ItemStackHandler destination = new ItemStackHandler(1);
+        destination.setStackInSlot(0, new ItemStack(Items.STONE, 63));
+        helper.assertTrue(!InventoryUtils.transferItemStackIntoNextFreeSlotFromItemHandler(source, s -> s.is(Items.STONE), 4, destination),
+          "Reported extracting from a locked slot or adding to a nearly full destination");
+        helper.assertTrue(destination.getStackInSlot(0).getCount() == 63 && source.getStackInSlot(1).getCount() == 4,
+          "A rejected transfer moved part of a stack");
+        destination.setStackInSlot(0, ItemStack.EMPTY);
+        helper.assertTrue(InventoryUtils.transferItemStackIntoNextFreeSlotFromItemHandler(source, s -> s.is(Items.STONE), 4, destination)
+          && destination.getStackInSlot(0).getCount() == 4 && source.getStackInSlot(0).getCount() == 5 && source.getStackInSlot(1).isEmpty(),
+          "The first locked slot blocked a later accessible stack");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void fullHutReturnsDisplacedCargoExactlyOnce(final GameTestHelper helper)
+    {
+        final ItemStackHandler courier = new ItemStackHandler(2);
+        courier.setStackInSlot(0, new ItemStack(Items.STONE, 2));
+        courier.setStackInSlot(1, new ItemStack(Items.STONE, 3));
+        final ItemStackHandler hut = new ItemStackHandler(2);
+        hut.setStackInSlot(0, new ItemStack(Items.STONE, 63));
+        hut.setStackInSlot(1, new ItemStack(Items.DIRT, 53));
+        final ItemStack order = new ItemStack(Items.STONE, 4);
+        helper.assertTrue(!InventoryUtils.transferExactStack(courier, hut, order, s -> true)
+            && InventoryUtils.getItemCountInItemHandler(courier, Items.STONE) == 5 && hut.getStackInSlot(0).getCount() == 63,
+          "A protected hut accepted a partial order");
+        helper.assertTrue(InventoryUtils.transferExactStack(courier, hut, order, s -> s.is(Items.STONE)),
+          "A replaceable stack was not returned to the courier");
+        helper.assertTrue(InventoryUtils.getItemCountInItemHandler(courier, Items.DIRT) == 53
+            && InventoryUtils.getItemCountInItemHandler(courier, Items.STONE) == 1
+            && InventoryUtils.getItemCountInItemHandler(hut, Items.STONE) == 67 && order.getCount() == 4,
+          "Source, destination or request counts changed incorrectly during a swap");
+        helper.assertTrue(!InventoryUtils.transferExactStack(courier, hut, order, s -> false),
+          "A second delivery succeeded without the materials");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void citizenInventoryRespectsTagsLimitsAndReplacementSnapshots(final GameTestHelper helper)
+    {
+        final InventoryCitizen worker = new InventoryCitizen("Inventory", false);
+        final ItemStack large = new ItemStack(Items.ENDER_PEARL, 22);
+        helper.assertTrue(worker.insertItem(0, large, true).getCount() == 6 && worker.isEmpty(), "Simulation changed real slots");
+        helper.assertTrue(worker.insertItem(0, large, false).getCount() == 6 && worker.getStackInSlot(0).getCount() == 16
+            && large.getCount() == 22, "Overstacked pearls or mutated caller input");
+        worker.extractItem(0, 16, true).shrink(2);
+        helper.assertTrue(worker.extractItem(0, -1, false).isEmpty() && worker.getStackInSlot(0).getCount() == 16,
+          "A simulated or negative extraction changed inventory");
+        final CompoundTag stored = new CompoundTag();
+        worker.write(stored);
+        final ItemStack tagged = new ItemStack(Items.STONE);
+        tagged.getOrCreateTag().putInt("test", 12);
+        worker.insertItem(1, tagged, false);
+        helper.assertTrue(!worker.insertItem(1, new ItemStack(Items.STONE), false).isEmpty(), "Mixed different tags");
+        worker.read(stored);
+        helper.assertTrue(worker.getStackInSlot(1).isEmpty() && worker.extractItem(0, 16, false).getCount() == 16 && worker.isEmpty(),
+          "Old slots survived a replacement snapshot");
+        worker.insertItem(0, new ItemStack(Items.DIRT), false);
+        helper.assertTrue(InventoryUtils.shrinkItemCountInItemHandler(worker, s -> true) && worker.isEmpty(),
+          "Last consumed item left an occupied slot");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void workerPicksUpEveryOrderAcrossInventories(final GameTestHelper helper)
+    {
+        final ItemStackHandler worker = new ItemStackHandler(2);
+        final ItemStackHandler hut = new ItemStackHandler(2);
+        final ItemStackHandler rack = new ItemStackHandler(2);
+        worker.setStackInSlot(0, new ItemStack(Items.STONE, 2));
+        hut.setStackInSlot(0, new ItemStack(Items.STONE, 3));
+        rack.setStackInSlot(0, new ItemStack(Items.STONE, 8));
+        rack.setStackInSlot(1, new ItemStack(Items.STICK, 20));
+        final List<ItemStack> orders = List.of(new ItemStack(Items.STONE, 5), new ItemStack(Items.STICK, 9), new ItemStack(Items.STONE, 2));
+        for (int retry = 0; retry < 2; ++retry)
+        {
+            helper.assertTrue(InventoryUtils.moveItemStacksWithPossibleSwap(worker, List.of(hut, rack), orders, s -> false),
+              "Worker did not collect a multi-stack order");
+            helper.assertTrue(InventoryUtils.getItemCountInItemHandler(worker, Items.STONE) == 7
+                && InventoryUtils.getItemCountInItemHandler(worker, Items.STICK) == 9
+                && rack.getStackInSlot(0).getCount() == 6 && rack.getStackInSlot(1).getCount() == 11 && hut.getStackInSlot(0).isEmpty(),
+              "Already held items were requested again");
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void rejectedDamagedToolAndSmallSwapLoseNothing(final GameTestHelper helper)
+    {
+        final ItemStackHandler filtered = new ItemStackHandler(1)
+        {
+            @Override public boolean isItemValid(final int slot, final ItemStack stack) { return stack.is(Items.STONE) || stack.is(Items.DIRT); }
+            @Override public int getSlotLimit(final int slot) { return 1; }
+        };
+        final ItemStack tool = new ItemStack(Items.IRON_PICKAXE);
+        tool.setDamageValue(3);
+        helper.assertTrue(!InventoryUtils.addItemStackToItemHandler(filtered, tool)
+            && ItemStack.matches(tool, InventoryUtils.addItemStackToItemHandlerWithResult(filtered, tool)),
+          "A damaged tool disappeared in a filtered slot");
+        filtered.setStackInSlot(0, new ItemStack(Items.DIRT));
+        final ItemStack rest = InventoryUtils.forceItemStackToItemHandler(filtered, new ItemStack(Items.STONE, 6), s -> false);
+        helper.assertTrue(rest.is(Items.STONE) && rest.getCount() == 6 && filtered.getStackInSlot(0).is(Items.DIRT),
+          "A partially accepted swap duplicated cargo or lost the original item");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void carriedOrdersAreNotAppendedToTheQueueOnSync(final GameTestHelper helper)
+    {
+        final var factory = StandardFactoryController.getInstance();
+        final var store = new StandardRequestSystemDeliveryManJobDataStore();
+        final IToken<?> a = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> b = factory.getNewInstance(TypeConstants.ITOKEN);
+        store.getQueue().addAll(List.of(a, b));
+        store.getOngoingDeliveries().add(a);
+        final FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try
+        {
+            factory.serialize(buffer, store);
+            final IRequestSystemDeliveryManJobDataStore network = factory.deserialize(buffer);
+            final IRequestSystemDeliveryManJobDataStore saved = factory.deserialize(factory.serialize(store));
+            for (final var restored : List.of(network, saved))
+            {
+                helper.assertTrue(restored.getQueue().equals(List.of(a, b)) && restored.getOngoingDeliveries().equals(Set.of(a))
+                    && !buffer.isReadable(), "Carried tasks changed queue order, count or status");
+            }
+        }
+        finally
+        {
+            buffer.release();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void retriesPreserveColonyTimeAndAttemptLimits(final GameTestHelper helper)
+    {
+        final var factory = StandardFactoryController.getInstance();
+        final IToken<?> id = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> request = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> other = factory.getNewInstance(TypeConstants.ITOKEN);
+        final var retry = new StandardRetryingRequestResolver(id, new StaticLocation(helper.absolutePos(net.minecraft.core.BlockPos.ZERO),
+          helper.getLevel().dimension()));
+        final int last = retry.getMaximalTries();
+        retry.updateData(Map.of(request, last), Map.of(request, 3, other, 40));
+        retry.tick();
+        final StandardRetryingRequestResolver restored = factory.deserialize(factory.serialize(retry));
+        helper.assertTrue(restored.getDelays().equals(Map.of(request, 2)) && restored.getCurrentReassignmentAttempt() == -1,
+          "Saving a retry reset its countdown or restored an orphan timer");
+        final List<IToken<?>> attempts = new ArrayList<>();
+        restored.updateManager(retryManager((token, excluded) -> {
+            helper.assertTrue(restored.isReassigning() && restored.getCurrentReassignmentAttempt() == last
+                && excluded.contains(id) && request.equals(token), "Final retry can select itself or lost its attempt number");
+            attempts.add(token);
+            return other;
+        }));
+        restored.tick();
+        helper.assertTrue(attempts.isEmpty(), "A restored countdown fired early");
+        restored.tick();
+        restored.tick();
+        helper.assertTrue(attempts.equals(List.of(request)) && restored.getDelays().isEmpty()
+            && restored.getAllAssignedRequests().isEmpty() && restored.getCurrentReassignmentAttempt() == -1,
+          "A reassigned request remained scheduled");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void staleRetryCannotBlockAnotherOrSurviveReset(final GameTestHelper helper)
+    {
+        final var factory = StandardFactoryController.getInstance();
+        final IToken<?> id = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> missing = factory.getNewInstance(TypeConstants.ITOKEN);
+        final IToken<?> valid = factory.getNewInstance(TypeConstants.ITOKEN);
+        final var retry = new StandardRetryingRequestResolver(id, new StaticLocation(helper.absolutePos(net.minecraft.core.BlockPos.ZERO),
+          helper.getLevel().dimension()));
+        final List<IToken<?>> attempts = new ArrayList<>();
+        retry.updateManager(retryManager((token, excluded) -> {
+            attempts.add(token);
+            if (missing.equals(token)) throw new IllegalArgumentException("Already removed");
+            return id;
+        }));
+        retry.updateData(Map.of(missing, 1, valid, 1), Map.of(valid, 2));
+        retry.tick();
+        helper.assertTrue(attempts.equals(List.of(missing)) && !retry.isReassigning() && !retry.getDelays().containsKey(missing),
+          "Missing request left a stuck reassignment");
+        retry.tick();
+        helper.assertTrue(attempts.equals(List.of(missing, valid))
+            && retry.getDelays().equals(Map.of(valid, retry.getMaximalDelayBetweenRetriesInTicks()))
+            && retry.getAssignedRequests().equals(Map.of(valid, 2)), "A valid request did not get its next timer");
+        retry.onSystemReset();
+        retry.tick();
+        helper.assertTrue(retry.getDelays().isEmpty() && retry.getAllAssignedRequests().isEmpty() && attempts.size() == 2,
+          "A cancelled retry survived reset");
+        helper.succeed();
+    }
+
+    private static IRequestManager retryManager(final BiFunction<IToken<?>, Collection<?>, IToken<?>> reassign)
+    {
+        return (IRequestManager) Proxy.newProxyInstance(IRequestManager.class.getClassLoader(), new Class<?>[]{IRequestManager.class},
+          (proxy, method, args) -> switch (method.getName())
+          {
+              case "reassignRequest" -> reassign.apply((IToken<?>) args[0], (Collection<?>) args[1]);
+              case "getRequestForToken" -> null;
+              default -> throw new AssertionError("Unexpected manager call " + method.getName());
+          });
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void combinedInventoryIndexesEmptyAndMixedComponents(final GameTestHelper helper)
+    {
+        final ItemStackHandler a = new ItemStackHandler(2);
+        final ItemStackHandler b = new ItemStackHandler(3);
+        final InventoryCitizen other = new InventoryCitizen("Worker", false);
+        final CombinedItemHandler combined = new CombinedItemHandler("Storage", new ItemStackHandler(0), a,
+          new ItemStackHandler(0), b, other);
+        for (int i : new int[]{4, 0, 2, 3, 1, 5})
+        {
+            combined.setStackInSlot(i, new ItemStack(Items.STICK, 1 + i));
+        }
+        helper.assertTrue(combined.getLastIndex(0) == 2 && combined.getLastIndex(2) == 5
+            && combined.getStackInSlot(-1).isEmpty() && combined.getStackInSlot(combined.getSlots()).isEmpty(),
+          "Incorrect combined inventory boundaries");
+        final CompoundTag stored = combined.serializeNBT();
+        helper.assertTrue(combined.extractItem(2, 2, false).getCount() == 2 && b.getStackInSlot(0).getCount() == 1
+            && combined.insertItem(4, new ItemStack(Items.STICK, 2), false).isEmpty() && b.getStackInSlot(2).getCount() == 7,
+          "Read and write used different component offsets");
+        combined.deserializeNBT(stored);
+        for (int i = 0; i <= 5; ++i)
+        {
+            helper.assertTrue(combined.getStackInSlot(i).getCount() == i + 1, "Mixed inventory lost component " + i);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void depositKeepsItemsRefusedByTheBuilding(final GameTestHelper helper)
+    {
+        final InventoryCitizen worker = new InventoryCitizen("Worker", false);
+        final ItemStackHandler hut = new ItemStackHandler(1);
+        worker.setStackInSlot(0, new ItemStack(Items.STONE, 16));
+        hut.setStackInSlot(0, new ItemStack(Items.STONE, 61));
+        helper.assertTrue(worker.deposit(0, 9, hut) == 3 && worker.getStackInSlot(0).getCount() == 13
+            && hut.getStackInSlot(0).getCount() == 64, "A partial deposit destroyed the remainder");
+        helper.assertTrue(worker.deposit(0, 13, hut) == 0 && worker.deposit(0, 13, null) == 0
+            && worker.getStackInSlot(0).getCount() == 13, "A full or unloaded storage consumed a stack");
+        hut.setStackInSlot(0, ItemStack.EMPTY);
+        helper.assertTrue(worker.deposit(0, 7, hut) == 7 && worker.getStackInSlot(0).getCount() == 6
+            && hut.getStackInSlot(0).getCount() == 7, "Deposit ignored the worker's reserved items");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void exposedFacesAreNotExtraStockOrValidSwapDestinations(final GameTestHelper helper)
+    {
+        class Output extends SimpleContainer implements WorldlyContainer
+        {
+            Output() { super(1); }
+            @Override public int[] getSlotsForFace(final Direction side) { return new int[]{0}; }
+            @Override public boolean canPlaceItemThroughFace(final int slot, final ItemStack stack, final Direction side) { return false; }
+            @Override public boolean canTakeItemThroughFace(final int slot, final ItemStack stack, final Direction side) { return true; }
+        }
+        final Output output = new Output();
+        output.setItem(0, new ItemStack(Items.STONE, 3));
+        helper.assertTrue(!InventoryUtils.areAllItemsInItemHandlerList(List.of(new ItemStack(Items.STONE, 4)),
+          InventoryUtils.getItemHandlersFromProvider(output)), "One stack counted once per face");
+        final SidedInvWrapper side = new SidedInvWrapper(output, Direction.DOWN);
+        final ItemStackHandler full = new ItemStackHandler(1);
+        full.setStackInSlot(0, new ItemStack(Items.STICK));
+        helper.assertTrue(!InventoryUtils.transferExactStack(side, full, new ItemStack(Items.STONE, 3), s -> false)
+          && output.getItem(0).getCount() == 3 && full.getStackInSlot(0).is(Items.STICK), "Swapped into an output-only face");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void mergedOrdersRespectAmountsAndMetadata(final GameTestHelper helper)
+    {
+        final ItemStack a = new ItemStack(Items.STONE, 5);
+        final ItemStack tagged = a.copy();
+        tagged.getOrCreateTag().putInt("test", 1);
+        final List<ItemStack> list = List.of(a, tagged, a.copyWithCount(3), ItemStack.EMPTY);
+        final ItemStack tool = new ItemStack(Items.STONE_SWORD);
+        final ItemStack worn = tool.copy();
+        worn.setDamageValue(1);
+        final Map<ItemStack, Integer> counts = InventoryUtils.getMergedCountedStacksFromList(List.of(tool, worn, tool.copy()));
+        helper.assertTrue(counts.size() == 2 && counts.get(tool.copy()) == 2 && counts.get(worn) == 1, "Wrong tool grouping");
+        helper.assertTrue(!ItemStackUtils.compareItemStacksIgnoreStackSize(a, a.copyWithCount(4), true, false, true)
+            && ItemStackUtils.compareItemStacksIgnoreStackSize(a, a.copyWithCount(7), true, true, true),
+          "The minimum stack size overload ignored its quantity");
+        final ItemStackHandler store = new ItemStackHandler(2);
+        store.setStackInSlot(0, tool);
+        final List<ItemStack> held = InventoryUtils.getContainedFromItemHandler(List.of(tool, worn), store);
+        helper.assertTrue(held.size() == 1 && held.get(0).getDamageValue() == 0, "Partial holdings included the wrong variant");
+        final List<ItemStack> deliveries = InventoryUtils.processItemStackListAndMerge(list);
+        helper.assertTrue(deliveries.size() == 2 && deliveries.get(0).getCount() == 8 && deliveries.get(1).getCount() == 5
+            && ItemStack.isSameItemSameTags(deliveries.get(1), tagged), "Lost custom tags when merging deliveries");
+        store.setStackInSlot(0, a.copyWithCount(13));
+        helper.assertTrue(!InventoryUtils.containsDeliveries(deliveries, List.of(store)), "Replaced a named stack with plain stone");
+        store.setStackInSlot(1, tagged);
+        final ItemStackHandler target = new ItemStackHandler(2);
+        helper.assertTrue(InventoryUtils.moveItemStacksWithPossibleSwap(target, List.of(store), deliveries, s -> false)
+            && store.getStackInSlot(0).getCount() == 5 && store.getStackInSlot(1).isEmpty()
+            && InventoryUtils.containsDeliveries(deliveries, List.of(target)), "Handed over the wrong tagged stack");
+        helper.succeed();
+    }
+}

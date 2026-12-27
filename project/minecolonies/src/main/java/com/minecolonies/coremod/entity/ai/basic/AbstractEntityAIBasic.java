@@ -544,101 +544,77 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
     @NotNull
     private IAIState lookForRequests()
     {
-        if (!this.building.hasOpenSyncRequest(worker.getCitizenData())
-              && !building.hasCitizenCompletedRequests(worker.getCitizenData()))
+        final ICitizenData citizen = worker.getCitizenData();
+        if (!building.hasCitizenCompletedRequests(citizen))
         {
-            return afterRequestPickUp();
+            if (!building.hasOpenSyncRequest(citizen)) return afterRequestPickUp();
+            walkToBuilding();
+            return NEEDS_ITEM;
         }
-        if (building.hasCitizenCompletedRequests(worker.getCitizenData()))
+
+        IRequest<?> first = null;
+        for (final IRequest<?> request : building.getCompletedRequests(citizen))
         {
-            final Collection<IRequest<?>> completedRequests = building.getCompletedRequests(worker.getCitizenData());
-            final List<IRequest<?>> deliverableRequests = new ArrayList<>();
-            for (final IRequest<?> req : completedRequests)
+            if (!request.canBeDelivered())
             {
-                if (!req.canBeDelivered())
-                {
-                    building.markRequestAsAccepted(worker.getCitizenData(), req.getId());
-                }
-                else
-                {
-                    deliverableRequests.add(req);
-                }
+                acceptRequest(citizen, request);
             }
-
-            if (!deliverableRequests.isEmpty())
+            else if (first == null)
             {
-                final IRequest<?> firstDeliverableRequest = deliverableRequests.get(0);
-                IRequestResolver<?> resolver = null;
-                try
-                {
-                    resolver = building.getColony().getRequestManager().getResolverForRequest(firstDeliverableRequest.getId());
-                }
-                catch (final Exception ex)
-                {
-                    Log.getLogger().warn("Resolver died for finished request. Oopsy. " +  worker.getCitizenData().getName() + " witnessed it.");
-                }
-                final ILocation pickupLocation = resolver instanceof StationRequestResolver ? resolver.getLocation() : building.getLocation();
-
-                if (walkToBlock(pickupLocation.getInDimensionLocation()) || !WorldUtil.isBlockLoaded(world, pickupLocation.getInDimensionLocation()))
-                {
-                    return NEEDS_ITEM;
-                }
-                final BlockEntity blockEntity = world.getBlockEntity(pickupLocation.getInDimensionLocation());
-                if (blockEntity == null)
-                {
-                    return NEEDS_ITEM;
-                }
-
-                boolean async = false;
-                if (worker.getCitizenData().isRequestAsync(firstDeliverableRequest.getId()))
-                {
-                    async = true;
-                    job.getAsyncRequests().remove(firstDeliverableRequest.getId());
-                }
-
-                building.markRequestAsAccepted(worker.getCitizenData(), firstDeliverableRequest.getId());
-
-                final List<IItemHandler> validHandlers = Lists.newArrayList();
-                validHandlers.add(worker.getItemHandlerCitizen());
-                validHandlers.addAll(InventoryUtils.getItemHandlersFromProvider(blockEntity));
-
-                //Check if we either have the requested Items in our inventory or if they are in the building.
-                if (InventoryUtils.areAllItemsInItemHandlerList(firstDeliverableRequest.getDeliveries(), validHandlers))
-                {
-                    final List<ItemStack> niceToHave = itemsNiceToHave();
-                    final List<ItemStack> contained = InventoryUtils.getContainedFromItemHandler(firstDeliverableRequest.getDeliveries(), worker.getItemHandlerCitizen());
-
-                    InventoryUtils.moveItemStacksWithPossibleSwap(
-                      worker.getItemHandlerCitizen(),
-                      InventoryUtils.getItemHandlersFromProvider(blockEntity),
-                      firstDeliverableRequest.getDeliveries(),
-                      itemStack ->
-                        contained.stream().anyMatch(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack)) ||
-                          niceToHave.stream().anyMatch(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack))
-                    );
-                    return NEEDS_ITEM;
-                }
-                else
-                {
-                    //Seems like somebody else picked up our stack.
-                    //Lets try this again.
-                    if (async)
-                    {
-                        worker.getCitizenData().createRequestAsync(firstDeliverableRequest.getRequest());
-                    }
-                    else
-                    {
-                        worker.getCitizenData().createRequest(firstDeliverableRequest.getRequest());
-                    }
-                }
+                first = request;
             }
+        }
+        if (first == null) return NEEDS_ITEM;
+
+        ILocation pickup = building.getLocation();
+        try
+        {
+            final IRequestResolver<?> resolver = building.getColony().getRequestManager().getResolverForRequest(first.getId());
+            if (resolver instanceof StationRequestResolver) pickup = resolver.getLocation();
+        }
+        catch (final IllegalArgumentException ignored)
+        {
+            // A removed resolver can leave a completed delivery in the hut.
+        }
+
+        final BlockPos pos = pickup.getInDimensionLocation();
+        if (walkToBlock(pos) || !WorldUtil.isBlockLoaded(world, pos)) return NEEDS_ITEM;
+        final BlockEntity source = world.getBlockEntity(pos);
+        if (source == null) return NEEDS_ITEM;
+
+        final List<ItemStack> deliveries = first.getDeliveries();
+        final Collection<IItemHandler> sources = InventoryUtils.getItemHandlersFromProvider(source);
+        final IItemHandler inventory = worker.getItemHandlerCitizen();
+        final List<IItemHandler> available = new ArrayList<>(sources.size() + 1);
+        available.add(inventory);
+        available.addAll(sources);
+        if (InventoryUtils.containsDeliveries(deliveries, available))
+        {
+            final List<ItemStack> keep = itemsNiceToHave();
+            if (!InventoryUtils.moveItemStacksWithPossibleSwap(inventory, sources, deliveries,
+                stack -> ItemStackUtils.compareItemStackListIgnoreStackSize(keep, stack)))
+            {
+                // Retry the same token, counting already collected items. A full
+                // inventory must not acknowledge delivery and lose the order.
+                return worker.getCitizenInventoryHandler().isInventoryFull() ? INVENTORY_FULL : NEEDS_ITEM;
+            }
+            acceptRequest(citizen, first);
         }
         else
         {
-            walkToBuilding();
+            // Another worker or player removed the supplies before collection.
+            final boolean async = citizen.isRequestAsync(first.getId());
+            acceptRequest(citizen, first);
+            if (async) citizen.createRequestAsync(first.getRequest());
+            else citizen.createRequest(first.getRequest());
         }
-
         return NEEDS_ITEM;
+    }
+
+    private void acceptRequest(final ICitizenData citizen, final IRequest<?> request)
+    {
+        building.markRequestAsAccepted(citizen, request.getId());
+        job.getAsyncRequests().remove(request.getId());
     }
 
     /**
@@ -692,7 +668,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         {
             if (worker.getCitizenData().isRequestAsync(request.getId()))
             {
-                building.markRequestAsAccepted(worker.getCitizenData(), request.getId());
+                acceptRequest(worker.getCitizenData(), request);
             }
         }
 
@@ -755,18 +731,10 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     public boolean checkAndTransferFromHut(@Nullable final ItemStack is)
     {
-        for (final BlockPos pos : building.getContainers())
-        {
-            final BlockEntity entity = world.getBlockEntity(pos);
-            if (entity instanceof TileEntityRack && ((TileEntityRack) entity).hasItemStack(is, 1, false))
-            {
-                com.minecolonies.fabric.capability.CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null)
-                      .ifPresent((handler) ->  InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(handler, (stack) -> ItemStackUtils.compareItemStacksIgnoreStackSize(is, stack), getInventory()));
-                return true;
-            }
-        }
-
-        return false;
+        if (ItemStackUtils.isEmpty(is)) return false;
+        final IItemHandler source = building.getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        return source != null && InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(source,
+          stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(is, stack), getInventory());
     }
 
     /**
@@ -975,7 +943,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         if (building != null)
         {
             final Predicate<ItemStack> toolPredicate = stack -> ItemStackUtils.hasToolLevel(stack, toolType, minimalLevel, building.getMaxToolLevel());
-            for (final BlockPos pos : building.getContainers())
+            for (final BlockPos pos : building.getContainerSnapshot())
             {
                 final BlockEntity entity = world.getBlockEntity(pos);
                 if (entity instanceof TileEntityRack)
@@ -1108,18 +1076,11 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
 
         @Nullable final IBuilding buildingWorker = building;
 
-        ItemStack stackToDump = worker.getInventoryCitizen().getStackInSlot(slotAt);
-        final int totalSize = worker.getInventoryCitizen().getSlots();
-
-        while (stackToDump.isEmpty())
-        {
-            if (slotAt >= totalSize)
-            {
-                return false;
-            }
-            slotAt++;
-            stackToDump = worker.getInventoryCitizen().getStackInSlot(slotAt);
-        }
+        final InventoryCitizen inventory = getInventory();
+        final int totalSize = inventory.getSlots();
+        while (slotAt < totalSize && inventory.getStackInSlot(slotAt).isEmpty()) ++slotAt;
+        if (slotAt >= totalSize) return false;
+        final ItemStack stackToDump = inventory.getStackInSlot(slotAt);
 
         boolean dumpAnyway = false;
         if (slotAt + MIN_OPEN_SLOTS * 2 >= totalSize)
@@ -1143,9 +1104,12 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
             final int amount = dumpAnyway ? stackToDump.getCount() : buildingWorker.buildingRequiresCertainAmountOfItem(stackToDump, alreadyKept, true, job.getJobRegistryEntry());
             if (amount > 0)
             {
-                final ItemStack activeStack = getInventory().extractItem(slotAt, amount, false);
-                InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(activeStack, getBuildingToDump().getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null));
-
+                final IItemHandler storage = getBuildingToDump().getCapability(ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+                if (inventory.deposit(slotAt, amount, storage) > 0) hasDumpedItems = true;
+                if (!inventory.getStackInSlot(slotAt).isEmpty())
+                {
+                    return ++slotAt < totalSize;
+                }
                 if (getInventory().getHeldItemSlot(InteractionHand.MAIN_HAND) == slotAt)
                 {
                     getInventory().setHeldItem(InteractionHand.MAIN_HAND, -1);
@@ -1157,7 +1121,6 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
                     worker.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
                 }
 
-                hasDumpedItems = true;
             }
         }
         slotAt++;

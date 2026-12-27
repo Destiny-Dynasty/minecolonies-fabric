@@ -26,18 +26,6 @@ public class WarehouseRequestResolver extends AbstractWarehouseRequestResolver
     @Override
     protected boolean internalCanResolve(final List<TileEntityWareHouse> wareHouses, final IRequest<? extends IDeliverable> requestToCheck)
     {
-        if(requestToCheck.getRequest() instanceof IConcreteDeliverable)
-        {
-            return false; 
-        }
-
-        for (final TileEntityWareHouse wareHouse : wareHouses)
-        {
-            if (wareHouse.hasMatchingItemStackInWarehouse(itemStack -> requestToCheck.getRequest().matches(itemStack), requestToCheck.getRequest().getMinimumCount()))
-            {
-                return true;
-            }
-        }
-        return false;
+        return !(requestToCheck.getRequest() instanceof IConcreteDeliverable) && hasStock(wareHouses, requestToCheck.getRequest());
     }
 }

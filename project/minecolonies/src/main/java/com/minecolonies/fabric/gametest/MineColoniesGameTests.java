@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.api.colony.requestsystem.requestable.StackList;
+import com.minecolonies.coremod.colony.requestsystem.requests.StandardRequests;
+import com.minecolonies.coremod.colony.requestsystem.resolvers.WarehouseConcreteRequestResolver;
 import com.mojang.authlib.GameProfile;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.advancements.AdvancementTriggers;
@@ -2765,6 +2768,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             courier.getInventoryCitizen().setStackInSlot(slot, ItemStack.EMPTY);
         }
+        helper.assertTrue(((TileEntityRack) rackEntity).getFreeSlots() == ((TileEntityRack) rackEntity).getInventory().getSlots(),
+          "A newly placed rack incorrectly reported no free slots");
         courier.getInventoryCitizen().setStackInSlot(0, new ItemStack(Items.WHEAT, 16));
         warehouseTile.dumpInventoryIntoWareHouse(courier.getInventoryCitizen());
         final TileEntityRack rack = (TileEntityRack) rackEntity;
@@ -3086,6 +3091,12 @@ public final class MineColoniesGameTests implements FabricGameTest
         courierJob.addRequest(nearbyDeliveryToken, insertionIndex);
         helper.assertTrue(courierJob.getTaskQueue().equals(List.of(deliveryToken, nearbyDeliveryToken)),
           "Removing a stale tail changed the position of the active delivery");
+        final int priority = ((Delivery) deliveryRequest.getRequest()).getPriority();
+        courierJob.addRequest(nearbyDeliveryToken, 0);
+        courierJob.addRequest(deliveryToken, 500);
+        helper.assertTrue(courierJob.getTaskQueue().equals(List.of(deliveryToken, nearbyDeliveryToken))
+            && priority == ((Delivery) deliveryRequest.getRequest()).getPriority(),
+          "Duplicate assignment changed the queue or aged the active trip");
         courier.setPos(townHall.getX() + 0.5D, townHall.getY() + 1.0D, townHall.getZ() + 0.5D);
         try
         {
@@ -3106,6 +3117,38 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         courier.setPos(rackPos.getX() + 0.5D, rackPos.getY() + 1.0D, rackPos.getZ() + 0.5D);
         final EntityAIWorkDeliveryman deliveryAI = courierJob.generateAI();
+        final BlockPos chestPos = helper.absolutePos(new BlockPos(12, 1, 3));
+        level.setBlockAndUpdate(chestPos, Blocks.CHEST.defaultBlockState());
+        final ChestBlockEntity chest = (ChestBlockEntity) level.getBlockEntity(chestPos);
+        chest.setItem(0, new ItemStack(Items.EMERALD, 6));
+        helper.assertTrue(!deliveryAI.gatherIfInTileEntity(chest, new ItemStack(Items.EMERALD, 2)),
+          "The courier took items from an unregistered chest");
+        warehouse.addContainerPosition(chestPos);
+        helper.assertTrue(warehouseTile.hasMatchingItemStackInWarehouse(new ItemStack(Items.EMERALD), 6, false)
+            && deliveryAI.gatherIfInTileEntity(chest, new ItemStack(Items.EMERALD, 2))
+            && chest.getItem(0).getCount() == 4 && countItem(courier, Items.EMERALD) == 2,
+          "Warehouse advertised supplies in a chest that its courier could not retrieve");
+        InventoryUtils.removeStackFromItemHandler(courier.getInventoryCitizen(), new ItemStack(Items.EMERALD), 2);
+        warehouse.removeContainerPosition(chestPos);
+        helper.assertTrue(!warehouseTile.hasMatchingItemStackInWarehouse(new ItemStack(Items.EMERALD), 1, false),
+          "Removing the chest left an obsolete container in the warehouse");
+        chest.clearContent();
+        level.removeBlock(chestPos, false);
+
+        // The reserve spans both slots. The old calculation kept the deliverable amount and sent the reserve.
+        rack.getInventory().setStackInSlot(1, new ItemStack(Items.GOLD_INGOT));
+        rack.getInventory().setStackInSlot(2, new ItemStack(Items.GOLD_INGOT, 15));
+        final var factory = StandardFactoryController.getInstance();
+        final var warehouseResolver = new WarehouseConcreteRequestResolver(warehouse.getLocation(), factory.getNewInstance(TypeConstants.ITOKEN));
+        final var reserve = new StandardRequests.ItemStackListRequest(builder.getRequester(), factory.getNewInstance(TypeConstants.ITOKEN),
+          new StackList(List.of(new ItemStack(Items.GOLD_INGOT)), "Warehouse reserve", 15, 13, 3));
+        final var orders = warehouseResolver.getFollowupRequestForCompletion(colony.getRequestManager(), reserve);
+        helper.assertTrue(orders != null && orders.size() == 1 && orders.get(0).getRequest() instanceof Delivery gold
+            && gold.getStack().getCount() == 13 && rack.getCount(new ItemStack(Items.GOLD_INGOT), true, false) == 16,
+          "Warehouse failed to leave three items across split stacks");
+        colony.getRequestManager().updateRequestState(orders.get(0).getId(), RequestState.RECEIVED);
+        rack.getInventory().setStackInSlot(1, ItemStack.EMPTY);
+        rack.getInventory().setStackInSlot(2, ItemStack.EMPTY);
         try
         {
             final java.lang.reflect.Method prepareDelivery = EntityAIWorkDeliveryman.class.getDeclaredMethod("prepareDelivery");
@@ -3113,11 +3156,26 @@ public final class MineColoniesGameTests implements FabricGameTest
             prepareDelivery.invoke(deliveryAI);
             helper.assertTrue(countItem(courier, Items.STONE) == 1,
               "Courier prepare-delivery state did not gather the requested stack from the rack");
+            helper.assertTrue(courierJob.isCarrying(deliveryToken), "A picked up order was not marked as carried");
             prepareDelivery.invoke(deliveryAI);
+            courier.getInventoryCitizen().insertItem(1, new ItemStack(Items.STONE, 4), false);
 
             courier.setPos(builderPos.getX() + 0.5D, builderPos.getY() + 1.0D, builderPos.getZ() + 0.5D);
             final java.lang.reflect.Method deliver = EntityAIWorkDeliveryman.class.getDeclaredMethod("deliver");
             deliver.setAccessible(true);
+            // Fill every slot with the requested item: swapping one full stack for one item is not a delivery.
+            for (int slot = 0; slot < builderHut.getInventory().getSlots(); ++slot)
+            {
+                builderHut.getInventory().setStackInSlot(slot, new ItemStack(Items.STONE, 64));
+            }
+            deliver.invoke(deliveryAI);
+            helper.assertTrue(deliveryRequest.getState() == RequestState.IN_PROGRESS && courierJob.isCarrying(deliveryToken)
+                && countItem(courier, Items.STONE) == 5 && courierJob.getTaskQueue().equals(List.of(deliveryToken)),
+              "A full hut resolved, lost, or duplicated a carried request");
+            for (int slot = 0; slot < builderHut.getInventory().getSlots(); ++slot)
+            {
+                builderHut.getInventory().setStackInSlot(slot, ItemStack.EMPTY);
+            }
             deliver.invoke(deliveryAI);
         }
         catch (final ReflectiveOperationException exception)
@@ -3136,8 +3194,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         }
         helper.assertTrue(deliveredStone == 1,
           "Courier delivery state did not insert the Builder's requested stack into the worker building");
-        helper.assertTrue(countItem(courier, Items.STONE) == 0,
-          "Courier delivery state left the delivered stack in the courier inventory");
+        helper.assertTrue(countItem(courier, Items.STONE) == 4 && !courierJob.isCarrying(deliveryToken),
+          "Delivery consumed unrelated cargo or kept the carried order open");
         helper.assertTrue(stackRequest.getState() == RequestState.COMPLETED,
           "Builder Stack request did not complete after courier delivery: " + stackRequest.getState());
         final IToken<?> builderStoreId = StandardFactoryController.getInstance().deserialize(

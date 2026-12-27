@@ -11,8 +11,6 @@ import com.minecolonies.fabric.inventory.IItemHandler;
 import com.minecolonies.fabric.inventory.IItemHandlerModifiable;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
-import org.jetbrains.annotations.NotNull;
 import java.util.Arrays;
 
 import static com.minecolonies.api.util.constant.Suppression.UNCHECKED;
@@ -39,7 +37,9 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
     /**
      * Total slots of the item handler.
      */
-    private int totalSlots = 0;
+    private int totalSlots;
+    private final int[] offsets;
+    private int last;
 
     /**
      * Method to create a new {@link CombinedItemHandler}.
@@ -49,15 +49,45 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
      */
     public CombinedItemHandler(@NotNull final String defaultName, @NotNull final IItemHandlerModifiable... handlers)
     {
-        this.handlers = handlers;
+        this.handlers = handlers.clone();
         this.defaultName = defaultName;
-        for (final IItemHandler handler : handlers)
+        offsets = handlers.length > 1 ? new int[handlers.length + 1] : null;
+        indexSlots();
+    }
+
+    private void indexSlots()
+    {
+        totalSlots = 0;
+        last = 0;
+        for (int i = 0; i < handlers.length; ++i)
         {
-            if (handler != null)
-            {
-                totalSlots += handler.getSlots();
-            }
+            if (handlers[i] != null) totalSlots += handlers[i].getSlots();
+            if (offsets != null) offsets[i + 1] = totalSlots;
         }
+    }
+
+    /** Linear scans normally hit the same rack again. Binary search also handles empty component inventories. */
+    private int index(final int slot)
+    {
+        if (slot < 0 || slot >= totalSlots) return -1;
+        if (offsets == null) return 0;
+        final int previous = last;
+        if (slot >= offsets[previous] && slot < offsets[previous + 1]) return previous;
+        int lo = 0;
+        int hi = handlers.length;
+        while (lo + 1 < hi)
+        {
+            final int mid = (lo + hi) >>> 1;
+            if (offsets[mid] <= slot) lo = mid;
+            else hi = mid;
+        }
+        last = lo;
+        return lo;
+    }
+
+    private int local(final int slot, final int index)
+    {
+        return index == 0 ? slot : slot - offsets[index];
     }
 
     /**
@@ -111,12 +141,14 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
         final ListTag handlerList = nbt.getList(NBT_KEY_HANDLERS, Tag.TAG_COMPOUND);
         final ListTag indexList = nbt.getList(NBT_KEY_HANDLERS_INDEXLIST, Tag.TAG_INT);
 
-        if (handlerList.size() == handlers.length)
+        if (handlerList.size() == indexList.size())
         {
             for (int i = 0; i < handlerList.size(); i++)
             {
                 final CompoundTag handlerCompound = handlerList.getCompound(i);
-                final IItemHandlerModifiable modifiable = handlers[indexList.getInt(i)];
+                final int index = indexList.getInt(i);
+                if (index < 0 || index >= handlers.length) continue;
+                final IItemHandlerModifiable modifiable = handlers[index];
                 if (modifiable instanceof INBTSerializable)
                 {
                     final INBTSerializable<CompoundTag> serializable = (INBTSerializable<CompoundTag>) modifiable;
@@ -125,6 +157,7 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
             }
         }
 
+        indexSlots();
         setName(nbt.contains(NBT_KEY_NAME) ? nbt.getString(NBT_KEY_NAME) : null);
     }
 
@@ -139,18 +172,8 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
     @Override
     public void setStackInSlot(final int slot, final ItemStack stack)
     {
-        int activeSlot = slot;
-
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (activeSlot < modifiable.getSlots())
-            {
-                modifiable.setStackInSlot(activeSlot, stack);
-                return;
-            }
-
-            activeSlot -= modifiable.getSlots();
-        }
+        final int i = index(slot);
+        if (i >= 0) handlers[i].setStackInSlot(local(slot, i), stack);
     }
 
     /**
@@ -161,19 +184,9 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
      */
     public int getLastIndex(final int slot)
     {
-        int slots = 0;
-        int activeSlot = slot;
-
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (activeSlot < modifiable.getSlots())
-            {
-                return modifiable.getSlots() + slots;
-            }
-            slots += modifiable.getSlots();
-            activeSlot -= modifiable.getSlots();
-        }
-        return 0;
+        final int i = index(slot);
+        if (i < 0) return 0;
+        return offsets == null ? totalSlots : offsets[i + 1];
     }
 
     /**
@@ -207,19 +220,8 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
     @Override
     public ItemStack getStackInSlot(final int slot)
     {
-        int activeSlot = slot;
-
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (activeSlot < modifiable.getSlots())
-            {
-                return modifiable.getStackInSlot(activeSlot);
-            }
-
-            activeSlot -= modifiable.getSlots();
-        }
-
-        return ItemStack.EMPTY;
+        final int i = index(slot);
+        return i < 0 ? ItemStack.EMPTY : handlers[i].getStackInSlot(local(slot, i));
     }
 
     /**
@@ -236,19 +238,8 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
     @Override
     public ItemStack insertItem(final int slot, @NotNull final ItemStack stack, final boolean simulate)
     {
-        int activeSlot = slot;
-
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (activeSlot < modifiable.getSlots())
-            {
-                return modifiable.insertItem(activeSlot, stack, simulate);
-            }
-
-            activeSlot -= modifiable.getSlots();
-        }
-
-        return stack;
+        final int i = index(slot);
+        return i < 0 ? stack : handlers[i].insertItem(local(slot, i), stack, simulate);
     }
 
     /**
@@ -264,60 +255,22 @@ public class CombinedItemHandler implements IItemHandlerModifiable, INBTSerializ
     @Override
     public ItemStack extractItem(final int slot, final int amount, final boolean simulate)
     {
-        int checkedSlots = 0;
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (modifiable.getSlots() + checkedSlots <= slot)
-            {
-                checkedSlots += modifiable.getSlots();
-                continue;
-            }
-            final int activeSlot = slot - checkedSlots;
-            if (activeSlot < modifiable.getSlots())
-            {
-                return modifiable.extractItem(activeSlot, amount, simulate);
-            }
-        }
-
-        return ItemStack.EMPTY;
+        final int i = index(slot);
+        return i < 0 ? ItemStack.EMPTY : handlers[i].extractItem(local(slot, i), amount, simulate);
     }
 
     @Override
     public int getSlotLimit(final int slot)
     {
-        int slotIndex = slot;
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (slotIndex >= modifiable.getSlots())
-            {
-                slotIndex -= modifiable.getSlots();
-            }
-            else
-            {
-                return modifiable.getSlotLimit(slotIndex);
-            }
-        }
-
-        return 0;
+        final int i = index(slot);
+        return i < 0 ? 0 : handlers[i].getSlotLimit(local(slot, i));
     }
 
     @Override
     public boolean isItemValid(int slot, @NotNull ItemStack stack)
     {
-        int slotIndex = slot;
-        for (final IItemHandlerModifiable modifiable : handlers)
-        {
-            if (slotIndex >= modifiable.getSlots())
-            {
-                slotIndex -= modifiable.getSlots();
-            }
-            else
-            {
-                return modifiable.isItemValid(slotIndex, stack);
-            }
-        }
-
-        return false;
+        final int i = index(slot);
+        return i < 0 ? false : handlers[i].isItemValid(local(slot, i), stack);
     }
 
     protected IItemHandlerModifiable[] getHandlers()

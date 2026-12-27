@@ -1,6 +1,7 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers;
 
-import com.google.common.collect.ImmutableCollection;
+import com.minecolonies.api.colony.requestsystem.request.RequestState;
+import com.minecolonies.api.util.Log;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.reflect.TypeToken;
@@ -13,7 +14,6 @@ import com.minecolonies.api.colony.requestsystem.resolver.retrying.IRetryingRequ
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.coremod.MineColonies;
-import com.minecolonies.coremod.colony.requestsystem.management.IStandardRequestManager;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import org.jetbrains.annotations.NotNull;
@@ -21,7 +21,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.RSConstants.CONST_RETRYING_RESOLVER_PRIORITY;
 
@@ -34,7 +33,11 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     private final ILocation                   location;
     private final IToken<?>                   id;
     private       IToken<?>                   current;
-    private final HashMap<IToken<?>, Integer> delays           = new HashMap<>();
+    // Relative to colony ticks, not game time. An inactive colony must not age pending work.
+    private final Map<IToken<?>, Long> deadlines = new HashMap<>();
+    private final TreeMap<Long, Set<IToken<?>>> scheduled = new TreeMap<>();
+    private long clock;
+    private int currentAttempt = -1;
     private final HashMap<IToken<?>, Integer> assignedRequests = new HashMap<>();
 
     public StandardRetryingRequestResolver(final IFactoryController factoryController, final IRequestManager manager)
@@ -72,7 +75,7 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public int getCurrentReassignmentAttempt()
     {
-        return isReassigning() ? -1 : assignedRequests.get(getCurrentlyBeingReassignedRequest()) + 1;
+        return currentAttempt;
     }
 
     @Nullable
@@ -91,8 +94,7 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public boolean canResolveRequest(@NotNull final IRequestManager manager, final IRequest<? extends IRetryable> requestToCheck)
     {
-        return getCurrentlyBeingReassignedRequest() == null || requestToCheck.getId() != getCurrentlyBeingReassignedRequest()
-                 || getCurrentReassignmentAttempt() < getMaximalTries();
+        return !requestToCheck.getId().equals(current) || currentAttempt < getMaximalTries();
     }
 
     @Nullable
@@ -105,8 +107,9 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public void resolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IRetryable> request) throws RuntimeException
     {
-        delays.put(request.getId(), getMaximalDelayBetweenRetriesInTicks());
-        assignedRequests.put(request.getId(), assignedRequests.containsKey(request.getId()) ? assignedRequests.get(request.getId()) + 1 : 1);
+        final IToken<?> token = request.getId();
+        if (assignedRequests.containsKey(token)) return;
+        schedule(token, token.equals(current) ? currentAttempt + 1 : 1, getMaximalDelayBetweenRetriesInTicks());
     }
 
     @Nullable
@@ -121,11 +124,7 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public void onAssignedRequestBeingCancelled(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IRetryable> request)
     {
-        if (assignedRequests.containsKey(request.getId()))
-        {
-            delays.remove(request.getId());
-            assignedRequests.remove(request.getId());
-        }
+        forget(request.getId());
     }
 
     @Override
@@ -144,53 +143,75 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public void tick()
     {
-        manager.log("Starting reassignment.");
-
-        //Lets decrement all delays
-        getAllAssignedRequests().forEach(t -> {
-            Integer current = delays.remove(t);
-            delays.put(t, --current);
-        });
-
-        //Lets get all keys with 0 residual delay:
-        final Set<IToken<?>> retryables = delays.keySet().stream().filter(t -> delays.get(t) == 0).collect(Collectors.toSet());
-        final Set<IToken<?>> successfully = retryables.stream().filter(t -> {
-            final Set<IToken<?>> blackList = assignedRequests.get(t) < getMaximalTries() ? ImmutableSet.of() : ImmutableSet.of(id);
-
-            Integer currentAttempt = assignedRequests.get(t);
-
-            this.setCurrent(t);
-            final IToken<?> resultingResolver;
-
-            try
+        if (scheduled.isEmpty() || isReassigning()) return;
+        ++clock;
+        while (!scheduled.isEmpty() && scheduled.firstKey() <= clock)
+        {
+            // Detach the bucket. Reassignment can remove siblings or schedule new work synchronously.
+            final var bucket = scheduled.pollFirstEntry();
+            for (final IToken<?> token : bucket.getValue())
             {
-                resultingResolver = manager.reassignRequest(t, blackList);
+                if (!deadlines.remove(token, bucket.getKey())) continue;
+                final int attempt = assignedRequests.getOrDefault(token, 1);
+                current = token;
+                currentAttempt = attempt;
+                try
+                {
+                    final boolean last = attempt >= getMaximalTries();
+                    final IToken<?> next = manager.reassignRequest(token, last ? ImmutableSet.of(id) : ImmutableSet.of());
+                    if (!id.equals(next))
+                    {
+                        forget(token);
+                    }
+                    else if (!deadlines.containsKey(token))
+                    {
+                        schedule(token, attempt + 1, getMaximalDelayBetweenRetriesInTicks());
+                    }
+                }
+                catch (final RuntimeException exception)
+                {
+                    // A request removed by a callback no longer belongs to this resolver.
+                    final IRequest<?> request = manager.getRequestForToken(token);
+                    if (request == null || !assignedRequests.containsKey(token))
+                    {
+                        forget(token);
+                        continue;
+                    }
+                    Log.getLogger().warn("Could not reassign colony request {} on attempt {}", token, attempt, exception);
+                    if (attempt < getMaximalTries())
+                    {
+                        schedule(token, attempt + 1, getMaximalDelayBetweenRetriesInTicks());
+                    }
+                    else
+                    {
+                        forget(token);
+                        manager.updateRequestState(token, RequestState.FAILED);
+                    }
+                }
+                finally
+                {
+                    setCurrent(null);
+                }
             }
-            catch (Exception ex)
-            {
-                assignedRequests.remove(t);
-                delays.remove(t);
-                return false;
-            }
+        }
+    }
 
-            this.setCurrent(null);
+    private void schedule(final IToken<?> token, final int attempt, final int delay)
+    {
+        forget(token);
+        final long due = clock + Math.max(1, delay);
+        assignedRequests.put(token, Math.max(1, attempt));
+        deadlines.put(token, due);
+        scheduled.computeIfAbsent(due, ignored -> new LinkedHashSet<>()).add(token);
+    }
 
-            assignedRequests.put(t, ++currentAttempt);
-
-            if (resultingResolver != null && !resultingResolver.equals(getId()))
-            {
-                assignedRequests.remove(t);
-                delays.remove(t);
-            }
-
-            return resultingResolver != null;
-        }).collect(Collectors.toSet());
-
-        successfully.forEach(t -> {
-            manager.log("Failed to reassign a retryable request: " + id);
-        });
-
-        manager.log("Finished reassignment.");
+    private void forget(final IToken<?> token)
+    {
+        assignedRequests.remove(token);
+        final Long due = deadlines.remove(token);
+        if (due == null) return;
+        final Set<IToken<?>> bucket = scheduled.get(due);
+        if (bucket != null && bucket.remove(token) && bucket.isEmpty()) scheduled.remove(due);
     }
 
     @Override
@@ -202,13 +223,17 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public void onSystemReset()
     {
+        deadlines.clear();
+        scheduled.clear();
         assignedRequests.clear();
-        delays.clear();
+        clock = 0;
+        setCurrent(null);
     }
 
     public void setCurrent(@Nullable final IToken<?> token)
     {
-        this.current = token;
+        current = token;
+        currentAttempt = token == null ? -1 : assignedRequests.getOrDefault(token, 1);
     }
 
     @Override
@@ -245,15 +270,15 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
 
     public void updateData(@NotNull final Map<IToken<?>, Integer> newAssignedRequests, @NotNull final Map<IToken<?>, Integer> newDelays)
     {
-        this.assignedRequests.clear();
-        this.assignedRequests.putAll(newAssignedRequests);
-
-        this.delays.clear();
-        this.delays.putAll(newDelays);
+        onSystemReset();
+        // Legacy saves can have a missing or already expired countdown. Retry those on the next tick.
+        newAssignedRequests.forEach((token, tries) -> schedule(token, tries, newDelays.getOrDefault(token, 1)));
     }
 
     public Map<IToken<?>, Integer> getDelays()
     {
+        final Map<IToken<?>, Integer> delays = new HashMap<>(deadlines.size());
+        deadlines.forEach((token, due) -> delays.put(token, (int) Math.max(1L, due - clock)));
         return delays;
     }
 
@@ -265,44 +290,6 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     @Override
     public void onColonyUpdate(@NotNull final IRequestManager manager, @NotNull final Predicate<IRequest<?>> shouldTriggerReassign)
     {
-        new ArrayList<>(assignedRequests.keySet()).stream()
-          .map(manager::getRequestForToken)
-          .forEach(request ->
-          {
-              if (request != null)
-              {
-                  if (shouldTriggerReassign.test(request))
-                  {
-                      final IToken<?> newResolverToken = manager.reassignRequest(request.getId(), ImmutableList.of(getId()));
-                      if (newResolverToken != null && !newResolverToken.equals(getId()))
-                      {
-                          assignedRequests.remove(request.getId());
-                      }
-                  }
-                  else
-                  {
-                      IRequest<?> req = request;
-                      while (req.hasParent())
-                      {
-                          req = manager.getRequestForToken(req.getParent());
-                          if (req != null && shouldTriggerReassign.test(req))
-                          {
-                              if (req.hasChildren())
-                              {
-                                  final ImmutableCollection<IToken<?>> currentChildren = req.getChildren();
-                                  currentChildren.forEach(((IStandardRequestManager) manager).getRequestHandler()::onRequestCancelledDirectly);
-                              }
-
-                              IToken<?> newResolverToken = manager.reassignRequest(req.getId(), ImmutableList.of(getId()));
-                              if (newResolverToken != getId())
-                              {
-                                  assignedRequests.remove(request.getId());
-                                  break;
-                              }
-                          }
-                      }
-                  }
-              }
-          });
+        RequestReassignment.check(manager, shouldTriggerReassign, id, assignedRequests.keySet(), this::forget);
     }
 }

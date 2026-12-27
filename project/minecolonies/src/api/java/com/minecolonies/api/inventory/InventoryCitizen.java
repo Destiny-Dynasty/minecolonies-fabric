@@ -1,5 +1,6 @@
 package com.minecolonies.api.inventory;
 
+import com.minecolonies.fabric.inventory.IItemHandler;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.ItemStackUtils;
@@ -37,7 +38,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      * The default inv size.
      */
     private static final int DEFAULT_INV_SIZE = 27;
-    private static final int ROW_SIZE         = 9;
 
     /**
      * Amount of free slots
@@ -245,18 +245,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     @Override
     public ItemStack getStackInSlot(final int index)
     {
-        if (index == NO_SLOT)
-        {
-            return ItemStack.EMPTY;
-        }
-        if (index >= mainInventory.size())
-        {
-            return ItemStack.EMPTY;
-        }
-        else
-        {
-            return mainInventory.get(index);
-        }
+        return index < 0 || index >= mainInventory.size() ? ItemStack.EMPTY : mainInventory.get(index);
     }
 
     /**
@@ -368,8 +357,10 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
 
             if (ItemStackUtils.isEmpty(stack))
             {
+                mainInventory.set(slot, ItemStack.EMPTY);
                 freeSlots++;
             }
+            markDirty();
         }
 
         return ItemStackUtils.isEmpty(stack);
@@ -390,8 +381,10 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
 
             if (ItemStackUtils.isEmpty(stack))
             {
+                mainInventory.set(slot, ItemStack.EMPTY);
                 freeSlots++;
             }
+            markDirty();
         }
 
         return ItemStackUtils.isEmpty(stack);
@@ -401,90 +394,83 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     @Override
     public ItemStack insertItem(final int slot, @NotNull final ItemStack stack, final boolean simulate)
     {
-        if (stack.isEmpty())
+        if (stack.isEmpty() || slot < 0 || slot >= mainInventory.size())
         {
             return stack;
         }
-
-        final ItemStack copy = stack.copy();
-        final ItemStack inSlot = mainInventory.get(slot);
-        if (inSlot.getCount() >= inSlot.getMaxStackSize() || (!inSlot.isEmpty() && !ItemStackUtils.compareItemStacksIgnoreStackSize(inSlot, copy)))
+        final ItemStack current = mainInventory.get(slot);
+        // Request matching may ignore selected NBT keys. Physical stacks must never merge across those keys.
+        if (!current.isEmpty() && !ItemStack.isSameItemSameTags(current, stack))
         {
-            return copy;
+            return stack;
         }
-
-        if (inSlot.isEmpty())
+        final int room = Math.min(getSlotLimit(slot), stack.getMaxStackSize()) - current.getCount();
+        if (room <= 0)
         {
-            if (!simulate)
+            return stack;
+        }
+        final int moved = Math.min(room, stack.getCount());
+        if (!simulate)
+        {
+            if (current.isEmpty())
             {
-                markDirty();
-                freeSlots--;
-                mainInventory.set(slot, copy);
-                return ItemStack.EMPTY;
+                mainInventory.set(slot, stack.copyWithCount(moved));
+                --freeSlots;
             }
             else
             {
-                return ItemStack.EMPTY;
+                current.grow(moved);
             }
+            markDirty();
         }
-
-        final int avail = inSlot.getMaxStackSize() - inSlot.getCount();
-        if (avail >= copy.getCount())
-        {
-            if (!simulate)
-            {
-                markDirty();
-                inSlot.setCount(inSlot.getCount() + copy.getCount());
-            }
-            return ItemStack.EMPTY;
-        }
-        else
-        {
-            if (!simulate)
-            {
-                markDirty();
-                inSlot.setCount(inSlot.getCount() + avail);
-            }
-            copy.setCount(copy.getCount() - avail);
-            return copy;
-        }
+        return moved == stack.getCount() ? ItemStack.EMPTY : stack.copyWithCount(stack.getCount() - moved);
     }
 
     @NotNull
     @Override
     public ItemStack extractItem(final int slot, final int amount, final boolean simulate)
     {
-        final ItemStack inSlot = mainInventory.get(slot);
-        if (inSlot.isEmpty())
+        if (amount <= 0 || slot < 0 || slot >= mainInventory.size())
         {
             return ItemStack.EMPTY;
         }
-        if (amount >= inSlot.getCount())
+        final ItemStack current = mainInventory.get(slot);
+        if (current.isEmpty())
         {
-            if (!simulate)
-            {
-                markDirty();
-                freeSlots++;
-                mainInventory.set(slot, ItemStack.EMPTY);
-            }
-            return inSlot;
+            return ItemStack.EMPTY;
+        }
+        if (simulate)
+        {
+            return current.copyWithCount(Math.min(amount, current.getCount()));
+        }
+        final ItemStack result;
+        if (amount >= current.getCount())
+        {
+            ++freeSlots;
+            mainInventory.set(slot, ItemStack.EMPTY);
+            result = current;
         }
         else
         {
-
-            final ItemStack copy = inSlot.copy();
-            copy.setCount(amount);
-            if (!simulate)
-            {
-                markDirty();
-                inSlot.setCount(inSlot.getCount() - amount);
-                if (ItemStackUtils.isEmpty(inSlot))
-                {
-                    freeSlots++;
-                }
-            }
-            return copy;
+            result = current.split(amount);
         }
+        markDirty();
+        return result;
+    }
+
+    /**
+     * Deposit from this slot, keeping the portion refused by a full or filtered
+     * storage in place. There is no need to clear either hand on a partial move.
+     */
+    public int deposit(final int slot, final int amount, @Nullable final IItemHandler destination)
+    {
+        if (destination == null || destination == this || amount <= 0) return 0;
+        final ItemStack offered = extractItem(slot, amount, true);
+        if (offered.isEmpty()) return 0;
+        final ItemStack rest = InventoryUtils.transferItemStackIntoNextBestSlotInItemHandlerWithResult(offered, destination);
+        final int deposited = offered.getCount() - rest.getCount();
+        if (deposited > 0) extractItem(slot, deposited, false);
+        return deposited;
     }
 
     @Override
@@ -574,79 +560,41 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public void read(final CompoundTag nbtTagCompound)
     {
-        if (nbtTagCompound.contains(TAG_ARMOR_INVENTORY))
+        final ListTag items = nbtTagCompound.getList(TAG_INVENTORY, 10);
+        final boolean legacy = !nbtTagCompound.contains(TAG_ARMOR_INVENTORY);
+        final int savedSize = legacy ? items.getCompound(0).getInt(TAG_SIZE) : nbtTagCompound.getInt(TAG_INV_SIZE);
+        // A second snapshot replaces all old entries, including newly empty slots.
+        if (savedSize > mainInventory.size())
         {
-            int size = nbtTagCompound.getInt(TAG_INV_SIZE);
-            if (this.mainInventory.size() < size)
-            {
-                size -= size % ROW_SIZE;
-                this.mainInventory = NonNullList.withSize(size, ItemStackUtils.EMPTY);
-            }
-
-            freeSlots = mainInventory.size();
-
-            final ListTag nbtTagList = nbtTagCompound.getList(TAG_INVENTORY, 10);
-            for (int i = 0; i < nbtTagList.size(); i++)
-            {
-                final CompoundTag compoundNBT = nbtTagList.getCompound(i);
-                final int j = compoundNBT.getByte("Slot") & 255;
-                final ItemStack itemstack = ItemStack.of(compoundNBT);
-
-                if (!itemstack.isEmpty())
-                {
-                    if (j < this.mainInventory.size())
-                    {
-                        this.mainInventory.set(j, itemstack);
-                        freeSlots--;
-                    }
-                }
-            }
-
-            final ListTag armorTagList = nbtTagCompound.getList(TAG_ARMOR_INVENTORY, 10);
-            for (int i = 0; i < armorTagList.size(); ++i)
-            {
-                final CompoundTag compoundNBT = armorTagList.getCompound(i);
-                final int j = compoundNBT.getByte("Slot") & 255;
-                final ItemStack itemstack = ItemStack.of(compoundNBT);
-
-                if (!itemstack.isEmpty())
-                {
-                    if (j < this.armorInventory.size())
-                    {
-                        this.armorInventory.set(j, itemstack);
-                    }
-                }
-            }
+            // The slot number is stored in an unsigned byte.
+            mainInventory = NonNullList.withSize(Math.min(256, savedSize), ItemStack.EMPTY);
         }
         else
         {
-            final ListTag nbtTagList = nbtTagCompound.getList(TAG_INVENTORY, 10);
-            if (this.mainInventory.size() < nbtTagList.getCompound(0).getInt(TAG_SIZE))
-            {
-                int size = nbtTagList.getCompound(0).getInt(TAG_SIZE);
-                size -= size % ROW_SIZE;
-                this.mainInventory = NonNullList.withSize(size, ItemStackUtils.EMPTY);
-            }
-
-            freeSlots = mainInventory.size();
-
-            for (int i = 1; i < nbtTagList.size(); i++)
-            {
-                final CompoundTag compoundNBT = nbtTagList.getCompound(i);
-
-                final int j = compoundNBT.getByte("Slot") & 255;
-                final ItemStack itemstack = ItemStack.of(compoundNBT);
-
-                if (!itemstack.isEmpty())
-                {
-                    if (j < this.mainInventory.size())
-                    {
-                        this.mainInventory.set(j, itemstack);
-                        freeSlots--;
-                    }
-                }
-            }
+            mainInventory.clear();
         }
+        armorInventory.clear();
+        freeSlots = mainInventory.size() - readSlots(items, legacy ? 1 : 0, mainInventory);
+        if (!legacy)
+        {
+            readSlots(nbtTagCompound.getList(TAG_ARMOR_INVENTORY, 10), 0, armorInventory);
+        }
+    }
+
+    private static int readSlots(final ListTag slots, final int start, final NonNullList<ItemStack> target)
+    {
+        int occupied = 0;
+        for (int i = start; i < slots.size(); i++)
+        {
+            final CompoundTag tag = slots.getCompound(i);
+            final int index = tag.getByte("Slot") & 255;
+            if (index >= target.size()) continue;
+            final ItemStack stack = ItemStack.of(tag);
+            if (stack.isEmpty()) continue;
+            if (target.get(index).isEmpty()) ++occupied;
+            target.set(index, stack);
+        }
+        return occupied;
     }
 
     @Override
@@ -665,5 +613,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
         }
 
         mainInventory.set(slot, stack);
+        markDirty();
     }
 }

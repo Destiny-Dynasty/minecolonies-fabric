@@ -1,13 +1,14 @@
 package com.minecolonies.coremod.tileentities;
 
+import com.minecolonies.fabric.capability.CapabilityHooks;
+import com.minecolonies.fabric.inventory.IItemHandler;
+import java.util.function.BiPredicate;
 import com.minecolonies.api.inventory.InventoryCitizen;
-import com.minecolonies.api.tileentities.AbstractTileEntityRack;
 import com.minecolonies.api.tileentities.AbstractTileEntityWareHouse;
 import com.minecolonies.api.tileentities.MinecoloniesTileEntities;
 import com.minecolonies.api.tileentities.TileEntityRack;
 import com.minecolonies.api.util.*;
 import com.minecolonies.coremod.colony.buildings.modules.BuildingModules;
-import com.minecolonies.coremod.colony.buildings.modules.WarehouseModule;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -44,8 +45,25 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     @Override
     public boolean hasMatchingItemStackInWarehouse(@NotNull final Predicate<ItemStack> itemStackSelectionPredicate, int count)
     {
-        final List<Tuple<ItemStack, BlockPos>> targetStacks = getMatchingItemStacksInWarehouse(itemStackSelectionPredicate);
-        return targetStacks.stream().mapToInt(tuple -> ItemStackUtils.getSize(tuple.getA())).sum() >= count;
+        if (count <= 0) return true;
+        final var hut = getBuilding();
+        if (hut == null || level == null) return false;
+        for (final BlockPos pos : hut.getContainerSnapshot())
+        {
+            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
+            final BlockEntity entity = level.getBlockEntity(pos);
+            if (entity instanceof TileEntityRack rack)
+            {
+                count -= rack.getItemCount(itemStackSelectionPredicate);
+            }
+            else if (entity instanceof ChestBlockEntity)
+            {
+                final IItemHandler handler = CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+                if (handler != null) count -= InventoryUtils.getItemCountInItemHandler(handler, itemStackSelectionPredicate);
+            }
+            if (count <= 0) return true;
+        }
+        return false;
     }
 
     @Override
@@ -57,23 +75,8 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     @Override
     public boolean hasMatchingItemStackInWarehouse(@NotNull final ItemStack itemStack, final int count, final boolean ignoreNBT, final boolean ignoreDamage, final int leftOver)
     {
-        int totalCountFound = 0 - leftOver;
-        for (@NotNull final BlockPos pos : getBuilding().getContainers())
-        {
-            if (WorldUtil.isBlockLoaded(level, pos))
-            {
-                final BlockEntity entity = getLevel().getBlockEntity(pos);
-                if (entity instanceof TileEntityRack && !((AbstractTileEntityRack) entity).isEmpty())
-                {
-                    totalCountFound += ((AbstractTileEntityRack) entity).getCount(itemStack, ignoreDamage, ignoreNBT);
-                    if (totalCountFound >= count)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return hasMatchingItemStackInWarehouse(stack ->
+          ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack, !ignoreDamage, !ignoreNBT), count + leftOver);
     }
 
     @Override
@@ -86,32 +89,38 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     @NotNull
     public List<Tuple<ItemStack, BlockPos>> getMatchingItemStacksInWarehouse(@NotNull final Predicate<ItemStack> itemStackSelectionPredicate)
     {
-        List<Tuple<ItemStack, BlockPos>> found = new ArrayList<>();
-        
-        if (getBuilding() != null)
-        {
-            for (@NotNull final BlockPos pos : getBuilding().getContainers())
-            {
-                final BlockEntity entity = getLevel().getBlockEntity(pos);
-                if (entity instanceof TileEntityRack && !((AbstractTileEntityRack) entity).isEmpty() && ((AbstractTileEntityRack) entity).getItemCount(itemStackSelectionPredicate) > 0)
-                {
-                    final TileEntityRack rack = (TileEntityRack) entity;
-                    for (final ItemStack stack : (InventoryUtils.filterItemHandler(rack.getInventory(), itemStackSelectionPredicate)))
-                    {
-                        found.add(new Tuple<>(stack, pos));
-                    }
-                }
+        final List<Tuple<ItemStack, BlockPos>> found = new ArrayList<>();
+        visitMatching(itemStackSelectionPredicate, (stack, pos) -> found.add(new Tuple<>(stack, pos)));
+        return found;
+    }
 
-                if (entity instanceof ChestBlockEntity && InventoryUtils.hasItemInItemHandler(com.minecolonies.fabric.capability.CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null), itemStackSelectionPredicate))
-                {
-                    for (final ItemStack stack : InventoryUtils.filterItemHandler(com.minecolonies.fabric.capability.CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElseGet(null), itemStackSelectionPredicate))
-                    {
-                        found.add(new Tuple<>(stack, pos));
-                    }
-                }
+    /** Visit real slots in storage order until the requested amount is reached. Do not load missing terrain. */
+    public void visitMatching(final Predicate<ItemStack> matches, final BiPredicate<ItemStack, BlockPos> keepScanning)
+    {
+        final var hut = getBuilding();
+        if (hut == null || level == null) return;
+        for (final BlockPos pos : hut.getContainerSnapshot())
+        {
+            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
+            final BlockEntity entity = level.getBlockEntity(pos);
+            final IItemHandler handler;
+            if (entity instanceof TileEntityRack rack)
+            {
+                if (rack.isEmpty() || !rack.hasItemStack(matches)) continue;
+                handler = rack.getInventory();
+            }
+            else if (entity instanceof ChestBlockEntity)
+            {
+                handler = CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+                if (handler == null) continue;
+            }
+            else continue;
+            for (int slot = 0, size = handler.getSlots(); slot < size; ++slot)
+            {
+                final ItemStack stack = handler.getStackInSlot(slot);
+                if (!stack.isEmpty() && matches.test(stack) && !keepScanning.test(stack, pos)) return;
             }
         }
-        return found;
     }
 
     @Override
@@ -147,11 +156,13 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
                         MessageUtils.format(COM_MINECOLONIES_COREMOD_WAREHOUSE_FULL).sendTo(getColony()).forAllPlayers();
                     }
                 }
-                return;
+                // Other stacks may still fit existing partial stacks in a warehouse without an empty slot.
+                continue;
             }
 
-            final int index = i;
-            com.minecolonies.fabric.capability.CapabilityHooks.getCapability(chest, ForgeCapabilities.ITEM_HANDLER, null).ifPresent(handler -> InventoryUtils.transferItemStackIntoNextBestSlotInItemHandler(inventoryCitizen, index, handler));
+            final IItemHandler target = chest instanceof TileEntityRack rack ? rack.getInventory()
+              : CapabilityHooks.getCapability(chest, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+            if (target != null) InventoryUtils.transferXOfItemStackIntoNextFreeSlotInItemHandler(inventoryCitizen, i, stack.getCount(), target);
         }
     }
 
@@ -160,101 +171,28 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
      * @param stack the stack to insert.
      * @return the matching rack.
      */
+    @Nullable
     public BlockEntity getRackForStack(final ItemStack stack)
     {
-        BlockEntity rack = getPositionOfChestWithItemStack(stack);
-        if (rack == null)
+        final var hut = getBuilding();
+        if (hut == null || level == null || stack.isEmpty()) return null;
+        TileEntityRack similar = null;
+        TileEntityRack emptiest = null;
+        int free = 0;
+        for (final BlockPos pos : hut.getContainerSnapshot())
         {
-            rack = getPositionOfChestWithSimilarItemStack(stack);
-            if (rack == null)
+            if (!WorldUtil.isBlockLoaded(level, pos) || !(level.getBlockEntity(pos) instanceof TileEntityRack rack)) continue;
+            final int slots = rack.getFreeSlots();
+            if (rack.hasItemStack(stack, 1, true)
+                  && (slots > 0 || InventoryUtils.canInsertAll(rack.getInventory(), stack))) return rack;
+            if (slots <= 0) continue;
+            if (similar == null && !rack.isEmpty() && rack.hasSimilarStack(stack)) similar = rack;
+            if (slots > free)
             {
-                rack = searchMostEmptyRack();
+                free = slots;
+                emptiest = rack;
             }
         }
-        return rack;
-    }
-
-    /**
-     * Search the right chest for an itemStack.
-     *
-     * @param stack the stack to dump.
-     * @return the tile entity of the chest
-     */
-    @Nullable
-    private BlockEntity getPositionOfChestWithItemStack(@NotNull final ItemStack stack)
-    {
-        for (@NotNull final BlockPos pos : getBuilding().getContainers())
-        {
-            if (WorldUtil.isBlockLoaded(level, pos))
-            {
-                final BlockEntity entity = getLevel().getBlockEntity(pos);
-                if (entity instanceof AbstractTileEntityRack)
-                {
-                    if (((AbstractTileEntityRack) entity).getFreeSlots() > 0 && ((AbstractTileEntityRack) entity).hasItemStack(stack, 1, true))
-                    {
-                        return entity;
-                    }
-                }
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Searches a chest with a similar item as the incoming stack.
-     *
-     * @param stack the stack.
-     * @return the entity of the chest.
-     */
-    @Nullable
-    private BlockEntity getPositionOfChestWithSimilarItemStack(final ItemStack stack)
-    {
-        for (@NotNull final BlockPos pos : getBuilding().getContainers())
-        {
-            if (WorldUtil.isBlockLoaded(level, pos))
-            {
-                final BlockEntity entity = getLevel().getBlockEntity(pos);
-                if (entity instanceof AbstractTileEntityRack)
-                {
-                    if (((AbstractTileEntityRack) entity).getFreeSlots() > 0 && ((AbstractTileEntityRack) entity).hasSimilarStack(stack))
-                    {
-                        return entity;
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Search for the chest with the least items in it.
-     *
-     * @return the tileEntity of this chest.
-     */
-    @Nullable
-    private BlockEntity searchMostEmptyRack()
-    {
-        int freeSlots = 0;
-        BlockEntity emptiestChest = null;
-        for (@NotNull final BlockPos pos : getBuilding().getContainers())
-        {
-            final BlockEntity entity = getLevel().getBlockEntity(pos);
-            if (entity instanceof TileEntityRack)
-            {
-                if (((AbstractTileEntityRack) entity).isEmpty())
-                {
-                    return entity;
-                }
-
-                final int tempFreeSlots = ((AbstractTileEntityRack) entity).getFreeSlots();
-                if (tempFreeSlots > freeSlots)
-                {
-                    freeSlots = tempFreeSlots;
-                    emptiestChest = entity;
-                }
-            }
-        }
-        return emptiestChest;
+        return similar != null ? similar : emptiest;
     }
 }

@@ -1,8 +1,11 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers.core;
 
-import com.google.common.collect.Lists;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.BiPredicate;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.colony.buildings.workerbuildings.IWareHouse;
 import com.google.common.reflect.TypeToken;
-import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.requestsystem.location.ILocation;
 import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
@@ -13,7 +16,6 @@ import com.minecolonies.api.colony.requestsystem.requestable.deliveryman.Deliver
 import com.minecolonies.api.colony.requestsystem.requester.IRequester;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.crafting.ItemStorage;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.constant.TranslationConstants;
@@ -110,25 +112,18 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
      */
     public boolean isRequestChainValid(@NotNull final IRequestManager manager, final IRequest<?> requestToCheck)
     {
-        if (isRequestFromSelf(requestToCheck))
+        if (isRequestFromSelf(requestToCheck)) return false;
+        if (!requestToCheck.hasParent()) return true;
+        final Set<IToken<?>> seen = new HashSet<>();
+        IRequest<?> cursor = requestToCheck;
+        while (cursor.hasParent())
         {
-            return false;
+            if (!seen.add(cursor.getId())) return false;
+            cursor = manager.getRequestForToken(cursor.getParent());
+            if (cursor == null) return true;
+            if (isRequestFromSelf(cursor)) return false;
         }
-
-        if (!requestToCheck.hasParent())
-        {
-            return true;
-        }
-
-        final IRequest<?> parentRequest = manager.getRequestForToken(requestToCheck.getParent());
-
-        //Should not happen but just to be sure.
-        if (parentRequest == null)
-        {
-            return true;
-        }
-
-        return isRequestChainValid(manager, parentRequest);
+        return true;
     }
 
     /*
@@ -139,51 +134,79 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
     @SuppressWarnings("squid:LeftCurlyBraceStartLineCheck")
     public List<IToken<?>> attemptResolveRequest(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IDeliverable> request)
     {
-        if (manager.getColony().getWorld().isClientSide)
+        if (!(manager.getColony() instanceof Colony colony) || colony.getWorld().isClientSide) return null;
+        final List<TileEntityWareHouse> warehouses = getWareHousesInColony(colony, request.getRequester().getLocation().getInDimensionLocation());
+        final IDeliverable requested = request.getRequest();
+        final int minimum = minimum(requested);
+        final int available = countAvailable(warehouses, requested, minimum, null);
+        if (available >= minimum) return List.of();
+        if (available == 0) return null;
+        return List.of(manager.createRequest(this, requested.copyWithCount(requested.getCount() - available)));
+    }
+
+    private static int minimum(final IDeliverable request)
+    {
+        return Math.max(1, Math.min(request.getMinimumCount(), request.getCount()));
+    }
+
+    protected static boolean hasStock(final List<TileEntityWareHouse> warehouses, final IDeliverable request)
+    {
+        final int need = minimum(request);
+        return countAvailable(warehouses, request, need, null) >= need;
+    }
+
+    /**
+     * Use the same reserve rule for resolver selection, assignment and creation of delivery orders.
+     * Each distinct item keeps its own reserve, even if it is split across racks or warehouses.
+     */
+    private static int countAvailable(final List<TileEntityWareHouse> warehouses, final IDeliverable request,
+      final int limit, @Nullable final List<Tuple<ItemStack, BlockPos>> orders)
+    {
+        final int keep = request instanceof INonExhaustiveDeliverable limited ? Math.max(0, limited.getLeftOver()) : 0;
+        final StockScan scan = new StockScan(limit, keep, orders);
+        for (final TileEntityWareHouse warehouse : warehouses)
         {
-            return Lists.newArrayList();
+            if (scan.remaining <= 0) break;
+            warehouse.visitMatching(request::matches, scan);
+        }
+        return limit - scan.remaining;
+    }
+
+    private static final class StockScan implements BiPredicate<ItemStack, BlockPos>
+    {
+        private final int keep;
+        private final Map<ItemStorage, Integer> reserved;
+        private final List<Tuple<ItemStack, BlockPos>> orders;
+        private int remaining;
+
+        private StockScan(final int limit, final int keep, @Nullable final List<Tuple<ItemStack, BlockPos>> orders)
+        {
+            remaining = limit;
+            this.keep = keep;
+            this.orders = orders;
+            reserved = keep > 0 ? new HashMap<>() : null;
         }
 
-        if (!(manager.getColony() instanceof Colony))
+        @Override
+        public boolean test(final ItemStack stack, final BlockPos position)
         {
-            return Lists.newArrayList();
-        }
-
-        final Colony colony = (Colony) manager.getColony();
-
-        final List<TileEntityWareHouse> wareHouses = getWareHousesInColony(colony, request.getRequester().getLocation().getInDimensionLocation());
-
-        final int totalRequested = request.getRequest().getCount();
-        int totalAvailable = 0;
-        if (request.getRequest() instanceof INonExhaustiveDeliverable)
-        {
-            totalAvailable -= ((INonExhaustiveDeliverable) request.getRequest()).getLeftOver();
-        }
-        for (final TileEntityWareHouse tile : wareHouses)
-        {
-            final List<Tuple<ItemStack, BlockPos>> inv = tile.getMatchingItemStacksInWarehouse(itemStack -> request.getRequest().matches(itemStack));
-            for (final Tuple<ItemStack, BlockPos> stack : inv)
+            int available = stack.getCount();
+            if (reserved != null)
             {
-                if (!stack.getA().isEmpty())
+                final ItemStorage key = new ItemStorage(stack);
+                final int alreadyKept = reserved.getOrDefault(key, 0);
+                final int hold = Math.min(available, keep - alreadyKept);
+                if (hold > 0)
                 {
-                    totalAvailable += stack.getA().getCount();
+                    reserved.put(key, alreadyKept + hold);
+                    available -= hold;
                 }
             }
+            final int count = Math.min(remaining, available);
+            if (count > 0 && orders != null) orders.add(new Tuple<>(stack.copyWithCount(count), position));
+            remaining -= count;
+            return remaining > 0;
         }
-
-        if (totalAvailable >= totalRequested || totalAvailable >= request.getRequest().getMinimumCount())
-        {
-            return Lists.newArrayList();
-        }
-
-        if (totalAvailable < 0)
-        {
-            totalAvailable = 0;
-        }
-
-        final int totalRemainingRequired = totalRequested - totalAvailable;
-        final IDeliverable remainingRequest = request.getRequest().copyWithCount(totalRemainingRequired);
-        return Lists.newArrayList(manager.createRequest(this, remainingRequest));
     }
 
     @Override
@@ -196,73 +219,25 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
     @Override
     public List<IRequest<?>> getFollowupRequestForCompletion(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IDeliverable> completedRequest)
     {
-        if (manager.getColony().getWorld().isClientSide)
+        if (!(manager.getColony() instanceof Colony colony) || colony.getWorld().isClientSide) return null;
+        final ILocation target = completedRequest.getRequester().getLocation();
+        final List<TileEntityWareHouse> warehouses = getWareHousesInColony(colony, target.getInDimensionLocation());
+        final List<Tuple<ItemStack, BlockPos>> orders = new ArrayList<>();
+        final IDeliverable requested = completedRequest.getRequest();
+        countAvailable(warehouses, requested, requested.getCount(), orders);
+        if (orders.isEmpty()) return null;
+
+        final List<IRequest<?>> deliveries = new ArrayList<>(orders.size());
+        for (final Tuple<ItemStack, BlockPos> order : orders)
         {
-            return null;
+            final ItemStack stack = order.getA();
+            completedRequest.addDelivery(stack);
+            final ILocation origin = manager.getFactoryController().getNewInstance(TypeConstants.ILOCATION, order.getB(), colony.getDimension());
+            final Delivery delivery = new Delivery(origin, target, stack, getDefaultDeliveryPriority(true));
+            final IToken<?> token = manager.createRequest(this, delivery);
+            deliveries.add(manager.getRequestForToken(token));
         }
-
-        final Colony colony = (Colony) manager.getColony();
-        final List<TileEntityWareHouse> wareHouses = getWareHousesInColony(colony, completedRequest.getRequester().getLocation().getInDimensionLocation());
-
-        List<IRequest<?>> deliveries = Lists.newArrayList();
-        int remainingCount = completedRequest.getRequest().getCount();
-
-        final Map<ItemStorage, Integer> storages = new HashMap<>();
-
-        final int keep = completedRequest.getRequest() instanceof INonExhaustiveDeliverable ? ((INonExhaustiveDeliverable) completedRequest.getRequest()).getLeftOver() : 0;
-
-        tileentities:
-        for (final TileEntityWareHouse wareHouse : wareHouses)
-        {
-            final List<Tuple<ItemStack, BlockPos>> targetStacks = wareHouse.getMatchingItemStacksInWarehouse(itemStack -> completedRequest.getRequest().matches(itemStack));
-            for (final Tuple<ItemStack, BlockPos> tuple : targetStacks)
-            {
-                if (ItemStackUtils.isEmpty(tuple.getA()))
-                {
-                    continue;
-                }
-
-                int leftOver = tuple.getA().getCount();
-                if (keep > 0)
-                {
-                    int kept = storages.getOrDefault(new ItemStorage(tuple.getA()), 0);
-                    if (kept < keep)
-                    {
-                        if (leftOver + kept <= keep)
-                        {
-                            storages.put(new ItemStorage(tuple.getA()), storages.getOrDefault(new ItemStorage(tuple.getA()), 0) + tuple.getA().getCount());
-                            continue;
-                        }
-                        int toKeep = (leftOver + kept) - keep;
-                        leftOver-=toKeep;
-                        storages.put(new ItemStorage(tuple.getA()), storages.getOrDefault(new ItemStorage(tuple.getA()), 0) + toKeep);
-                    }
-                }
-
-                int count = Math.min(remainingCount, leftOver);
-                final ItemStack matchingStack = tuple.getA().copy();
-                matchingStack.setCount(count);
-
-                completedRequest.addDelivery(matchingStack);
-
-                final ILocation itemStackLocation = manager.getFactoryController().getNewInstance(TypeConstants.ILOCATION, tuple.getB(), wareHouse.getLevel().dimension());
-
-                final Delivery delivery =
-                  new Delivery(itemStackLocation, completedRequest.getRequester().getLocation(), matchingStack, getDefaultDeliveryPriority(true));
-
-
-                final IToken<?> requestToken = manager.createRequest(this, delivery);
-                deliveries.add(manager.getRequestForToken(requestToken));
-                remainingCount -= count;
-
-                if (remainingCount <= 0)
-                {
-                    break tileentities;
-                }
-            }
-        }
-
-        return deliveries.isEmpty() ? null : deliveries;
+        return deliveries;
     }
 
     @Override
@@ -284,23 +259,17 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
      */
     protected static List<TileEntityWareHouse> getWareHousesInColony(final Colony colony, final BlockPos requesterPosition)
     {
-        final List<TileEntityWareHouse> wareHouses = new ArrayList<>();
-        for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
+        final List<TileEntityWareHouse> warehouses = new ArrayList<>();
+        for (final IWareHouse building : colony.getBuildingManager().getWareHouses())
         {
-            if (building instanceof BuildingWareHouse && building.getTileEntity() != null)
-            {
-                wareHouses.add((TileEntityWareHouse) building.getTileEntity());
-            }
+            if (WorldUtil.isBlockLoaded(colony.getWorld(), building.getPosition())
+                  && building.getTileEntity() instanceof TileEntityWareHouse tile && !tile.isRemoved()) warehouses.add(tile);
         }
-
-        wareHouses.sort((w1, w2) ->
+        if (warehouses.size() > 1)
         {
-            final double dist1 = w1.getPosition().distSqr(requesterPosition);
-            final double dist2 = w2.getPosition().distSqr(requesterPosition);
-            return Double.compare(dist1, dist2);
-        });
-
-        return wareHouses;
+            warehouses.sort((a, b) -> Double.compare(a.getPosition().distSqr(requesterPosition), b.getPosition().distSqr(requesterPosition)));
+        }
+        return warehouses;
     }
 
     @Override

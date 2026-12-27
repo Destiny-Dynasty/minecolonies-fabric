@@ -28,7 +28,18 @@ public final class SidedInvWrapper implements IItemHandlerModifiable
     @Override public ItemStack getStackInSlot(final int index) { return delegate.getStackInSlot(slot(index)); }
     @Override public int getSlotLimit(final int index) { return delegate.getSlotLimit(slot(index)); }
     @Override public void setStackInSlot(final int index, final ItemStack stack) { delegate.setStackInSlot(slot(index), stack); }
-    @Override public boolean isItemValid(final int index, final ItemStack stack) { return delegate.isItemValid(slot(index), stack); }
+    @Override
+    public boolean isItemValid(final int index, final ItemStack stack)
+    {
+        final int actual = slot(index);
+        return actual >= 0 && container.canPlaceItemThroughFace(actual, stack, side) && delegate.isItemValid(actual, stack);
+    }
+
+    /** The unsided wrapper already visits every physical slot of this container. */
+    public boolean isViewOf(final IItemHandler other)
+    {
+        return other instanceof InvWrapper wrapper && wrapper.container == container;
+    }
 
     @Override public ItemStack insertItem(final int index, final ItemStack stack, final boolean simulate)
     {

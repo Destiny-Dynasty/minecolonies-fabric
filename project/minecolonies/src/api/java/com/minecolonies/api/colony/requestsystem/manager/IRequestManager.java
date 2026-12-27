@@ -224,6 +224,12 @@ public interface IRequestManager extends INBTSerializable<CompoundTag>, ITickabl
      */
     void markDirty();
 
+    /** Check before rendering request graphs or UUIDs for diagnostic messages. */
+    default boolean isRequestLoggingEnabled()
+    {
+        return true;
+    }
+
     /**
      * Log a debug message.
      *

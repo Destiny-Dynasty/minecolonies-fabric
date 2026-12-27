@@ -44,6 +44,7 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
      * A list which contains the position of all containers which belong to the worker building.
      */
     protected final Set<BlockPos> containerList = new HashSet<>();
+    private List<BlockPos> containerSnapshot;
 
     /**
      * List of items the worker should keep. With the quantity and if he should keep it in the inventory as well.
@@ -80,7 +81,7 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
         for (int i = 0; i < containerTagList.size(); ++i)
         {
             final CompoundTag containerCompound = containerTagList.getCompound(i);
-            containerList.add(NbtUtils.readBlockPos(containerCompound));
+            addContainerPosition(NbtUtils.readBlockPos(containerCompound));
         }
         if (compound.contains(TAG_PRIO))
         {
@@ -127,21 +128,35 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
     @Override
     public void addContainerPosition(@NotNull final BlockPos pos)
     {
-        containerList.add(pos);
+        if (containerList.add(pos.immutable())) containerSnapshot = null;
     }
 
     @Override
     public void removeContainerPosition(final BlockPos pos)
     {
-        containerList.remove(pos);
+        if (containerList.remove(pos)) containerSnapshot = null;
     }
 
     @Override
     public List<BlockPos> getContainers()
     {
-        final List<BlockPos> list = new ArrayList<>(containerList);;
-        list.add(this.getPosition());
-        return list;
+        return new ArrayList<>(getContainerSnapshot());
+    }
+
+    @Override
+    public List<BlockPos> getContainerSnapshot()
+    {
+        if (containerSnapshot == null || !getPosition().equals(containerSnapshot.get(containerSnapshot.size() - 1)))
+        {
+            final List<BlockPos> positions = new ArrayList<>(containerList.size() + 1);
+            for (final BlockPos pos : containerList)
+            {
+                if (!pos.equals(getPosition())) positions.add(pos);
+            }
+            positions.add(getPosition().immutable());
+            containerSnapshot = List.copyOf(positions);
+        }
+        return containerSnapshot;
     }
 
     @Override

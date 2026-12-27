@@ -58,6 +58,12 @@ public interface IBuildingContainer extends ISchematicProvider, ICapabilityProvi
      */
     List<BlockPos> getContainers();
 
+    /** Stable positions for internal scans. Implementations may share the immutable list between calls. */
+    default List<BlockPos> getContainerSnapshot()
+    {
+        return List.copyOf(getContainers());
+    }
+
     /**
      * Register a blockState and position. We suppress this warning since this parameter will be used in child classes which override this method.
      *

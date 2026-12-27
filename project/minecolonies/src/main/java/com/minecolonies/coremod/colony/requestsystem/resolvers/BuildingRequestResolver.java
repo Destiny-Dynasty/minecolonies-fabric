@@ -207,7 +207,7 @@ public class BuildingRequestResolver extends AbstractBuildingDependentRequestRes
         // tile itself). Without this, a valid request can stay IN_PROGRESS
         // forever even though the building inventory scan sees the item.
         final var world = building.getColony().getWorld();
-        for (final BlockPos pos : building.getContainers())
+        for (final BlockPos pos : building.getContainerSnapshot())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {

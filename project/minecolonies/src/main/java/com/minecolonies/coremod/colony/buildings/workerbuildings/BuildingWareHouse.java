@@ -165,7 +165,7 @@ public class BuildingWareHouse extends AbstractBuilding implements IWareHouse
     {
         if (getFirstModuleOccurance(WarehouseModule.class).getStorageUpgrade() < MAX_STORAGE_UPGRADE)
         {
-            for (final BlockPos pos : getContainers())
+            for (final BlockPos pos : getContainerSnapshot())
             {
                 final BlockEntity entity = world.getBlockEntity(pos);
                 if (entity instanceof TileEntityRack && !(entity instanceof TileEntityColonyBuilding))

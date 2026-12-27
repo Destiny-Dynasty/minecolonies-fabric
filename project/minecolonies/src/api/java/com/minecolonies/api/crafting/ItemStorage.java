@@ -9,7 +9,6 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Predicate;
 
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
@@ -224,7 +223,7 @@ public class ItemStorage
     public int hashCode()
     {
         //Only use the stack itself for the has, equals will handle the broader attributes
-        return Objects.hash(stack.getItem());
+        return 31 + stack.getItem().hashCode();
     }
 
     @Override

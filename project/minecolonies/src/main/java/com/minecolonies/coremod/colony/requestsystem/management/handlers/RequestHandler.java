@@ -51,7 +51,7 @@ public class RequestHandler implements IRequestHandler
           .getNewInstance(TypeToken.of((Class<? extends IRequest<Request>>) RequestMappingHandler.getRequestableMappings()
             .get(request.getClass())), request, token, requester);
 
-        manager.log("Creating request for: " + request + ", token: " + token + " and output: " + constructedRequest);
+        if (manager.isRequestLoggingEnabled()) manager.log("Creating request for: " + request + ", token: " + token + " and output: " + constructedRequest);
 
         registerRequest(constructedRequest);
 
@@ -67,7 +67,7 @@ public class RequestHandler implements IRequestHandler
             throw new IllegalArgumentException("The given request is already known to this manager");
         }
 
-        manager.log("Registering request: " + request);
+        if (manager.isRequestLoggingEnabled()) manager.log("Registering request: " + request);
 
         manager.getRequestIdentitiesDataStore().getIdentities().put(request.getId(), request);
     }
@@ -125,7 +125,7 @@ public class RequestHandler implements IRequestHandler
         //Check if the request is registered
         getRequest(request.getId());
 
-        manager.log("Starting resolver assignment search for request: " + request);
+        if (manager.isRequestLoggingEnabled()) manager.log("Starting resolver assignment search for request: " + request);
 
         request.setState(new WrappedStaticStateRequestManager(manager), RequestState.ASSIGNING);
 
@@ -232,7 +232,7 @@ public class RequestHandler implements IRequestHandler
       @Nullable final List<IToken<?>> attemptResult)
     {
         //Successfully found a resolver. Registering
-        manager.log("Finished resolver assignment search for request: " + request + " successfully");
+        if (manager.isRequestLoggingEnabled()) manager.log("Finished resolver assignment search for request: " + request + " successfully");
 
         manager.getResolverHandler().addRequestToResolver(resolver, request);
         //TODO: Change this false to simulation.
@@ -434,7 +434,7 @@ public class RequestHandler implements IRequestHandler
     @Override
     public void onRequestCancelled(final IToken<?> token)
     {
-        final IRequest<?> request = manager.getRequestHandler().getRequest(token);
+        final IRequest<?> request = getRequestOrNull(token);
 
         if (request == null)
         {
@@ -456,25 +456,48 @@ public class RequestHandler implements IRequestHandler
     @Override
     public void onChildRequestCancelled(final IToken<?> token)
     {
-        final IRequest<?> request = manager.getRequestForToken(token);
-        final IRequest<?> parent = manager.getRequestForToken(request.getParent());
+        final IRequest<?> request = getRequestOrNull(token);
+        if (request == null) return;
+        final IRequest<?> parent = request.hasParent() ? getRequestOrNull(request.getParent()) : null;
+        if (parent == null || parent == request || !parent.getChildren().contains(token))
+        {
+            onRequestCancelledDirectly(token);
+            return;
+        }
         parent.resetDeliveries();
-        parent.getChildren().forEach(this::onRequestCancelledDirectly);
-        this.reassignRequest(parent, ImmutableList.of());
+        for (final IToken<?> child : parent.getChildren())
+        {
+            if (getRequestOrNull(child) == null) parent.removeChild(child);
+            else onRequestCancelledDirectly(child);
+        }
+        if (getRequestOrNull(parent.getId()) == parent && !parent.hasChildren()) reassignRequest(parent, ImmutableList.of());
     }
 
     @Override
     public void onRequestCancelledDirectly(final IToken<?> token)
     {
-        final IRequest<?> request = manager.getRequestForToken(token);
+        final IRequest<?> request = getRequestOrNull(token);
+        if (request == null) return;
+        cancelTree(request, request.hasChildren() ? new HashSet<>() : null);
+    }
+
+    private void cancelTree(final IRequest<?> request, @Nullable final Set<IToken<?>> visited)
+    {
+        final IToken<?> token = request.getId();
+        if (visited != null && !visited.add(token)) return;
         if (request.hasChildren())
         {
-            request.getChildren().forEach(this::onRequestCancelledDirectly);
+            for (final IToken<?> child : request.getChildren())
+            {
+                final IRequest<?> nested = getRequestOrNull(child);
+                if (nested != null && token.equals(nested.getParent())) cancelTree(nested, visited);
+                else request.removeChild(child);
+            }
         }
-
+        // Sibling and requester callbacks can remove requests while their original snapshot is being drained.
+        if (getRequestOrNull(token) != request) return;
         processDirectCancellationAndNotifyRequesterOf(request);
-
-        cleanRequestData(token);
+        if (getRequestOrNull(token) == request) cleanRequestData(token);
     }
 
     @Override
@@ -507,7 +530,8 @@ public class RequestHandler implements IRequestHandler
 
         if (request.hasParent())
         {
-            getRequest(request.getParent()).removeChild(request.getId());
+            final IRequest<?> parent = getRequestOrNull(request.getParent());
+            if (parent != null) parent.removeChild(request.getId());
         }
         request.setParent(null);
         request.setState(manager, RequestState.CANCELLED);
@@ -560,7 +584,7 @@ public class RequestHandler implements IRequestHandler
     @Override
     public void cleanRequestData(final IToken<?> token)
     {
-        manager.log("Removing " + token + " from the Manager as it has been completed and its package has been received by the requester.");
+        if (manager.isRequestLoggingEnabled()) manager.log("Removing " + token + " from the Manager as it has been completed and its package has been received by the requester.");
         getRequest(token);
 
         if (isAssigned(token))
@@ -597,12 +621,9 @@ public class RequestHandler implements IRequestHandler
     @Override
     public IRequest<?> getRequest(final IToken<?> token)
     {
-        if (!manager.getRequestIdentitiesDataStore().getIdentities().containsKey(token))
-        {
-            throw new IllegalArgumentException("The given token is not registered as a request to this manager");
-        }
-
-        return getRequestOrNull(token);
+        final IRequest<?> request = getRequestOrNull(token);
+        if (request == null) throw new IllegalArgumentException("The given token is not registered as a request to this manager");
+        return request;
     }
 
     /**
@@ -614,7 +635,7 @@ public class RequestHandler implements IRequestHandler
     @Override
     public IRequest<?> getRequestOrNull(final IToken<?> token)
     {
-        manager.log("Retrieving the request for: " + token);
+        if (manager.isRequestLoggingEnabled()) manager.log("Retrieving the request for: " + token);
 
         return manager.getRequestIdentitiesDataStore().getIdentities().get(token);
     }

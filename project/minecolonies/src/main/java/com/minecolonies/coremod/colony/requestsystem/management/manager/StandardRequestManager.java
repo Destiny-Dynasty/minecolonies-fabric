@@ -277,9 +277,9 @@ public class StandardRequestManager implements IStandardRequestManager
     @Override
     public IRequestResolver<?> getResolverForRequest(@NotNull final IToken<?> requestToken) throws IllegalArgumentException
     {
-        final IRequest<?> request = getRequestHandler().getRequest(requestToken);
-
-        return getResolverForToken(getResolverHandler().getResolverForRequest(request).getId());
+        final IRequestResolver<?> resolved = getResolverHandler().getResolverForRequest(requestToken);
+        if (resolved == null) throw new IllegalArgumentException("No resolver for request " + requestToken);
+        return resolved;
     }
 
     /**
@@ -294,7 +294,7 @@ public class StandardRequestManager implements IStandardRequestManager
     {
         final IRequest<?> request = getRequestHandler().getRequest(token);
 
-        log("Updating request state from:" + token + ". With original state: " + request.getState() + " to : " + state);
+        if (isRequestLoggingEnabled()) log("Updating request state from:" + token + ". With original state: " + request.getState() + " to : " + state);
 
         request.setState(new WrappedStaticStateRequestManager(this), state);
         markDirty();
@@ -302,27 +302,27 @@ public class StandardRequestManager implements IStandardRequestManager
         switch (request.getState())
         {
             case RESOLVED:
-                log("Request resolved: " + token + ". Determining followup requests...");
+                if (isRequestLoggingEnabled()) log("Request resolved: " + token + ". Determining followup requests...");
                 getRequestHandler().onRequestResolved(token);
                 return;
             case COMPLETED:
-                log("Request completed: " + token + ". Notifying parent and requester...");
+                if (isRequestLoggingEnabled()) log("Request completed: " + token + ". Notifying parent and requester...");
                 getRequestHandler().onRequestCompleted(token);
                 return;
             case OVERRULED:
-                log("Request overruled: " + token + ". Notifying parent, children and requester...");
+                if (isRequestLoggingEnabled()) log("Request overruled: " + token + ". Notifying parent, children and requester...");
                 getRequestHandler().onRequestOverruled(token);
                 return;
             case FAILED:
-                log("Request failed: " + token + ". Notifying parent, children and requester...");
+                if (isRequestLoggingEnabled()) log("Request failed: " + token + ". Notifying parent, children and requester...");
                 getRequestHandler().onRequestCancelled(token);
                 return;
             case CANCELLED:
-                log("Request cancelled: " + token + ". Notifying parent, children and requester...");
+                if (isRequestLoggingEnabled()) log("Request cancelled: " + token + ". Notifying parent, children and requester...");
                 getRequestHandler().onRequestCancelled(token);
                 return;
             case RECEIVED:
-                log("Request received: " + token + ". Removing from system...");
+                if (isRequestLoggingEnabled()) log("Request received: " + token + ". Removing from system...");
                 getRequestHandler().cleanRequestData(token);
                 return;
             default:
@@ -562,6 +562,12 @@ public class StandardRequestManager implements IStandardRequestManager
     }
     
     @Override
+    public boolean isRequestLoggingEnabled()
+    {
+        return enableLogging && logger.isDebugEnabled();
+    }
+
+    @Override
     public void log(final String message)
     {
         if (enableLogging)
@@ -573,8 +579,9 @@ public class StandardRequestManager implements IStandardRequestManager
     @Override
     public void tick()
     {
-        this.getRetryingRequestResolver().updateManager(this);
-        this.getRetryingRequestResolver().tick();
+        final IRetryingRequestResolver resolver = getRetryingRequestResolver();
+        resolver.updateManager(this);
+        resolver.tick();
     }
 
     @NotNull
