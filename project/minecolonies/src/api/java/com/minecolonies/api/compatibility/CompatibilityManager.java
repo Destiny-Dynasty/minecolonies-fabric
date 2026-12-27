@@ -128,12 +128,12 @@ public class CompatibilityManager implements ICompatibilityManager
     /**
      * Set of all possible diseases.
      */
-    private final Map<String, Disease> diseases = new HashMap<>();
+    private final Map<String, Disease> diseases = new LinkedHashMap<>();
 
     /**
-     * List of diseases including the random factor.
+     * Sum of weights. Large configured weights must not expand into millions of list entries.
      */
-    private final List<String> diseaseList = new ArrayList<>();
+    private long diseaseWeight;
 
     /**
      * List of lucky oreBlocks which get dropped by the miner.
@@ -202,7 +202,7 @@ public class CompatibilityManager implements ICompatibilityManager
         luckyOres.clear();
         recruitmentCostsWeights.clear();
         diseases.clear();
-        diseaseList.clear();
+        diseaseWeight = 0;
         freeBlocks.clear();
         freePositions.clear();
         monsters = ImmutableSet.of();
@@ -469,7 +469,14 @@ public class CompatibilityManager implements ICompatibilityManager
     @Override
     public String getRandomDisease()
     {
-        return diseaseList.get(random.nextInt(diseaseList.size()));
+        if (diseaseWeight == 0) return "";
+        long draw = random.nextLong(diseaseWeight);
+        for (final Disease disease : diseases.values())
+        {
+            draw -= disease.getRarity();
+            if (draw < 0) return disease.getName();
+        }
+        return "";
     }
 
     @Override
@@ -907,47 +914,31 @@ public class CompatibilityManager implements ICompatibilityManager
      */
     private void discoverDiseases()
     {
-        if (diseases.isEmpty())
+        if (!diseases.isEmpty()) return;
+        for (final String entry : MinecoloniesAPIProxy.getInstance().getConfig().getServer().diseases.get())
         {
-            for (final String disease : MinecoloniesAPIProxy.getInstance().getConfig().getServer().diseases.get())
+            final String[] split = entry.split(",", -1);
+            try
             {
-                final String[] split = disease.split(",");
-                if (split.length < 3)
+                final String name = split[0].trim();
+                if (split.length < 3 || name.isEmpty() || diseases.containsKey(name)) throw new IllegalArgumentException();
+                final int weight = Integer.parseInt(split[1].trim());
+                if (weight < 0) throw new IllegalArgumentException();
+                final List<ItemStack> cure = new ArrayList<>();
+                for (int i = 2; i < split.length; i++)
                 {
-                    Log.getLogger().warn("Wrongly configured disease: " + disease);
-                    continue;
+                    final ResourceLocation key = ResourceLocation.tryParse(split[i].trim());
+                    final Item item = key == null ? null : FabricRegistries.ITEMS.getValue(key);
+                    if (item == null || item == Items.AIR) throw new IllegalArgumentException();
+                    cure.add(new ItemStack(item));
                 }
-
-                try
-                {
-                    final String name = split[0];
-                    final int rarity = Integer.parseInt(split[1]);
-
-                    final List<ItemStack> cure = new ArrayList<>();
-
-                    for (int i = 2; i < split.length; i++)
-                    {
-                        final String[] theItem = split[i].split(":");
-                        final Item item = FabricRegistries.ITEMS.getValue(new ResourceLocation(theItem[0], theItem[1]));
-                        if (item == null || item == Items.AIR)
-                        {
-                            Log.getLogger().warn("Invalid cure item: " + disease);
-                            continue;
-                        }
-
-                        final ItemStack stack = new ItemStack(item, 1);
-                        cure.add(stack);
-                    }
-                    diseases.put(name, new Disease(name, rarity, cure));
-                    for (int i = 0; i < rarity; i++)
-                    {
-                        diseaseList.add(name);
-                    }
-                }
-                catch (final NumberFormatException e)
-                {
-                    Log.getLogger().warn("Wrongly configured disease: " + disease);
-                }
+                diseases.put(name, new Disease(name, weight, cure));
+                diseaseWeight += weight;
+            }
+            catch (final IllegalArgumentException ignored)
+            {
+                // Skipping only a bad ingredient would change the recipe or make an empty, uncurable disease.
+                Log.getLogger().warn("Ignoring invalid or duplicate disease definition: {}", entry);
             }
         }
         Log.getLogger().info("Finished discovering diseases");

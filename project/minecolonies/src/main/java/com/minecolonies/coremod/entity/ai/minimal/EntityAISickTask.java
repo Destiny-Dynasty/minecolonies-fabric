@@ -12,7 +12,6 @@ import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.TickingT
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.Disease;
-import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.SoundUtils;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingHospital;
@@ -23,13 +22,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BedBlock;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BedPart;
 
 import java.util.List;
 
@@ -37,10 +32,9 @@ import static com.minecolonies.api.util.constant.GuardConstants.BASIC_VOLUME;
 import static com.minecolonies.api.util.constant.TranslationConstants.NO_HOSPITAL;
 import static com.minecolonies.api.util.constant.TranslationConstants.WAITING_FOR_CURE;
 import static com.minecolonies.coremod.entity.ai.minimal.EntityAISickTask.DiseaseState.*;
-import static com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenDiseaseHandler.SEEK_DOCTOR_HEALTH;
 
 /**
- * The AI task for citizens to execute when they are supposed to eat.
+ * Routes sick and injured citizens to a hospital and applies complete treatments.
  */
 public class EntityAISickTask implements IStateAI
 {
@@ -74,23 +68,18 @@ public class EntityAISickTask implements IStateAI
      */
     private static final int GOING_TO_BED_ATTEMPTS = 20;
 
-    /**
-     * Citizen data.
-     */
-    private final ICitizenData citizenData;
+    // Travel retries and actual treatment progress are separate clocks.
+    private int travelAttempts;
+    private int waitingTicks;
+    private Disease treatment;
 
     /**
-     * The waiting ticks.
-     */
-    private int waitingTicks = 0;
-
-    /**
-     * The bed the citizen is sleeping in.
+     * Bed the citizen is walking towards.
      */
     private BlockPos usedBed;
 
     /**
-     * The different types of AIStates related to eating.
+     * The different types of AIStates related to treatment.
      */
     public enum DiseaseState implements IState
     {
@@ -123,10 +112,8 @@ public class EntityAISickTask implements IStateAI
     {
         super();
         this.citizen = citizen;
-        this.citizenData = citizen.getCitizenData();
 
         citizen.getCitizenAI().addTransition(new TickingTransition<>(CitizenAIState.SICK, this::isSick, () -> CHECK_FOR_CURE, 20));
-        citizen.getCitizenAI().addTransition(new TickingTransition<>(CHECK_FOR_CURE, () -> true, this::checkForCure, 20));
         citizen.getCitizenAI().addTransition(new TickingTransition<>(WANDER, () -> true, this::wander, 200));
 
         citizen.getCitizenAI().addTransition(new TickingTransition<>(CHECK_FOR_CURE, () -> true, this::checkForCure, 20));
@@ -166,68 +153,28 @@ public class EntityAISickTask implements IStateAI
      *
      * @return the next state to go to.
      */
-    private DiseaseState findEmptyBed()
+    private IState findEmptyBed()
     {
-        // Finding bed
-        if (usedBed == null && citizen.getCitizenData() != null)
+        final BuildingHospital hospital = destination();
+        if (hospital == null) return SEARCH_HOSPITAL;
+        if (citizen.getCitizenSleepHandler().isAsleep()) return WAIT_FOR_CURE;
+        if (usedBed == null || !hospital.canUseBed(usedBed))
         {
-            this.usedBed = citizen.getCitizenData().getBedPos();
-            if (citizen.getCitizenData().getBedPos().equals(BlockPos.ZERO))
-            {
-                this.usedBed = null;
-            }
+            usedBed = hospital.findFreeBed();
+            travelAttempts = 0;
+            if (usedBed == null) return WAIT_FOR_CURE;
         }
-
-        final BlockPos hospitalPos = citizen.getCitizenColonyHandler().getColony().getBuildingManager().getBestBuilding(citizen, BuildingHospital.class);
-        final IColony colony = citizen.getCitizenColonyHandler().getColony();
-        final IBuilding hospital = colony.getBuildingManager().getBuilding(hospitalPos);
-
-        if (hospital instanceof BuildingHospital)
+        if (citizen.isWorkerAtSiteWithMove(usedBed, MIN_DIST_TO_HOSPITAL))
         {
-            if (usedBed != null && !((BuildingHospital) hospital).getBedList().contains(usedBed))
-            {
-                usedBed = null;
-            }
-
-            if (usedBed == null)
-            {
-                for (final BlockPos pos : ((BuildingHospital) hospital).getBedList())
-                {
-                    final Level world = citizen.level();
-                    BlockState state = world.getBlockState(pos);
-                    if (state.is(BlockTags.BEDS)
-                          && !state.getValue(BedBlock.OCCUPIED)
-                          && state.getValue(BedBlock.PART).equals(BedPart.HEAD)
-                          && world.isEmptyBlock(pos.above()))
-                    {
-                        citizen.getCitizenDiseaseHandler().setSleepsAtHospital();
-                        usedBed = pos;
-                        ((BuildingHospital) hospital).registerPatient(usedBed, citizen.getCivilianID());
-                        return FIND_EMPTY_BED;
-                    }
-                }
-
-                if (usedBed == null)
-                {
-                    return WAIT_FOR_CURE;
-                }
-            }
-
-            if (citizen.isWorkerAtSiteWithMove(usedBed, 3))
-            {
-                waitingTicks++;
-                if (!citizen.getCitizenSleepHandler().trySleep(usedBed))
-                {
-                    ((BuildingHospital) hospital).registerPatient(usedBed, 0);
-                    citizen.getCitizenData().setBedPos(BlockPos.ZERO);
-                    usedBed = null;
-                }
-            }
+            hospital.tryAdmit(usedBed, citizen);
+            usedBed = null;
+            travelAttempts = 0;
+            return WAIT_FOR_CURE;
         }
-
-        if (waitingTicks > GOING_TO_BED_ATTEMPTS)
+        if (++travelAttempts >= GOING_TO_BED_ATTEMPTS)
         {
-            waitingTicks = 0;
+            usedBed = null;
+            travelAttempts = 0;
             return WAIT_FOR_CURE;
         }
         return FIND_EMPTY_BED;
@@ -240,15 +187,19 @@ public class EntityAISickTask implements IStateAI
      */
     private IState applyCure()
     {
-        if (checkForCure() != APPLY_CURE)
+        final IState next = checkForCure();
+        if (next != APPLY_CURE) return next;
+        final List<ItemStack> list = treatment.getCure();
+        final ItemStack ingredient = list.get(citizen.getRandom().nextInt(list.size()));
+        final var inventory = citizen.getInventoryCitizen();
+        for (int slot = 0; slot < inventory.getSlots(); ++slot)
         {
-            return CHECK_FOR_CURE;
+            if (ItemStack.isSameItem(inventory.getStackInSlot(slot), ingredient))
+            {
+                citizen.getCitizenItemHandler().setMainHeldItem(slot);
+                break;
+            }
         }
-
-        final List<ItemStack> list = IColonyManager.getInstance().getCompatibilityManager().getDisease(citizen.getCitizenDiseaseHandler().getDisease()).getCure();
-        citizen.setItemInHand(InteractionHand.MAIN_HAND, list.get(citizen.getRandom().nextInt(list.size())));
-
-
         citizen.swing(InteractionHand.MAIN_HAND);
         citizen.playSound(SoundEvents.NOTE_BLOCK_HARP.value(), (float) BASIC_VOLUME, (float) SoundUtils.getRandomPentatonic(citizen.getRandom()));
         Network.getNetwork().sendToTrackingEntity(
@@ -264,6 +215,7 @@ public class EntityAISickTask implements IStateAI
             return APPLY_CURE;
         }
 
+        if (!treatment.consumeCure(citizen.getInventoryCitizen())) return CHECK_FOR_CURE;
         cure();
         return CitizenAIState.IDLE;
     }
@@ -273,29 +225,6 @@ public class EntityAISickTask implements IStateAI
      */
     private void cure()
     {
-        final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(citizen.getCitizenDiseaseHandler().getDisease());
-        if (disease != null)
-        {
-            for (final ItemStack cure : disease.getCure())
-            {
-                final int slot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(citizen, stack -> ItemStack.isSameItem(cure, stack));
-                if (slot != -1)
-                {
-                    citizenData.getInventory().extractItem(slot, 1, false);
-                }
-            }
-        }
-
-        if (usedBed != null)
-        {
-            final BlockPos hospitalPos = citizen.getCitizenColonyHandler().getColony().getBuildingManager().getBestBuilding(citizen, BuildingHospital.class);
-            final IColony colony = citizen.getCitizenColonyHandler().getColony();
-            final IBuilding hospital = colony.getBuildingManager().getBuilding(hospitalPos);
-            ((BuildingHospital) hospital).registerPatient(usedBed, 0);
-            usedBed = null;
-            citizen.getCitizenData().setBedPos(BlockPos.ZERO);
-        }
-        citizen.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
         citizen.getCitizenDiseaseHandler().cure();
         citizen.setHealth(citizen.getMaxHealth());
         reset();
@@ -308,55 +237,44 @@ public class EntityAISickTask implements IStateAI
      */
     private IState waitForCure()
     {
-        final IColony colony = citizenData.getColony();
-        placeToPath = colony.getBuildingManager().getBestBuilding(citizen, BuildingHospital.class);
-
-        if (placeToPath == null)
+        final IState state = checkForCure();
+        if (state != GO_TO_HUT) return state;
+        final BuildingHospital hospital = destination();
+        if (hospital == null)
         {
+            if (citizen.getCitizenSleepHandler().isAsleep()) citizen.getCitizenSleepHandler().onWakeUp();
             return SEARCH_HOSPITAL;
         }
-
-        final IState state = checkForCure();
-        if (state == APPLY_CURE)
+        if (citizen.getCitizenSleepHandler().isAsleep())
         {
-            return APPLY_CURE;
+            final BlockPos bed = citizen.getCitizenSleepHandler().getBedLocation();
+            if (!hospital.ownsBed(bed, citizen.getCivilianID()) || !citizen.level().hasChunkAt(bed)
+                  || !(citizen.level().getBlockState(bed).getBlock() instanceof BedBlock)
+                  || citizen.blockPosition().distSqr(bed) > 5)
+            {
+                citizen.getCitizenSleepHandler().onWakeUp();
+            }
+            else if (!citizen.getCitizenDiseaseHandler().sleepsAtHospital())
+            {
+                citizen.getCitizenDiseaseHandler().setSleepsAtHospital();
+            }
         }
-        else if (state == CitizenAIState.IDLE)
-        {
-            reset();
-            return CitizenAIState.IDLE;
-        }
-
+        if (!citizen.getCitizenSleepHandler().isAsleep()
+              && BlockPosUtil.getDistance2D(placeToPath, citizen.blockPosition()) > MINIMUM_DISTANCE_TO_HOSPITAL) return GO_TO_HOSPITAL;
+        // A spontaneous recovery must never take a partial recipe from the patient.
         if (citizen.getRandom().nextInt(10000) < CHANCE_FOR_RANDOM_CURE)
         {
             cure();
             return CitizenAIState.IDLE;
         }
+        return citizen.getCitizenSleepHandler().isAsleep() ? WAIT_FOR_CURE : FIND_EMPTY_BED;
+    }
 
-        if (citizen.getCitizenSleepHandler().isAsleep())
-        {
-            final BlockPos hospital = colony.getBuildingManager().getBestBuilding(citizen, BuildingHospital.class);
-            if (hospital != null)
-            {
-                final IBuilding building = colony.getBuildingManager().getBuilding(hospital);
-                if (building instanceof BuildingHospital && !((BuildingHospital) building).getBedList().contains(citizen.getCitizenSleepHandler().getBedLocation()))
-                {
-                    citizen.getCitizenSleepHandler().onWakeUp();
-                }
-            }
-        }
-
-        if (!citizen.getCitizenSleepHandler().isAsleep() && BlockPosUtil.getDistance2D(placeToPath, citizen.blockPosition()) > MINIMUM_DISTANCE_TO_HOSPITAL)
-        {
-            return GO_TO_HOSPITAL;
-        }
-
-        if (!citizen.getCitizenSleepHandler().isAsleep())
-        {
-            return FIND_EMPTY_BED;
-        }
-
-        return WAIT_FOR_CURE;
+    private BuildingHospital destination()
+    {
+        if (placeToPath == null) return null;
+        final IBuilding building = citizen.getCitizenData().getColony().getBuildingManager().getBuilding(placeToPath);
+        return building instanceof BuildingHospital hospital && hospital.getBuildingLevel() > 0 ? hospital : null;
     }
 
     /**
@@ -366,14 +284,12 @@ public class EntityAISickTask implements IStateAI
      */
     private IState goToHut()
     {
-        final IBuilding buildingWorker = citizenData.getWorkBuilding();
-        if (buildingWorker == null)
+        final IBuilding work = citizen.getCitizenData().getWorkBuilding();
+        if (work == null || citizen.getCitizenSleepHandler().isAsleep()
+              || citizen.isWorkerAtSiteWithMove(work.getPosition(), MIN_DIST_TO_HUT)
+              || ++travelAttempts >= GOING_TO_BED_ATTEMPTS)
         {
-            return SEARCH_HOSPITAL;
-        }
-
-        if (citizen.getCitizenSleepHandler().isAsleep() || citizen.isWorkerAtSiteWithMove(buildingWorker.getPosition(), MIN_DIST_TO_HUT))
-        {
+            travelAttempts = 0;
             return SEARCH_HOSPITAL;
         }
         return GO_TO_HUT;
@@ -386,16 +302,12 @@ public class EntityAISickTask implements IStateAI
      */
     private IState goToHospital()
     {
-        if (placeToPath == null)
-        {
-            return SEARCH_HOSPITAL;
-        }
-
-        if (citizen.getCitizenSleepHandler().isAsleep() || (citizen.getNavigation().isDone() && citizen.isWorkerAtSiteWithMove(placeToPath, MIN_DIST_TO_HOSPITAL)))
-        {
-            return WAIT_FOR_CURE;
-        }
-        return SEARCH_HOSPITAL;
+        if (destination() == null) return SEARCH_HOSPITAL;
+        final IState state = checkForCure();
+        if (state != GO_TO_HUT) return state;
+        if (citizen.getCitizenSleepHandler().isAsleep() || citizen.isWorkerAtSiteWithMove(placeToPath, MIN_DIST_TO_HOSPITAL)) return WAIT_FOR_CURE;
+        // Re-evaluate distant or unreachable hospitals occasionally, not on every step.
+        return ++travelAttempts >= GOING_TO_BED_ATTEMPTS * 3 ? SEARCH_HOSPITAL : GO_TO_HOSPITAL;
     }
 
     /**
@@ -405,31 +317,40 @@ public class EntityAISickTask implements IStateAI
      */
     private IState searchHospital()
     {
-        final IColony colony = citizenData.getColony();
-        placeToPath = colony.getBuildingManager().getBestBuilding(citizen, BuildingHospital.class);
-
-        if (placeToPath == null)
+        travelAttempts = 0;
+        usedBed = null;
+        final ICitizenData data = citizen.getCitizenData();
+        final IColony colony = data.getColony();
+        placeToPath = null;
+        if (citizen.getCitizenSleepHandler().isAsleep())
         {
-            final String id = citizen.getCitizenDiseaseHandler().getDisease();
-            if (id.isEmpty())
+            final BlockPos bed = citizen.getCitizenSleepHandler().getBedLocation();
+            for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
             {
-                return CitizenAIState.IDLE;
+                if (building instanceof BuildingHospital hospital && hospital.getBuildingLevel() > 0 && hospital.ownsBed(bed, citizen.getCivilianID()))
+                {
+                    placeToPath = hospital.getPosition();
+                    citizen.getCitizenDiseaseHandler().setSleepsAtHospital();
+                    return WAIT_FOR_CURE;
+                }
             }
-            final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(id);
-            citizenData.triggerInteraction(new StandardInteraction(Component.translatable(NO_HOSPITAL, disease.getName(), disease.getCureString()),
-              Component.translatable(NO_HOSPITAL),
-              ChatPriority.BLOCKING));
-            return WANDER;
+            citizen.getCitizenSleepHandler().onWakeUp();
         }
-        else if (!citizen.getCitizenDiseaseHandler().getDisease().isEmpty())
+        placeToPath = colony.getBuildingManager().getBestBuilding(citizen, BuildingHospital.class);
+        final String id = citizen.getCitizenDiseaseHandler().getDisease();
+        if (!id.isEmpty())
         {
-            final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(citizen.getCitizenDiseaseHandler().getDisease());
-            citizenData.triggerInteraction(new StandardInteraction(Component.translatable(WAITING_FOR_CURE, disease.getName(), disease.getCureString()),
-              Component.translatable(WAITING_FOR_CURE),
-              ChatPriority.BLOCKING));
+            final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(id);
+            if (disease == null) return CHECK_FOR_CURE;
+            final String key = placeToPath == null ? NO_HOSPITAL : WAITING_FOR_CURE;
+            final Component prompt = Component.translatable(key, disease.getName(), disease.getCureString());
+            if (!data.hasInteraction(prompt))
+            {
+                data.triggerInteraction(new StandardInteraction(prompt, Component.translatable(key), ChatPriority.BLOCKING));
+            }
         }
-
-        return GO_TO_HOSPITAL;
+        if (placeToPath != null) return GO_TO_HOSPITAL;
+        return id.isEmpty() ? CitizenAIState.IDLE : WANDER;
     }
 
     /**
@@ -439,32 +360,35 @@ public class EntityAISickTask implements IStateAI
      */
     private IState checkForCure()
     {
-        final String id = citizen.getCitizenDiseaseHandler().getDisease();
+        final var handler = citizen.getCitizenDiseaseHandler();
+        final String id = handler.getDisease();
         if (id.isEmpty())
         {
-            if (citizen.getHealth() > SEEK_DOCTOR_HEALTH)
-            {
-                reset();
-                return CitizenAIState.IDLE;
-            }
-            return GO_TO_HUT;
+            if (handler.isHurt()) return GO_TO_HUT;
+            if (handler.sleepsAtHospital()) citizen.getCitizenSleepHandler().onWakeUp();
+            reset();
+            return CitizenAIState.IDLE;
         }
         final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(id);
-        for (final ItemStack cure : disease.getCure())
+        if (disease == null)
         {
-            final int slot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(citizen, stack -> ItemStack.isSameItem(cure, stack));
-            if (slot == -1)
-            {
-                if (citizen.getCitizenDiseaseHandler().isSick())
-                {
-                    return GO_TO_HUT;
-                }
-
-                reset();
-                return CitizenAIState.IDLE;
-            }
+            handler.cure();
+            reset();
+            return CitizenAIState.IDLE;
         }
-        return APPLY_CURE;
+        if (disease.hasCure(citizen.getInventoryCitizen()))
+        {
+            if (treatment != disease) waitingTicks = 0;
+            treatment = disease;
+            return APPLY_CURE;
+        }
+        if (treatment != null)
+        {
+            treatment = null;
+            waitingTicks = 0;
+            citizen.getCitizenItemHandler().setMainHeldItem(-1);
+        }
+        return GO_TO_HUT;
     }
 
     /**
@@ -473,9 +397,11 @@ public class EntityAISickTask implements IStateAI
     private void reset()
     {
         waitingTicks = 0;
-        citizen.releaseUsingItem();
+        travelAttempts = 0;
+        treatment = null;
+        usedBed = null;
         citizen.stopUsingItem();
-        citizen.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        citizen.getCitizenItemHandler().setMainHeldItem(-1);
         placeToPath = null;
     }
 

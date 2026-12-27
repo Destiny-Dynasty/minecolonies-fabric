@@ -1,5 +1,13 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.entity.ai.citizen.healer.Patient;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.effect.MobEffectInstance;
+import com.minecolonies.api.util.constant.CitizenConstants;
+import com.minecolonies.coremod.entity.ai.citizen.healer.EntityAIWorkHealer;
+import com.minecolonies.api.util.Disease;
+import com.minecolonies.coremod.colony.jobs.JobHealer;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingHospital;
 import net.minecraft.world.entity.ExperienceOrb;
 import com.minecolonies.coremod.util.ExperienceUtils;
 import com.minecolonies.coremod.colony.jobs.JobChickenHerder;
@@ -1823,6 +1831,158 @@ public final class MineColoniesGameTests implements FabricGameTest
     }
 
     private record AssignedBuilder(IColony colony, BuildingBuilder builder, ICitizenData citizen, JobBuilder job) {}
+
+    private record Ward(BuildingHospital hospital, EntityCitizen doctor, EntityCitizen patient, BlockPos bed) {}
+
+    private Ward setupWard(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var level = helper.getLevel();
+        final BlockPos pos = helper.absolutePos(new BlockPos(6, 1, 2));
+        level.setBlockAndUpdate(pos, ModBlocks.blockHutHospital.defaultBlockState());
+        final TileEntityColonyBuilding hut = (TileEntityColonyBuilding) level.getBlockEntity(pos);
+        hut.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        hut.setBlueprintPath("fundamentals/hospital1.blueprint");
+        hut.setSchematicName("hospital1");
+        final var hospital = (BuildingHospital) setup.colony().getBuildingManager().addNewBuilding(hut, level);
+        hospital.setCorners(pos.offset(-2, -1, -2), pos.offset(2, 3, 2));
+        final BlockPos bed = pos.east();
+        final var head = Blocks.RED_BED.defaultBlockState().setValue(BedBlock.FACING, Direction.NORTH).setValue(BedBlock.PART, BedPart.HEAD);
+        level.setBlock(bed, head, 2);
+        level.setBlock(bed.south(), head.setValue(BedBlock.PART, BedPart.FOOT), 2);
+        hospital.registerBlockPosition(head, bed.mutable(), level);
+        final var staff = setup.citizen();
+        setup.builder().getFirstModuleOccurance(WorkerBuildingModule.class).removeCitizen(staff);
+        helper.assertTrue(hospital.getFirstModuleOccurance(WorkerBuildingModule.class).assignCitizen(staff), "Healer could not be hired");
+        final var doctor = (EntityCitizen) staff.getEntity().orElseThrow();
+        doctor.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 1.5);
+        final var data = setup.colony().getCitizenManager().spawnOrCreateCitizen(null, level, pos.west());
+        final var patient = (EntityCitizen) data.getEntity().orElseThrow();
+        patient.setPos(pos.getX() - 0.5, pos.getY(), pos.getZ() - 0.5);
+        for (final var citizen : List.of(doctor, patient))
+        {
+            citizen.getCitizenData().setSaturation(10);
+            final var inventory = citizen.getInventoryCitizen();
+            for (int slot = 0; slot < inventory.getSlots(); ++slot) inventory.setStackInSlot(slot, ItemStack.EMPTY);
+        }
+        final CompoundTag infection = new CompoundTag();
+        infection.putString(CitizenConstants.TAG_DISEASE, "Influenza");
+        patient.getCitizenDiseaseHandler().read(infection);
+        helper.assertTrue(patient.getCitizenDiseaseHandler().isSick(), "Missing configured influenza");
+        return new Ward(hospital, doctor, patient, bed);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_admission", setupTicks = 4, timeoutTicks = 200)
+    public void hospitalDischargesOnlyItsOwnPatient(final GameTestHelper helper)
+    {
+        final var ward = setupWard(helper);
+        final var hospital = ward.hospital();
+        final var patient = ward.patient();
+        final var bed = ward.bed();
+        final var level = helper.getLevel();
+        helper.assertTrue(bed.equals(hospital.findFreeBed()) && hospital.tryAdmit(bed, patient), "Patient failed to sleep in the available bed");
+        helper.assertTrue(hospital.findFreeBed() == null && !hospital.tryAdmit(bed, ward.doctor()), "Occupied bed was reassigned");
+        final var handler = patient.getCitizenDiseaseHandler();
+        final CompoundTag saved = new CompoundTag();
+        handler.write(saved);
+        handler.read(saved);
+        hospital.onWakeUp();
+        helper.assertTrue(handler.sleepsAtHospital() && hospital.ownsBed(bed, patient.getCivilianID())
+              && level.getBlockState(bed.south()).getValue(BedBlock.OCCUPIED), "Lost occupied bed after reload");
+        handler.cure();
+        helper.assertTrue(!patient.isSleeping() && !handler.sleepsAtHospital() && !handler.isSick() && bed.equals(hospital.findFreeBed())
+              && patient.getCitizenData().getBedPos().equals(BlockPos.ZERO), "Healing did not free both halves and wake the patient");
+        handler.write(saved);
+        helper.assertTrue(saved.getInt(CitizenConstants.TAG_IMMUNITY) > 0, "Recovery did not grant immunity");
+        hospital.registerPatient(bed, Integer.MAX_VALUE);
+        hospital.onWakeUp();
+        helper.assertTrue(bed.equals(hospital.findFreeBed()), "Orphaned patient owns this bed");
+        level.setBlockAndUpdate(bed, level.getBlockState(bed).setValue(BedBlock.OCCUPIED, true));
+        hospital.onWakeUp();
+        helper.assertTrue(hospital.findFreeBed() == null && level.getBlockState(bed).getValue(BedBlock.OCCUPIED), "Hospital freed someone else's bed");
+        level.setBlockAndUpdate(bed, Blocks.AIR.defaultBlockState());
+        hospital.onWakeUp();
+        helper.assertTrue(!hospital.getBedList().contains(bed), "Hospital retained a missing bed");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_medicine", setupTicks = 4, timeoutTicks = 200)
+    public void treatmentsConsumeOnlyCompleteDoses(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var entity = (EntityCitizen) setup.citizen().getEntity().orElseThrow();
+        final var inventory = entity.getInventoryCitizen();
+        for (int slot = 0; slot < inventory.getSlots(); ++slot) inventory.setStackInSlot(slot, ItemStack.EMPTY);
+        final var disease = new Disease("test", 1, List.of(new ItemStack(Items.POTATO), new ItemStack(Items.CARROT),
+          new ItemStack(Items.POTATO, 2)));
+        inventory.setStackInSlot(0, new ItemStack(Items.POTATO, 2));
+        inventory.setStackInSlot(1, new ItemStack(Items.CARROT, 2));
+        helper.assertTrue(!disease.consumeCure(inventory) && inventory.getStackInSlot(0).getCount() == 2
+            && inventory.getStackInSlot(1).getCount() == 2, "Partial cure was accepted or charged");
+        inventory.setStackInSlot(2, new ItemStack(Items.POTATO, 3));
+        helper.assertTrue(disease.consumeCure(inventory) && inventory.getStackInSlot(0).isEmpty()
+            && inventory.getStackInSlot(1).getCount() == 1 && inventory.getStackInSlot(2).getCount() == 2, "Wrong dose across separated stacks");
+        setup.citizen().setSaturation(10);
+        entity.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, 600, 2));
+        try
+        {
+            final var check = EntityCitizen.class.getDeclaredMethod("updateSaturation");
+            check.setAccessible(true);
+            check.invoke(entity);
+        }
+        catch (final ReflectiveOperationException exception)
+        {
+            throw new AssertionError(exception);
+        }
+        helper.assertTrue(entity.hasEffect(MobEffects.MOVEMENT_SLOWDOWN) && entity.getEffect(MobEffects.MOVEMENT_SLOWDOWN).getAmplifier() == 2,
+          "Fed citizen lost externally applied slowness");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_healer", setupTicks = 4, timeoutTicks = 240)
+    public void healerChecksDeliveryAndPatientFinishesTreatment(final GameTestHelper helper)
+    {
+        final var ward = setupWard(helper);
+        final var patient = ward.patient();
+        final var destination = patient.getInventoryCitizen();
+        final var staff = ward.doctor().getInventoryCitizen();
+        staff.setStackInSlot(0, new ItemStack(Items.POTATO, 3));
+        staff.setStackInSlot(1, new ItemStack(Items.CARROT, 2));
+        destination.setStackInSlot(0, new ItemStack(Items.CARROT));
+        for (int i = 1; i < destination.getSlots(); ++i) destination.setStackInSlot(i, new ItemStack(Items.STONE, 64));
+        final var ai = ward.doctor().getCitizenData().getJob(JobHealer.class).getWorkerAI();
+        final var hospital = ward.hospital();
+        try
+        {
+            final var decide = EntityAIWorkHealer.class.getDeclaredMethod("decide");
+            decide.setAccessible(true);
+            decide.invoke(ai);
+            helper.assertTrue(hospital.getPatients().size() == 1, "Doctor did not identify a sick patient");
+            final var file = hospital.getPatients().get(0);
+            final var cure = EntityAIWorkHealer.class.getDeclaredMethod("cure");
+            cure.setAccessible(true);
+            cure.invoke(ai);
+            helper.assertTrue(staff.getStackInSlot(0).getCount() == 3 && file.getState() != Patient.PatientState.TREATED,
+              "Doctor counted a refused delivery");
+            destination.setStackInSlot(1, ItemStack.EMPTY);
+            cure.invoke(ai);
+            helper.assertTrue(staff.getStackInSlot(0).getCount() == 2 && staff.getStackInSlot(1).getCount() == 2
+                && destination.getStackInSlot(1).is(Items.POTATO) && file.getState() == Patient.PatientState.TREATED, "Doctor did not supply only the missing dose");
+        }
+        catch (final ReflectiveOperationException exception)
+        {
+            throw new AssertionError(exception);
+        }
+        helper.runAfterDelay(100, () -> {
+            for (int i = 0; i < 2200 && patient.getCitizenDiseaseHandler().isSick(); ++i) patient.getCitizenAI().tick();
+            helper.assertTrue(!patient.getCitizenDiseaseHandler().isSick() && destination.getStackInSlot(0).isEmpty()
+                && destination.getStackInSlot(1).isEmpty(), "Patient did not complete treatment, state=" + patient.getCitizenAI().getState());
+            final var recovery = new CompoundTag();
+            patient.getCitizenDiseaseHandler().write(recovery);
+            helper.assertTrue(recovery.getInt(CitizenConstants.TAG_IMMUNITY) > 0, "Awake patient lost immunity");
+            helper.succeed();
+        });
+    }
 
     private AssignedBuilder setupAssignedBuilder(final GameTestHelper helper)
     {

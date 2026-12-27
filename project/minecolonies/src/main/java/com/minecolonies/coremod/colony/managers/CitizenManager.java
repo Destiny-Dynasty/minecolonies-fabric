@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingHospital;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.ICitizenData;
@@ -384,6 +385,7 @@ public class CitizenManager implements ICitizenManager
         invalidateMembers();
         for (@NotNull final IBuilding building : colony.getBuildingManager().getBuildings().values())
         {
+            if (building instanceof BuildingHospital hospital) hospital.discharge(citizen.getId());
             for (final AbstractAssignedCitizenModule assignedCitizenModule : building.getModuleSnapshot(AbstractAssignedCitizenModule.class))
             {
                 assignedCitizenModule.removeCitizen((ICitizenData) citizen);

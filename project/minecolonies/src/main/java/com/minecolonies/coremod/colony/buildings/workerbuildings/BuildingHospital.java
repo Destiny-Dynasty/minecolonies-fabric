@@ -1,30 +1,20 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
 import com.google.common.collect.ImmutableList;
-import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyView;
-import com.minecolonies.api.colony.jobs.IJob;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
-import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.Disease;
 import com.minecolonies.api.util.constant.NbtTagConstants;
-import com.minecolonies.coremod.client.gui.huts.WindowHutWorkerModulePlaceholder;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
-import com.minecolonies.coremod.colony.buildings.views.AbstractBuildingView;
-import com.minecolonies.coremod.colony.jobs.JobHealer;
 import com.minecolonies.coremod.entity.ai.citizen.healer.Patient;
-import com.minecolonies.coremod.util.AttributeModifierUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Tuple;
-import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BedBlock;
@@ -36,7 +26,6 @@ import org.jetbrains.annotations.NotNull;
 import java.util.*;
 import java.util.function.Predicate;
 
-import static com.minecolonies.api.util.constant.CitizenConstants.SKILL_BONUS_ADD;
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
 import static com.minecolonies.api.util.constant.Suppression.OVERRIDE_EQUALS;
 
@@ -66,6 +55,7 @@ public class BuildingHospital extends AbstractBuilding
      * Map of patients of this hospital.
      */
     private final Map<Integer, Patient> patients = new HashMap<>();
+    private List<Patient> patientSnapshot;
 
     /**
      * Instantiates a new hospital building.
@@ -95,6 +85,9 @@ public class BuildingHospital extends AbstractBuilding
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
+        bedMap.clear();
+        patients.clear();
+        patientSnapshot = null;
         final ListTag bedTagList = compound.getList(TAG_BEDS, Tag.TAG_COMPOUND);
         for (int i = 0; i < bedTagList.size(); ++i)
         {
@@ -165,7 +158,7 @@ public class BuildingHospital extends AbstractBuilding
 
             if (!bedMap.containsKey(registrationPosition))
             {
-                bedMap.put(registrationPosition, 0);
+                bedMap.put(registrationPosition.immutable(), 0);
             }
         }
     }
@@ -188,7 +181,13 @@ public class BuildingHospital extends AbstractBuilding
      */
     public List<Patient> getPatients()
     {
-        return ImmutableList.copyOf(patients.values());
+        if (patientSnapshot == null) patientSnapshot = ImmutableList.copyOf(patients.values());
+        return patientSnapshot;
+    }
+
+    public boolean hasPatient(final Patient patient)
+    {
+        return patient != null && patients.get(patient.getId()) == patient;
     }
 
     /**
@@ -198,7 +197,11 @@ public class BuildingHospital extends AbstractBuilding
      */
     public void removePatientFile(final Patient patient)
     {
-        patients.remove(patient.getId());
+        if (patients.remove(patient.getId(), patient))
+        {
+            patientSnapshot = null;
+            markDirty();
+        }
     }
 
     @Override
@@ -226,6 +229,7 @@ public class BuildingHospital extends AbstractBuilding
                 if (!diseaseName.isEmpty())
                 {
                     final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(diseaseName);
+                    if (disease == null) continue;
                     for (final ItemStack cure : disease.getCure())
                     {
                         if (ItemStack.isSameItem(cure, stack))
@@ -249,87 +253,130 @@ public class BuildingHospital extends AbstractBuilding
         if (!patients.containsKey(citizenId))
         {
             patients.put(citizenId, new Patient(citizenId));
+            patientSnapshot = null;
+            markDirty();
         }
     }
 
-    /**
-     * Register a citizen.
-     *
-     * @param bedPos    the pos.
-     * @param citizenId the citizen id.
-     */
+    /** Only an actual sleeper owns a bed. An interrupted walk must not leave a reservation behind. */
+    public BlockPos findFreeBed()
+    {
+        for (final BlockPos pos : bedMap.keySet())
+        {
+            if (canUseBed(pos)) return pos;
+        }
+        return null;
+    }
+
+    public boolean canUseBed(final BlockPos pos)
+    {
+        final Level level = colony.getWorld();
+        if (bedMap.getOrDefault(pos, -1) != 0 || level == null || !level.hasChunkAt(pos)) return false;
+        final BlockState state = level.getBlockState(pos);
+        if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD
+              || state.getValue(BedBlock.OCCUPIED) || !level.isEmptyBlock(pos.above())) return false;
+        final BlockPos feet = pos.relative(state.getValue(BedBlock.FACING).getOpposite());
+        if (!level.hasChunkAt(feet)) return false;
+        final BlockState foot = level.getBlockState(feet);
+        return foot.is(state.getBlock()) && foot.getValue(BedBlock.PART) == BedPart.FOOT
+                 && foot.getValue(BedBlock.FACING) == state.getValue(BedBlock.FACING) && !foot.getValue(BedBlock.OCCUPIED);
+    }
+
+    public boolean tryAdmit(final BlockPos pos, final AbstractEntityCitizen citizen)
+    {
+        if (citizen.getCivilianID() <= 0 || citizen.getCitizenData() == null || citizen.getCitizenData().getColony() != colony
+              || citizen.getCitizenSleepHandler().isAsleep() || !canUseBed(pos) || !citizen.getCitizenSleepHandler().trySleep(pos)) return false;
+        bedMap.put(pos.immutable(), citizen.getCivilianID());
+        setBedOccupation(pos, true);
+        markDirty();
+        citizen.getCitizenDiseaseHandler().setSleepsAtHospital();
+        return true;
+    }
+
+    public boolean ownsBed(final BlockPos pos, final int id)
+    {
+        return id > 0 && bedMap.getOrDefault(pos, 0) == id;
+    }
+
     public void registerPatient(final BlockPos bedPos, final int citizenId)
     {
-        bedMap.put(bedPos, citizenId);
+        final int previous = bedMap.getOrDefault(bedPos, -1);
+        if (previous < 0 || citizenId < 0 || previous == citizenId || (citizenId != 0 && (previous != 0 || !canUseBed(bedPos)))) return;
+        bedMap.put(bedPos.immutable(), citizenId);
         setBedOccupation(bedPos, citizenId != 0);
+        markDirty();
     }
 
-    /**
-     * Helper method to set bed occupation.
-     *
-     * @param bedPos   the position of the bed.
-     * @param occupied if occupied.
-     */
-    private void setBedOccupation(final BlockPos bedPos, final boolean occupied)
+    /** Release only this patient's reservation, even if the nearest hospital has changed. */
+    public void discharge(final int id)
     {
-        final BlockState state = colony.getWorld().getBlockState(bedPos);
-        if (state.is(BlockTags.BEDS))
+        if (id <= 0) return;
+        final Patient file = patients.get(id);
+        if (file != null) removePatientFile(file);
+        for (final Map.Entry<BlockPos, Integer> entry : bedMap.entrySet())
         {
-            colony.getWorld().setBlock(bedPos, state.setValue(BedBlock.OCCUPIED, occupied), 0x03);
-
-            final BlockPos feetPos = bedPos.relative(state.getValue(BedBlock.FACING).getOpposite());
-            final BlockState feetState = colony.getWorld().getBlockState(feetPos);
-
-            if (feetState.is(BlockTags.BEDS))
+            if (entry.getValue() == id && setBedOccupation(entry.getKey(), false))
             {
-                colony.getWorld().setBlock(feetPos, feetState.setValue(BedBlock.OCCUPIED, occupied), 0x03);
+                entry.setValue(0);
+                markDirty();
             }
         }
+    }
+
+    private boolean setBedOccupation(final BlockPos pos, final boolean occupied)
+    {
+        final Level level = colony.getWorld();
+        if (level == null || !level.hasChunkAt(pos)) return false;
+        final BlockState state = level.getBlockState(pos);
+        if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD) return true;
+        final BlockPos feet = pos.relative(state.getValue(BedBlock.FACING).getOpposite());
+        if (!level.hasChunkAt(feet)) return false;
+        if (!occupied)
+        {
+            for (final var player : level.players())
+            {
+                if (player.isSleeping() && pos.equals(player.getSleepingPos().orElse(null))) return true;
+            }
+        }
+        if (state.getValue(BedBlock.OCCUPIED) != occupied) level.setBlock(pos, state.setValue(BedBlock.OCCUPIED, occupied), 3);
+        final BlockState foot = level.getBlockState(feet);
+        if (foot.is(state.getBlock()) && foot.getValue(BedBlock.PART) == BedPart.FOOT
+              && foot.getValue(BedBlock.FACING) == state.getValue(BedBlock.FACING) && foot.getValue(BedBlock.OCCUPIED) != occupied)
+        {
+            level.setBlock(feet, foot.setValue(BedBlock.OCCUPIED, occupied), 3);
+        }
+        return true;
     }
 
     @Override
     public void onWakeUp()
     {
-        for (final Map.Entry<BlockPos, Integer> entry : new ArrayList<>(bedMap.entrySet()))
+        final Level level = colony.getWorld();
+        if (level == null) return;
+        final var iterator = bedMap.entrySet().iterator();
+        while (iterator.hasNext())
         {
-            final BlockState state = colony.getWorld().getBlockState(entry.getKey());
-            if (state.getBlock() instanceof BedBlock)
+            final var entry = iterator.next();
+            final BlockPos pos = entry.getKey();
+            if (!level.hasChunkAt(pos)) continue;
+            final BlockState state = level.getBlockState(pos);
+            if (!(state.getBlock() instanceof BedBlock) || state.getValue(BedBlock.PART) != BedPart.HEAD)
             {
-                if (entry.getValue() == 0 && state.getValue(BedBlock.OCCUPIED))
-                {
-                    setBedOccupation(entry.getKey(), false);
-                }
-                else if (entry.getValue() != 0)
-                {
-                    final ICitizenData citizen = colony.getCitizenManager().getCivilian(entry.getValue());
-                    if (citizen != null)
-                    {
-                        if (state.getValue(BedBlock.OCCUPIED))
-                        {
-                            if (!citizen.isAsleep() || !citizen.getEntity().isPresent()
-                                  || citizen.getEntity().get().blockPosition().distSqr(entry.getKey()) > 2.0)
-                            {
-                                setBedOccupation(entry.getKey(), false);
-                                bedMap.put(entry.getKey(), 0);
-                            }
-                        }
-                        else
-                        {
-                            if (citizen.isAsleep() && citizen.getEntity().isPresent() && citizen.getEntity().get().blockPosition().distSqr(entry.getKey()) < 2.0)
-                            {
-                                setBedOccupation(entry.getKey(), true);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        bedMap.put(entry.getKey(), 0);
-                    }
-                }
+                iterator.remove();
+                markDirty();
+                continue;
             }
-            else
+            if (entry.getValue() == 0) continue;
+            final ICitizenData data = colony.getCitizenManager().getCivilian(entry.getValue());
+            final boolean sleeping = data != null && data.isAsleep() && pos.equals(data.getBedPos());
+            if (sleeping)
             {
-                bedMap.remove(entry.getKey());
+                if (!state.getValue(BedBlock.OCCUPIED)) setBedOccupation(pos, true);
+            }
+            else if (setBedOccupation(pos, false))
+            {
+                entry.setValue(0);
+                markDirty();
             }
         }
     }

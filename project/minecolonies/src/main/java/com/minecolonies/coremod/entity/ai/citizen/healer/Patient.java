@@ -48,7 +48,9 @@ public class Patient
     public Patient(final CompoundTag patientCompound)
     {
         this.id = patientCompound.getInt(TAG_ID);
-        this.state = PatientState.values()[patientCompound.getInt(TAG_STATUS)];
+        final int index = patientCompound.getInt(TAG_STATUS);
+        final PatientState[] states = PatientState.values();
+        this.state = index >= 0 && index < states.length ? states[index] : PatientState.NEW;
     }
 
     /**

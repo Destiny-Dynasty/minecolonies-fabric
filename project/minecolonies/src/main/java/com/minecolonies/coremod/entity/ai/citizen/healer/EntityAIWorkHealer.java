@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.healer;
 
+import java.util.function.Predicate;
 import com.google.common.collect.ImmutableList;
 import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.ICitizenData;
@@ -9,7 +10,6 @@ import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.requestable.Stack;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
-import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.*;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingHospital;
@@ -22,12 +22,10 @@ import com.minecolonies.coremod.network.messages.client.StreamParticleEffectMess
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.particles.ParticleTypes;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.util.constant.TranslationConstants.PATIENT_FULL_INVENTORY;
@@ -38,7 +36,7 @@ import static com.minecolonies.api.util.constant.TranslationConstants.PATIENT_FU
 public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, BuildingHospital>
 {
     /**
-     * Base xp gain for the smelter.
+     * Base XP per successful treatment.
      */
     private static final double BASE_XP_GAIN = 2;
 
@@ -53,12 +51,12 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
     private Patient currentPatient = null;
 
     /**
-     * Variable to check if the draining is in progress. And at which tick it is.
+     * Progress of the free treatment.
      */
     private int progressTicks = 0;
 
     /**
-     * Max progress ticks until drainage is complete (per Level).
+     * Progress ticks for a free treatment.
      */
     private static final int MAX_PROGRESS_TICKS = 30;
 
@@ -106,113 +104,52 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
             return DECIDE;
         }
 
-        final BuildingHospital hospital = building;
-        for (final AbstractEntityCitizen citizen : WorldUtil.getEntitiesWithinBuilding(world, AbstractEntityCitizen.class, building, cit -> cit.getCitizenDiseaseHandler().isSick()))
+        currentPatient = null;
+        progressTicks = 0;
+        for (final EntityCitizen citizen : WorldUtil.getEntitiesWithinBuilding(world, EntityCitizen.class, building,
+          cit -> needsTreatment(cit) && cit.getCitizenData().getColony() == building.getColony()))
         {
-            hospital.checkOrCreatePatientFile(citizen.getCivilianID());
+            if (citizen != worker) building.checkOrCreatePatientFile(citizen.getCivilianID());
         }
-
-        for (final Patient patient : hospital.getPatients())
+        for (final Patient patient : building.getPatients())
         {
-            final ICitizenData data = hospital.getColony().getCitizenManager().getCivilian(patient.getId());
-            if (data == null || !data.getEntity().isPresent() || (data.getEntity().isPresent() && !data.getEntity().get().getCitizenDiseaseHandler().isSick()))
+            final EntityCitizen citizen = patientEntity(patient);
+            if (citizen == null)
             {
-                hospital.removePatientFile(patient);
+                building.removePatientFile(patient);
                 continue;
             }
-            final EntityCitizen citizen = (EntityCitizen) data.getEntity().get();
-            final String diseaseName = citizen.getCitizenDiseaseHandler().getDisease();
-            @Nullable final Disease disease = diseaseName.isEmpty() ? null : IColonyManager.getInstance().getCompatibilityManager().getDisease(diseaseName);
-
-            if (patient.getState() == Patient.PatientState.NEW)
+            final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(citizen.getCitizenDiseaseHandler().getDisease());
+            if (disease == null)
             {
-                this.currentPatient = patient;
+                if (citizen.getCitizenDiseaseHandler().isSick()) continue;
+                currentPatient = patient;
+                return CURE;
+            }
+            if (disease.hasCure(citizen.getInventoryCitizen()))
+            {
+                patient.setState(Patient.PatientState.TREATED);
+                continue;
+            }
+            if (patient.getState() != Patient.PatientState.REQUESTED)
+            {
+                currentPatient = patient;
                 return REQUEST_CURE;
             }
-
-            if (patient.getState() == Patient.PatientState.REQUESTED)
+            if (testRandomCureChance())
             {
-                if (disease == null)
-                {
-                    this.currentPatient = patient;
-                    return CURE;
-                }
-
-                if (testRandomCureChance())
-                {
-                    this.currentPatient = patient;
-                    return FREE_CURE;
-                }
-
-                if (!InventoryUtils.isItemHandlerFull(citizen.getInventoryCitizen()))
-                {
-                    if (hasCureInInventory(disease, worker.getInventoryCitizen()) ||
-                          hasCureInInventory(disease, building.getCapability(ForgeCapabilities.ITEM_HANDLER).orElseGet(null)))
-                    {
-                        this.currentPatient = patient;
-                        return CURE;
-                    }
-
-                    final ImmutableList<IRequest<? extends Stack>> list = building.getOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(Stack.class));
-                    final ImmutableList<IRequest<? extends Stack>> completed = building.getCompletedRequestsOfType(worker.getCitizenData(), TypeToken.of(Stack.class));
-                    for (final ItemStack cure : IColonyManager.getInstance().getCompatibilityManager().getDisease(diseaseName).getCure())
-                    {
-                        if (!InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(), stack -> ItemStack.isSameItem(cure, stack)))
-                        {
-                            if (InventoryUtils.getItemCountInItemHandler(building.getCapability(ForgeCapabilities.ITEM_HANDLER).orElseGet(null),
-                              stack -> ItemStack.isSameItem(stack, cure)) >= cure.getCount())
-                            {
-                                needsCurrently = new Tuple<>(stack -> ItemStack.isSameItem(stack, cure), cure.getCount());
-                                return GATHERING_REQUIRED_MATERIALS;
-                            }
-                            boolean hasCureRequested = false;
-                            for (final IRequest<? extends Stack> request : list)
-                            {
-                                if (ItemStack.isSameItem(request.getRequest().getStack(), cure))
-                                {
-                                    hasCureRequested = true;
-                                    break;
-                                }
-                            }
-                            for (final IRequest<? extends Stack> request : completed)
-                            {
-                                if (ItemStack.isSameItem(request.getRequest().getStack(), cure))
-                                {
-                                    hasCureRequested = true;
-                                    break;
-                                }
-                            }
-                            if (!hasCureRequested)
-                            {
-                                patient.setState(Patient.PatientState.NEW);
-                                break;
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    data.triggerInteraction(new StandardInteraction(Component.translatable(PATIENT_FULL_INVENTORY), ChatPriority.BLOCKING));
-                }
+                currentPatient = patient;
+                return FREE_CURE;
             }
-
-            if (patient.getState() == Patient.PatientState.TREATED)
+            final IAIState next = supplies(disease, citizen, false);
+            if (next != null)
             {
-                if (disease == null)
-                {
-                    this.currentPatient = patient;
-                    return CURE;
-                }
-
-                if (!hasCureInInventory(disease, citizen.getInventoryCitizen()))
-                {
-                    patient.setState(Patient.PatientState.NEW);
-                    return DECIDE;
-                }
+                currentPatient = patient;
+                return next;
             }
         }
 
-        for (final Player player : WorldUtil.getEntitiesWithinBuilding(world, Player.class, building, player -> player.getHealth() < player.getMaxHealth() - 10 - (2 * building.getBuildingLevel())))
+        for (final Player player : WorldUtil.getEntitiesWithinBuilding(world, Player.class, building, this::canHealPlayer))
         {
             playerToHeal = player;
             return CURE_PLAYER;
@@ -235,67 +172,92 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
      */
     private IAIState requestCure()
     {
-        if (currentPatient == null)
+        final EntityCitizen citizen = patientEntity(currentPatient);
+        if (citizen == null) return DECIDE;
+        if (walkToBlock(citizen.blockPosition())) return REQUEST_CURE;
+        final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(citizen.getCitizenDiseaseHandler().getDisease());
+        currentPatient.setState(Patient.PatientState.REQUESTED);
+        if (disease != null) supplies(disease, citizen, true);
+        return DECIDE;
+    }
+
+    private static final TypeToken<Stack> STACK_TYPE = TypeToken.of(Stack.class);
+
+    private boolean needsTreatment(final EntityCitizen citizen)
+    {
+        return citizen.isAlive() && citizen.getCitizenData() != null &&
+                 (citizen.getCitizenDiseaseHandler().isSick() || citizen.getCitizenDiseaseHandler().isHurt());
+    }
+
+    /** An old file may outlive its patient or an ID may have been reused. */
+    private EntityCitizen patientEntity(final Patient patient)
+    {
+        if (!building.hasPatient(patient)) return null;
+        final ICitizenData data = building.getColony().getCitizenManager().getCivilian(patient.getId());
+        if (data == null || !(data.getEntity().orElse(null) instanceof EntityCitizen citizen) || citizen == worker
+              || citizen.level() != world || !needsTreatment(citizen) || !building.isInBuilding(citizen.blockPosition())) return null;
+        return citizen;
+    }
+
+    private boolean requested(final ImmutableList<IRequest<? extends Stack>> requests, final ItemStack cure)
+    {
+        for (final IRequest<? extends Stack> request : requests)
         {
-            return DECIDE;
+            if (ItemStack.isSameItem(request.getRequest().getStack(), cure)) return true;
         }
+        return false;
+    }
 
-        final ICitizenData data = building.getColony().getCitizenManager().getCivilian(currentPatient.getId());
-        if (data == null || !data.getEntity().isPresent() || !data.getEntity().get().getCitizenDiseaseHandler().isSick())
+    /** Consider the patient's partial dose, the healer's inventory and hospital stores together. */
+    private IAIState supplies(final Disease disease, final EntityCitizen citizen, final boolean order)
+    {
+        ImmutableList<IRequest<? extends Stack>> open = null;
+        ImmutableList<IRequest<? extends Stack>> completed = null;
+        IItemHandler stores = null;
+        boolean waiting = false;
+        Tuple<Predicate<ItemStack>, Integer> pickup = null;
+        for (final ItemStack ingredient : disease.getCure())
         {
-            currentPatient = null;
-            return DECIDE;
-        }
-
-        final EntityCitizen citizen = (EntityCitizen) data.getEntity().get();
-        if (walkToBlock(citizen.blockPosition()))
-        {
-            return REQUEST_CURE;
-        }
-
-        final String diseaseName = citizen.getCitizenDiseaseHandler().getDisease();
-        if (diseaseName.isEmpty())
-        {
-            currentPatient.setState(Patient.PatientState.REQUESTED);
-            currentPatient = null;
-            return DECIDE;
-        }
-
-        final ImmutableList<IRequest<? extends Stack>> list = building.getOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(Stack.class));
-        final ImmutableList<IRequest<? extends Stack>> completed = building.getCompletedRequestsOfType(worker.getCitizenData(), TypeToken.of(Stack.class));
-
-        for (final ItemStack cure : IColonyManager.getInstance().getCompatibilityManager().getDisease(diseaseName).getCure())
-        {
-            if (!InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(), stack -> ItemStack.isSameItem(cure, stack))
-                  && !InventoryUtils.hasItemInItemHandler(building.getCapability(ForgeCapabilities.ITEM_HANDLER).orElseGet(null), stack -> ItemStack.isSameItem(cure, stack)))
+            final int dose = Disease.missing(citizen.getInventoryCitizen(), ingredient, ingredient.getCount());
+            if (dose == 0) continue;
+            if (!citizen.getInventoryCitizen().canAccept(ingredient))
             {
-                boolean hasRequest = false;
-                for (final IRequest<? extends Stack> request : list)
-                {
-                    if (ItemStack.isSameItem(request.getRequest().getStack(), cure))
-                    {
-                        hasRequest = true;
-                        break;
-                    }
-                }
-                for (final IRequest<? extends Stack> request : completed)
-                {
-                    if (ItemStack.isSameItem(request.getRequest().getStack(), cure))
-                    {
-                        hasRequest = true;
-                        break;
-                    }
-                }
-                if (!hasRequest)
-                {
-                    worker.getCitizenData().createRequestAsync(new Stack(cure, REQUEST_COUNT, 1));
-                }
+                inventoryFull(citizen);
+                return null;
+            }
+            final int need = Disease.missing(worker.getInventoryCitizen(), ingredient, dose);
+            if (need == 0) continue;
+            if (stores == null) stores = building.getCapability(ForgeCapabilities.ITEM_HANDLER).orElse(null);
+            if (stores != null && InventoryUtils.getItemCountInItemHandler(stores, stack -> ItemStack.isSameItem(stack, ingredient)) >= need)
+            {
+                if (pickup == null) pickup = new Tuple<>(stack -> ItemStack.isSameItem(stack, ingredient), dose);
+                continue;
+            }
+            waiting = true;
+            if (open == null)
+            {
+                open = building.getOpenRequestsOfType(worker.getCitizenData().getId(), STACK_TYPE);
+                completed = building.getCompletedRequestsOfType(worker.getCitizenData(), STACK_TYPE);
+            }
+            if (!requested(open, ingredient) && !requested(completed, ingredient))
+            {
+                if (!order) return REQUEST_CURE;
+                worker.getCitizenData().createRequestAsync(new Stack(ingredient.copyWithCount(1), Math.max(need, REQUEST_COUNT), 1));
             }
         }
+        if (waiting || order) return null;
+        if (pickup == null) return CURE;
+        needsCurrently = pickup;
+        return GATHERING_REQUIRED_MATERIALS;
+    }
 
-        currentPatient.setState(Patient.PatientState.REQUESTED);
-        currentPatient = null;
-        return DECIDE;
+    private void inventoryFull(final EntityCitizen citizen)
+    {
+        final Component prompt = Component.translatable(PATIENT_FULL_INVENTORY);
+        if (!citizen.getCitizenData().hasInteraction(prompt))
+        {
+            citizen.getCitizenData().triggerInteraction(new StandardInteraction(prompt, ChatPriority.BLOCKING));
+        }
     }
 
     /**
@@ -305,75 +267,41 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
      */
     private IAIState cure()
     {
-        if (currentPatient == null)
+        final EntityCitizen citizen = patientEntity(currentPatient);
+        if (citizen == null) return DECIDE;
+        if (walkToBlock(citizen.blockPosition())) return CURE;
+        final String name = citizen.getCitizenDiseaseHandler().getDisease();
+        if (name.isEmpty())
         {
-            return DECIDE;
-        }
-
-        final ICitizenData data = building.getColony().getCitizenManager().getCivilian(currentPatient.getId());
-        if (data == null || !data.getEntity().isPresent() || !data.getEntity().get().getCitizenDiseaseHandler().isSick())
-        {
-            currentPatient = null;
-            return DECIDE;
-        }
-
-        final EntityCitizen citizen = (EntityCitizen) data.getEntity().get();
-        if (walkToBlock(data.getEntity().get().blockPosition()))
-        {
-            return CURE;
-        }
-
-        final String diseaseName = citizen.getCitizenDiseaseHandler().getDisease();
-        final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(diseaseName);
-        if (diseaseName.isEmpty())
-        {
-            currentPatient = null;
             citizen.heal(10);
+            if (citizen.getCitizenDiseaseHandler().sleepsAtHospital()) citizen.getCitizenSleepHandler().onWakeUp();
+            building.removePatientFile(currentPatient);
             worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN);
             return DECIDE;
         }
 
-        if (!hasCureInInventory(disease, worker.getInventoryCitizen()))
+        final Disease disease = IColonyManager.getInstance().getCompatibilityManager().getDisease(name);
+        if (disease == null || disease.hasCure(citizen.getInventoryCitizen())) return DECIDE;
+        final var source = worker.getInventoryCitizen();
+        final var destination = citizen.getInventoryCitizen();
+        for (final ItemStack ingredient : disease.getCure())
         {
-            if (hasCureInInventory(disease, building.getCapability(ForgeCapabilities.ITEM_HANDLER).orElseGet(null)))
+            int need = Disease.missing(destination, ingredient, ingredient.getCount());
+            for (int slot = 0; slot < source.getSlots() && need > 0; ++slot)
             {
-                for (final ItemStack cure : disease.getCure())
-                {
-                    if (InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), stack -> ItemStack.isSameItem(stack, cure)) < cure.getCount())
-                    {
-                        needsCurrently = new Tuple<>(stack -> ItemStack.isSameItem(stack, cure), 1);
-                        return GATHERING_REQUIRED_MATERIALS;
-                    }
-                }
+                if (ItemStack.isSameItem(source.getStackInSlot(slot), ingredient)) need -= source.deposit(slot, need, destination);
             }
-            currentPatient = null;
-            return DECIDE;
-        }
-
-        if (!hasCureInInventory(disease, citizen.getInventoryCitizen()))
-        {
-            for (final ItemStack cure : disease.getCure())
+            if (need > 0)
             {
-                if (InventoryUtils.getItemCountInItemHandler(citizen.getInventoryCitizen(), stack -> ItemStack.isSameItem(stack, cure)) < cure.getCount())
-                {
-                    if (InventoryUtils.isItemHandlerFull(citizen.getInventoryCitizen()))
-                    {
-                        data.triggerInteraction(new StandardInteraction(Component.translatable(PATIENT_FULL_INVENTORY), ChatPriority.BLOCKING));
-                        currentPatient = null;
-                        return DECIDE;
-                    }
-                    InventoryUtils.transferXOfFirstSlotInItemHandlerWithIntoNextFreeSlotInItemHandler(
-                      worker.getInventoryCitizen(),
-                      stack -> ItemStack.isSameItem(cure, stack),
-                      cure.getCount(), citizen.getInventoryCitizen()
-                    );
-                }
+                if (!destination.canAccept(ingredient)) inventoryFull(citizen);
+                return DECIDE;
             }
         }
-
-        worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN);
-        currentPatient.setState(Patient.PatientState.TREATED);
-        currentPatient = null;
+        if (disease.hasCure(destination))
+        {
+            worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN);
+            currentPatient.setState(Patient.PatientState.TREATED);
+        }
         return DECIDE;
     }
 
@@ -384,19 +312,8 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
      */
     private IAIState freeCure()
     {
-        if (currentPatient == null)
-        {
-            return DECIDE;
-        }
-
-        final ICitizenData data = building.getColony().getCitizenManager().getCivilian(currentPatient.getId());
-        if (data == null || !data.getEntity().isPresent() || !data.getEntity().get().getCitizenDiseaseHandler().isSick())
-        {
-            currentPatient = null;
-            return DECIDE;
-        }
-
-        final EntityCitizen citizen = (EntityCitizen) data.getEntity().get();
+        final EntityCitizen citizen = patientEntity(currentPatient);
+        if (citizen == null || !citizen.getCitizenDiseaseHandler().isSick()) return DECIDE;
         if (walkToBlock(citizen.blockPosition()))
         {
             progressTicks = 0;
@@ -438,26 +355,27 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
      */
     private IAIState curePlayer()
     {
-        if (playerToHeal == null)
+        final Player player = playerToHeal;
+        if (player != null && canHealPlayer(player) && building.isInBuilding(player.blockPosition()))
         {
-            return DECIDE;
+            if (walkToBlock(player.blockPosition())) return getState();
+            player.heal(player.getMaxHealth() - player.getHealth() - (5 - building.getBuildingLevel()));
+            worker.getCitizenExperienceHandler().addExperience(1);
         }
-
-        if (walkToBlock(playerToHeal.blockPosition()))
-        {
-            return getState();
-        }
-
-        playerToHeal.heal(playerToHeal.getMaxHealth() - playerToHeal.getHealth() - 5 - building.getBuildingLevel());
-        worker.getCitizenExperienceHandler().addExperience(1);
-
+        playerToHeal = null;
         return DECIDE;
+    }
+
+    private boolean canHealPlayer(final Player player)
+    {
+        return player.level() == world && player.isAlive() && !player.isSpectator()
+                 && player.getHealth() < player.getMaxHealth() - 2 * (5 - building.getBuildingLevel());
     }
 
     @Override
     public IAIState getStateAfterPickUp()
     {
-        return CURE;
+        return DECIDE;
     }
 
     /**
@@ -467,29 +385,24 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
      */
     private IAIState wander()
     {
-        if (remotePatient == null || !remotePatient.getEntity().isPresent())
+        if (remotePatient == null || !(remotePatient.getEntity().orElse(null) instanceof EntityCitizen citizen)
+              || !citizen.isAlive() || citizen.level() != world || citizen.getHealth() >= 10
+              || building.getColony().getCitizenManager().getCivilian(remotePatient.getId()) != remotePatient
+              || BlockPosUtil.getDistance2D(citizen.blockPosition(), building.getPosition()) >= building.getBuildingLevel() * 40)
         {
+            remotePatient = null;
             return DECIDE;
         }
-
-        final EntityCitizen citizen = (EntityCitizen) remotePatient.getEntity().get();
-        if (walkToBlock(remotePatient.getEntity().get().blockPosition()))
+        if (walkToBlock(citizen.blockPosition())) return getState();
+        final float amount = citizen.getMaxHealth() - citizen.getHealth() - (5 - building.getBuildingLevel());
+        if (amount > 0)
         {
-            return getState();
+            Network.getNetwork().sendToTrackingEntity(new CircleParticleEffectMessage(citizen.position(), ParticleTypes.HEART, 1), worker);
+            citizen.heal(amount);
+            citizen.markDirty(10);
+            worker.getCitizenExperienceHandler().addExperience(1);
         }
-
-        Network.getNetwork().sendToTrackingEntity(
-          new CircleParticleEffectMessage(
-            remotePatient.getEntity().get().position(),
-            ParticleTypes.HEART,
-            1), worker);
-
-        citizen.heal(citizen.getMaxHealth() - citizen.getHealth() - 5 - building.getBuildingLevel());
-        citizen.markDirty(10);
-        worker.getCitizenExperienceHandler().addExperience(1);
-
         remotePatient = null;
-
         return START_WORKING;
     }
 
@@ -501,25 +414,6 @@ public class EntityAIWorkHealer extends AbstractEntityAIInteract<JobHealer, Buil
     private boolean testRandomCureChance()
     {
         return worker.getRandom().nextInt(60 * 60) <= Math.max(1, getSecondarySkillLevel() / 20);
-    }
-
-    /**
-     * Check if the cure for a certain illness is in the inv.
-     *
-     * @param disease the disease to check.
-     * @param handler the inventory to check.
-     * @return true if so.
-     */
-    private boolean hasCureInInventory(final Disease disease, final IItemHandler handler)
-    {
-        for (final ItemStack cure : disease.getCure())
-        {
-            if (InventoryUtils.getItemCountInItemHandler(handler, stack -> ItemStack.isSameItem(cure, stack)) < cure.getCount())
-            {
-                return false;
-            }
-        }
-        return true;
     }
 
     @Override

@@ -13,7 +13,6 @@ import com.minecolonies.coremod.colony.jobs.JobMiner;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -143,6 +142,7 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
     @Override
     public void onWakeUp()
     {
+        citizen.getCitizenDiseaseHandler().leaveHospital();
         notifyCitizenHandlersOfWakeUp();
 
         //Only do this if he really sleeps
@@ -177,14 +177,15 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
     private void spawnCitizenFromBed()
     {
         final BlockPos spawn;
-        final BlockState bedState = getBedLocation().equals(BlockPos.ZERO) ? null : citizen.level().getBlockState(getBedLocation());
-        if (!getBedLocation().equals(BlockPos.ZERO) && bedState.is(BlockTags.BEDS))
+        final BlockState bedState = getBedLocation().equals(BlockPos.ZERO) || !citizen.level().hasChunkAt(getBedLocation())
+                                      ? null : citizen.level().getBlockState(getBedLocation());
+        if (bedState != null && bedState.getBlock() instanceof BedBlock)
         {
             if (bedState.getValue(BedBlock.PART) == BedPart.HEAD)
             {
                 final BlockPos relPos = getBedLocation().relative(bedState.getValue(BedBlock.FACING).getOpposite());
-                final BlockState lowerState = citizen.level().getBlockState(relPos);
-                if (lowerState.is(BlockTags.BEDS) && lowerState.getValue(BedBlock.PART) == BedPart.FOOT)
+                final BlockState lowerState = citizen.level().hasChunkAt(relPos) ? citizen.level().getBlockState(relPos) : null;
+                if (lowerState != null && lowerState.is(bedState.getBlock()) && lowerState.getValue(BedBlock.PART) == BedPart.FOOT)
                 {
                     spawn = EntityUtils.getSpawnPoint(citizen.level(), relPos);
                 }
@@ -211,9 +212,9 @@ public class CitizenSleepHandler implements ICitizenSleepHandler
         setIsAsleep(false);
         if (citizen.getCitizenData() != null)
         {
-            citizen.getCitizenData().setBedPos(new BlockPos(0, 0, 0));
+            citizen.getCitizenData().setBedPos(BlockPos.ZERO);
         }
-        citizen.getEntityData().set(DATA_BED_POS, new BlockPos(0, 0, 0));
+        citizen.getEntityData().set(DATA_BED_POS, BlockPos.ZERO);
     }
 
     @Override

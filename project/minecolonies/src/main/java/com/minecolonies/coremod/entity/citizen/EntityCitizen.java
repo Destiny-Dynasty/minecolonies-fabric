@@ -1021,16 +1021,10 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     private boolean updateSaturation()
     {
         checkHeal();
-        if (citizenData.getSaturation() <= 0)
+        // Starvation wears off by the next check. Removing the effect here also stripped enemy potions.
+        if (citizenData.getSaturation() <= 0 && !hasEffect(MobEffects.MOVEMENT_SLOWDOWN))
         {
-            if (this.getEffect(MobEffects.MOVEMENT_SLOWDOWN) == null)
-            {
-                this.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, TICKS_SECOND * 30));
-            }
-        }
-        else
-        {
-            this.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
+            addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, HEAL_CITIZENS_AFTER));
         }
         return false;
     }

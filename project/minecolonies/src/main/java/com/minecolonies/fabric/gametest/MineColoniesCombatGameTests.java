@@ -520,6 +520,10 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         final var data = colony.getCitizenManager().spawnOrCreateCitizen(null, level, guards.getID().above());
         helper.assertTrue(module != null && module.assignCitizen(data), "Knight was not hired");
         final EntityCitizen knight = (EntityCitizen) data.getEntity().orElseThrow();
+        data.setSaturation(10);
+        knight.setHealth(4);
+        helper.assertTrue(!knight.getCitizenDiseaseHandler().isHurt(), "Low health alone sent a guard to hospital");
+        knight.setHealth(knight.getMaxHealth());
         final class Combat extends KnightCombatAI
         {
             Combat()

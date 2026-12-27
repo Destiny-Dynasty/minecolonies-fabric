@@ -68,4 +68,9 @@ public interface ICitizenDiseaseHandler
      * Enables sleeping at the hospital
      */
     void setSleepsAtHospital();
+
+    /** Called before the sleep handler clears the patient's bed. */
+    default void leaveHospital()
+    {
+    }
 }

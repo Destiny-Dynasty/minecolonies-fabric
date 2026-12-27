@@ -142,6 +142,15 @@ public class CitizenAI implements IStateAI
 
     private IState decideAiTask()
     {
+        if (citizen.getCitizenDiseaseHandler().sleepsAtHospital())
+        {
+            if (citizen.getCitizenDiseaseHandler().isSick() || citizen.getCitizenDiseaseHandler().isHurt())
+            {
+                return choose(CitizenAIState.SICK, VisibleCitizenStatus.SICK);
+            }
+            citizen.getCitizenSleepHandler().onWakeUp();
+        }
+
         if (citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard guardJob)
         {
             if (shouldEat())
@@ -159,12 +168,6 @@ public class CitizenAI implements IStateAI
         }
 
         // Sick at hospital
-        if (citizen.getCitizenDiseaseHandler().isSick() && citizen.getCitizenDiseaseHandler().sleepsAtHospital())
-        {
-            return choose(CitizenAIState.SICK, VisibleCitizenStatus.SICK);
-        }
-
-        // Raiding
         if (citizen.getCitizenColonyHandler().getColony().getRaiderManager().isRaided())
         {
             notifyOnce(RAID_PROMPT, ChatPriority.IMPORTANT);

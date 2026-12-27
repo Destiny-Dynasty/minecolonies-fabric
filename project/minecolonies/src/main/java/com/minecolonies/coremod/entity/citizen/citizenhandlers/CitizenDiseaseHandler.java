@@ -1,16 +1,14 @@
 package com.minecolonies.coremod.entity.citizen.citizenhandlers;
 
-import com.minecolonies.api.IMinecoloniesAPI;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.citizenhandlers.ICitizenDiseaseHandler;
 import com.minecolonies.coremod.MineColonies;
-import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingCook;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingHospital;
 import com.minecolonies.coremod.colony.jobs.AbstractJobGuard;
 import com.minecolonies.coremod.colony.jobs.JobHealer;
-import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import org.jetbrains.annotations.NotNull;
 
@@ -21,7 +19,7 @@ import static com.minecolonies.api.util.constant.Constants.ONE_HUNDRED_PERCENT;
 import static com.minecolonies.api.util.constant.StatisticsConstants.CITIZENS_HEALED;
 
 /**
- * Handler taking care of citizens getting stuck.
+ * Handles illness, immunity and hospital admission.
  */
 public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
 {
@@ -61,19 +59,14 @@ public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
     private int immunityTicks = 0;
 
     /**
-     * Whether the citizen sleeps at the hostpital
+     * Whether the citizen sleeps at the hospital.
      */
     private boolean sleepsAtHospital = false;
 
-    /**
-     * The initial citizen count
-     */
-    private static final int initialCitizenCount = IMinecoloniesAPI.getInstance()
-      .getConfig()
-      .getServer().initialCitizenAmount.get();
+    private static final String TAG_HOSPITAL_SLEEP = "hospitalSleep";
 
     /**
-     * Constructor for the experience handler.
+     * Constructor for the disease handler.
      *
      * @param citizen the citizen owning the handler.
      */
@@ -92,8 +85,7 @@ public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
         {
             final int citizenModifier = citizen.getCitizenJobHandler().getColonyJob() == null ? 1 : citizen.getCitizenJobHandler().getColonyJob().getDiseaseModifier();
             final int configModifier = MineColonies.getConfig().getServer().diseaseModifier.get();
-            if (!IColonyManager.getInstance().getCompatibilityManager().getDiseases().isEmpty() &&
-                  citizen.getRandom().nextInt(configModifier * DISEASE_FACTOR) < citizenModifier)
+            if (citizen.getRandom().nextInt(configModifier * DISEASE_FACTOR) < citizenModifier)
             {
                 this.disease = IColonyManager.getInstance().getCompatibilityManager().getRandomDisease();
             }
@@ -117,7 +109,7 @@ public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
                  && citizen.getCitizenColonyHandler().getColony().isActive()
                  && !(citizen.getCitizenJobHandler().getColonyJob() instanceof JobHealer)
                  && immunityTicks <= 0
-                 && citizen.getCitizenColonyHandler().getColony().getCitizenManager().getCurrentCitizenCount() > initialCitizenCount;
+                 && citizen.getCitizenColonyHandler().getColony().getCitizenManager().getCurrentCitizenCount() > MineColonies.getConfig().getServer().initialCitizenAmount.get();
     }
 
     @Override
@@ -138,7 +130,9 @@ public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
     @Override
     public boolean isHurt()
     {
-        return !(citizen.getCitizenJobHandler() instanceof AbstractJobGuard) && citizen.getHealth() < SEEK_DOCTOR_HEALTH && citizen.getCitizenData().getSaturation() > LOW_SATURATION;
+        return citizen.getHealth() < SEEK_DOCTOR_HEALTH && citizen.getCitizenData() != null
+                 && !(citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard<?>)
+                 && citizen.getCitizenData().getSaturation() > LOW_SATURATION;
     }
 
     @Override
@@ -152,17 +146,17 @@ public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
     {
         compound.putString(TAG_DISEASE, disease);
         compound.putInt(TAG_IMMUNITY, immunityTicks);
+        if (sleepsAtHospital) compound.putBoolean(TAG_HOSPITAL_SLEEP, true);
+        else compound.remove(TAG_HOSPITAL_SLEEP);
     }
 
     @Override
     public void read(final CompoundTag compound)
     {
-        // cure diseases that have been removed from the configuration file.
-        if (IColonyManager.getInstance().getCompatibilityManager().getDisease(compound.getString(TAG_DISEASE)) != null)
-        {
-            this.disease = compound.getString(TAG_DISEASE);
-        }
-        this.immunityTicks = compound.getInt(TAG_IMMUNITY);
+        final String id = compound.getString(TAG_DISEASE);
+        disease = id.isEmpty() || IColonyManager.getInstance().getCompatibilityManager().getDisease(id) == null ? "" : id;
+        immunityTicks = Math.max(0, compound.getInt(TAG_IMMUNITY));
+        sleepsAtHospital = compound.getBoolean(TAG_HOSPITAL_SLEEP);
     }
 
     @Override
@@ -174,32 +168,33 @@ public class CitizenDiseaseHandler implements ICitizenDiseaseHandler
     @Override
     public void cure()
     {
-        this.disease = "";
-        sleepsAtHospital = false;
-        if (citizen.getCitizenSleepHandler().isAsleep())
+        final boolean wasSick = isSick();
+        disease = "";
+        if (sleepsAtHospital && citizen.getCitizenSleepHandler().isAsleep()) citizen.getCitizenSleepHandler().onWakeUp();
+        else leaveHospital();
+        if (!wasSick) return;
+
+        final IColony colony = citizen.getCitizenColonyHandler().getColony();
+        immunityTicks = IMMUNITY_TIME;
+        if (colony != null)
         {
-            citizen.stopSleeping();
-            final BlockPos hospitalPos = citizen.getCitizenColonyHandler().getColony().getBuildingManager().getBestBuilding(citizen, BuildingCook.class);
-            final IColony colony = citizen.getCitizenColonyHandler().getColony();
-            final IBuilding hospital = colony.getBuildingManager().getBuilding(hospitalPos);
-            if (hospital != null)
-            {
-                hospital.onWakeUp();
-            }
-
-            if (citizen.getCitizenColonyHandler().getColony() != null && citizen.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(VACCINES) > 0)
-            {
-                immunityTicks = IMMUNITY_TIME * VACCINE_MODIFIER;
-            }
-            else
-            {
-                immunityTicks = IMMUNITY_TIME;
-            }
-
-            citizen.getCitizenColonyHandler().getColony().getStatisticsManager().increment(CITIZENS_HEALED);
+            if (colony.getResearchManager().getResearchEffects().getEffectStrength(VACCINES) > 0) immunityTicks *= VACCINE_MODIFIER;
+            colony.getStatisticsManager().increment(CITIZENS_HEALED);
         }
-
         citizen.markDirty(0);
+    }
+
+    @Override
+    public void leaveHospital()
+    {
+        if (!sleepsAtHospital) return;
+        sleepsAtHospital = false;
+        final IColony colony = citizen.getCitizenColonyHandler().getColony();
+        if (colony == null) return;
+        for (final IBuilding building : colony.getBuildingManager().getBuildings().values())
+        {
+            if (building instanceof BuildingHospital hospital) hospital.discharge(citizen.getCivilianID());
+        }
     }
 
     @Override
