@@ -357,7 +357,7 @@ public class StructurePacks
                     if (!Files.isDirectory(file) && file.toString().endsWith("blueprint"))
                     {
                         final Blueprint blueprint = getBlueprint(pack, file);
-                        if (blueprintPredicate.test(blueprint))
+                        if (blueprint != null && blueprintPredicate.test(blueprint))
                         {
                             blueprint.setFileName(file.getFileName().toString().replace(".blueprint", ""));
                             blueprint.setFilePath(file.getParent()).setPackName(pack);
@@ -416,7 +416,7 @@ public class StructurePacks
     {
         try
         {
-            final CompoundTag nbt = NbtIo.readCompressed(new ByteArrayInputStream(Files.readAllBytes(path)));
+            final CompoundTag nbt = readBlueprintTag(path);
             final Blueprint blueprint = BlueprintUtil.readBlueprintFromNBT(nbt);
             if (blueprint == null) return null;
 
@@ -499,7 +499,7 @@ public class StructurePacks
                     {
                         try
                         {
-                            final CompoundTag nbt = NbtIo.readCompressed(new ByteArrayInputStream(Files.readAllBytes(file)));
+                            final CompoundTag nbt = readBlueprintTag(file);
                             final Blueprint blueprint = BlueprintUtil.readBlueprintFromNBT(nbt);
                             if (blueprint != null)
                             {
@@ -806,4 +806,12 @@ public class StructurePacks
             return subPath;
         }
     }
+    private static CompoundTag readBlueprintTag(final Path path) throws IOException
+    {
+        try (final InputStream input = new BufferedInputStream(Files.newInputStream(path)))
+        {
+            return NbtIo.readCompressed(input);
+        }
+    }
+
 }

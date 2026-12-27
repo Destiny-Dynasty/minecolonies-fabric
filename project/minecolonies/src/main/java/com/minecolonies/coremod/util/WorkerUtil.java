@@ -292,7 +292,7 @@ public final class WorkerUtil
                 for (int i = 0; i < structure.getSizeX(); i++)
                 {
                     @NotNull final BlockPos localPos = new BlockPos(i, j, k);
-                    final BlockInfo te = structure.getBlockInfoAsMap().get(localPos);
+                    final BlockInfo te = structure.getBlockInfo(localPos);
                     if (te != null)
                     {
                         final CompoundTag teData = te.getTileEntityData();

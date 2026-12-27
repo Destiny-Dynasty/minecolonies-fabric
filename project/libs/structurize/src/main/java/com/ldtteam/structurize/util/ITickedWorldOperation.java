@@ -1,5 +1,6 @@
 package com.ldtteam.structurize.util;
 
+import org.jetbrains.annotations.Nullable;
 import net.minecraft.server.level.ServerLevel;
 
 public interface ITickedWorldOperation
@@ -17,6 +18,7 @@ public interface ITickedWorldOperation
      *
      * @return the ChangeStorage object.
      */
+    @Nullable
     ChangeStorage getChangeStorage();
 
     /**

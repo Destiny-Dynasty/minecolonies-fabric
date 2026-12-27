@@ -1,9 +1,10 @@
 package com.minecolonies.coremod.colony.buildings;
 
+import java.util.Objects;
+import com.minecolonies.api.util.WorldUtil;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.StructurePacks;
-import com.ldtteam.structurize.util.BlockInfo;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -15,22 +16,18 @@ import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.FireworkUtils;
 import com.minecolonies.api.util.Log;
-import com.minecolonies.api.util.MessageUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.Tuple;
-import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Set;
-import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.Constants.DEFAULT_STYLE;
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
-import static com.minecolonies.api.util.constant.TranslationConstants.WARNING_INVALID_BUILDING;
 
 public abstract class AbstractSchematicProvider implements ISchematicProvider, IBuilding
 {
@@ -95,12 +92,8 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
      */
     private BlockPos parentSchematic = BlockPos.ZERO;
 
-    /**
-     * Blueprint future for delayed info reading.
-     */
-    private Future<Blueprint> blueprintFuture;
-    private String            blueprintFuturePack = "";
-    private String            blueprintFutureName = "";
+    /** Retry missing packs sparingly while still allowing pack reloads. */
+    private long retryRotationAt;
 
     public AbstractSchematicProvider(final BlockPos pos, final IColony colony)
     {
@@ -146,10 +139,15 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
     @Override
     public void setBlueprintPath(final String path)
     {
+        if (!Objects.equals(this.path, path))
+        {
+            cachedRotation = -1;
+            retryRotationAt = 0;
+        }
         this.path = path;
-        getTileEntity().setBlueprintPath(path);
-        cachedRotation = -1;
-        this.markDirty();
+        final var tile = getTileEntity();
+        if (tile != null) tile.setBlueprintPath(path);
+        markDirty();
     }
 
     @Override
@@ -170,7 +168,8 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
 
         compound.putInt(TAG_HEIGHT, this.height);
 
-        compound.putInt(TAG_ROTATION, getRotation());
+        // Serialization must never open a file, load a chunk or persist a guessed north-facing rotation.
+        if (cachedRotation >= 0) compound.putInt(TAG_ROTATION, cachedRotation);
 
         compound.putBoolean(TAG_DECONSTRUCTED, isDeconstructed);
 
@@ -197,10 +196,9 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
             this.height = compound.getInt(TAG_HEIGHT);
         }
 
-        if (compound.contains(TAG_ROTATION))
-        {
-            this.cachedRotation = compound.getInt(TAG_ROTATION);
-        }
+        cachedRotation = compound.contains(TAG_ROTATION) ? compound.getInt(TAG_ROTATION) : -1;
+        if (cachedRotation < 0 || cachedRotation > 3) cachedRotation = -1;
+        retryRotationAt = 0;
 
         if (compound.contains(TAG_DECONSTRUCTED))
         {
@@ -325,65 +323,31 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
     @Override
     public int getRotation()
     {
-        if (cachedRotation != -1)
-        {
-            return cachedRotation;
-        }
-
-        // Colony data can be serialized by the world-unload callback after
-        // the Level reference has already been detached.  Rotation is only a
-        // runtime placement detail at that point; do not dereference a dead
-        // world while saving the remaining colony state.
-        if (colony.getWorld() == null)
-        {
-            return 0;
-        }
+        if (cachedRotation >= 0) return cachedRotation;
+        final var world = colony.getWorld();
+        if (world == null || world.getGameTime() < retryRotationAt || !WorldUtil.isBlockLoaded(world, location)) return 0;
+        final BlockState hut = world.getBlockState(location);
+        if (!(hut.getBlock() instanceof AbstractBlockHut) || path == null || path.isEmpty()) return 0;
 
         try
         {
-            Blueprint blueprint = StructurePacks.getBlueprint(this.structurePack, this.path, true);
-            if (blueprint == null && this.path.endsWith("0.blueprint"))
+            Blueprint blueprint = StructurePacks.getBlueprint(structurePack, path, true);
+            if (blueprint == null && path.endsWith("0.blueprint"))
             {
-                blueprint = StructurePacks.getBlueprint(this.structurePack, this.path.replace("0.blueprint", "1.blueprint"), true);
+                blueprint = StructurePacks.getBlueprint(structurePack, path.substring(0, path.length() - "0.blueprint".length()) + "1.blueprint", true);
             }
             if (blueprint != null)
             {
-                final BlockState structureState = blueprint.getBlockInfoAsMap().get(blueprint.getPrimaryBlockOffset()).getState();
-                if (structureState != null)
-                {
-                    if (!(structureState.getBlock() instanceof AbstractBlockHut) || !(colony.getWorld().getBlockState(this.location).getBlock() instanceof AbstractBlockHut))
-                    {
-                        Log.getLogger().error(String.format("Schematic %s doesn't have a correct Primary Offset", this.path));
-                        return 0;
-                    }
-
-                    final int structureRotation = structureState.getValue(AbstractBlockHut.FACING).get2DDataValue();
-                    final int worldRotation = colony.getWorld().getBlockState(this.location).getValue(AbstractBlockHut.FACING).get2DDataValue();
-
-                    if (structureRotation <= worldRotation)
-                    {
-                        cachedRotation = worldRotation - structureRotation;
-                    }
-                    else
-                    {
-                        cachedRotation = 4 + worldRotation - structureRotation;
-                    }
-                    return cachedRotation;
-                }
+                cachedRotation = TileEntityColonyBuilding.rotationFor(blueprint, hut, isMirrored());
+                if (cachedRotation >= 0) return cachedRotation;
             }
-            else
-            {
-                Log.getLogger()
-                  .error(String.format("Failed to get rotation of building %s at pos: %s with path: %s", getBuildingDisplayName(), getPosition().toShortString(), this.path));
-            }
+            Log.getLogger().warn("Cannot resolve the hut anchor at {} from {} / {}", location, structurePack, path);
         }
-        catch (Exception e)
+        catch (final RuntimeException e)
         {
-            Log.getLogger()
-              .error(String.format("Failed to get rotation of building %s at pos: %s with path: %s", getBuildingDisplayName(), getPosition().toShortString(), this.path), e);
-            return 0;
+            Log.getLogger().warn("Cannot read building rotation at {} from {} / {}", location, structurePack, path, e);
         }
-
+        retryRotationAt = world.getGameTime() + 1200;
         return 0;
     }
 
@@ -392,91 +356,10 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
      */
     public void safeUpdateTEDataFromSchematic()
     {
-        if (buildingLevel <= 0 || blueprintFuture != null)
-        {
-            return;
-        }
-
-        final TileEntityColonyBuilding te = (TileEntityColonyBuilding) colony.getWorld().getBlockEntity(getPosition());
-
-        try
-        {
-            unsafeUpdateTEDataFromSchematic(te);
-            return;
-        }
-        catch (final Exception ex)
-        {
-            Log.getLogger().warn("TileEntity with invalid data at {} (building={}, pack={}, path={}), restoring data from schematic.",
-              getPosition(), getSchematicName(), te.getPackName(), te.getBlueprintPath(), ex);
-            te.setSchematicName(this.getSchematicName() + Math.max(1, buildingLevel));
-        }
-
-        try
-        {
-            unsafeUpdateTEDataFromSchematic(te);
-        }
-        catch (final Exception ex)
-        {
-            Log.getLogger().warn("Unable to restore building schematic at {} (building={}, pack={}, path={}).",
-              getPosition(), getSchematicName(), te.getPackName(), te.getBlueprintPath(), ex);
-            MessageUtils.format(WARNING_INVALID_BUILDING, getSchematicName(), getID().getX(), getID().getY(), getID().getZ(), getStructurePack()).sendTo(colony).forAllPlayers();
-        }
-    }
-
-    @Override
-    public void onColonyTick(final IColony colony)
-    {
-        if (blueprintFuture != null && blueprintFuture.isDone())
-        {
-            final Blueprint blueprint;
-            try
-            {
-                blueprint = blueprintFuture.get();
-                if (blueprint != null)
-                {
-                    blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(getRotation()), isMirrored() ? Mirror.FRONT_BACK : Mirror.NONE, colony.getWorld());
-                    final BlockInfo info = blueprint.getBlockInfoAsMap().getOrDefault(blueprint.getPrimaryBlockOffset(), null);
-                    if (info.getTileEntityData() != null)
-                    {
-                        final CompoundTag teCompound = info.getTileEntityData().copy();
-                        teCompound.putString(TAG_PACK, blueprint.getPackName());
-                        final String location = StructurePacks.getStructurePack(blueprint.getPackName()).getSubPath(blueprint.getFilePath().resolve(blueprint.getFileName()));
-                        teCompound.putString(TAG_NAME, location);
-
-                        getTileEntity().readSchematicDataFromNBT(teCompound);
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Log.getLogger().info("Failed to load blueprintfuture for: pack:" + blueprintFuturePack + " name:" + blueprintFutureName, e);
-                blueprintFuture = null;
-            }
-        }
-    }
-
-    /**
-     * Load the schematic data from the TE schematic name, if it's a reattempt, calculate the name from the building (backup).
-     * Might throw exceptions if data is invalid.
-     */
-    private void unsafeUpdateTEDataFromSchematic(final TileEntityColonyBuilding te)
-    {
-        final String structureName;
-        final String packName;
-        if (te.getSchematicName().isEmpty())
-        {
-            structureName = path;
-            packName = structurePack;
-        }
-        else
-        {
-            structureName = te.getBlueprintPath();
-            packName = te.getStructurePack().getName();
-        }
-
-        blueprintFuture = StructurePacks.getBlueprintFuture(packName, structureName);
-        blueprintFuturePack = packName;
-        blueprintFutureName = structureName;
+        if (buildingLevel <= 0 || !(getTileEntity() instanceof TileEntityColonyBuilding tile) || tile.isRemoved()) return;
+        // The block entity already owns a single-use request for reactivation, processed from its server tick.
+        // Keeping a second future on the building left upgraded data pending forever in subclasses.
+        tile.refreshSchematicData(structurePack, path);
     }
 
     @Override
@@ -498,10 +381,15 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
     @Override
     public void setStructurePack(final String pack)
     {
-        this.structurePack = pack;
-        cachedRotation = -1;
-        this.markDirty();
-        getTileEntity().setStructurePack(StructurePacks.getStructurePack(pack));
+        if (!Objects.equals(structurePack, pack))
+        {
+            cachedRotation = -1;
+            retryRotationAt = 0;
+        }
+        structurePack = pack;
+        markDirty();
+        final var tile = getTileEntity();
+        if (tile != null) tile.setPackName(pack);
     }
 
     @Override
@@ -526,7 +414,12 @@ public abstract class AbstractSchematicProvider implements ISchematicProvider, I
     @Override
     public void setIsMirrored(final boolean isMirrored)
     {
-        this.isBuildingMirrored = isMirrored;
+        if (this.isBuildingMirrored != isMirrored)
+        {
+            cachedRotation = -1;
+            retryRotationAt = 0;
+            this.isBuildingMirrored = isMirrored;
+        }
     }
 
     @Override

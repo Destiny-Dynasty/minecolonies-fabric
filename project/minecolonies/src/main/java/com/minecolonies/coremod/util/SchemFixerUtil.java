@@ -101,7 +101,8 @@ public class SchemFixerUtil
     private static boolean fixSchematicNameAndCorners(final Blueprint blueprint)
     {
         boolean changed = false;
-        CompoundTag compoundNBT = blueprint.getBlockInfoAsMap().get(blueprint.getPrimaryBlockOffset()).getTileEntityData();
+        final var anchor = blueprint.getBlockInfo(blueprint.getPrimaryBlockOffset());
+        CompoundTag compoundNBT = anchor == null ? null : anchor.getTileEntityData();
 
         if (compoundNBT == null)
         {
@@ -110,7 +111,8 @@ public class SchemFixerUtil
             blueprint.setCachePrimaryOffset(null);
             final BlockPos autoPos = blueprint.getPrimaryBlockOffset();
             blueprint.setCachePrimaryOffset(original);
-            compoundNBT = blueprint.getBlockInfoAsMap().get(autoPos).getTileEntityData();
+            final var fallback = blueprint.getBlockInfo(autoPos);
+            compoundNBT = fallback == null ? null : fallback.getTileEntityData();
 
             if (compoundNBT != null && compoundNBT.contains(TAG_BLUEPRINTDATA))
             {

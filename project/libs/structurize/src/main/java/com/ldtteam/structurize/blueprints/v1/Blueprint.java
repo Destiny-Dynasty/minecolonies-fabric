@@ -5,7 +5,6 @@ import com.ldtteam.structurize.util.EntityNbtUtils;
 import com.ldtteam.structurize.api.util.BlockPosUtil;
 import com.ldtteam.structurize.api.util.ItemStackUtils;
 import com.ldtteam.structurize.blockentities.BlockEntityTagSubstitution;
-import com.ldtteam.structurize.blockentities.ModBlockEntities;
 import com.ldtteam.structurize.blocks.ModBlocks;
 import com.ldtteam.structurize.blocks.interfaces.IAnchorBlock;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
@@ -22,7 +21,6 @@ import net.minecraft.world.entity.decoration.HangingEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -46,6 +44,9 @@ public class Blueprint
      * Entity pos constant.
      */
     private static final String ENTITY_POS = "Pos";
+    private static final CompoundTag[] NO_ENTITIES = new CompoundTag[0];
+    private static final int PAGE_SHIFT = 7;
+    private static final int PAGE_SIZE = 1 << PAGE_SHIFT;
 
     /**
      * The list of required mods.
@@ -118,6 +119,8 @@ public class Blueprint
     private List<BlockInfo>              cacheBlockInfo    = null;
     private Map<BlockPos, BlockInfo>     cacheBlockInfoMap = null;
     private Map<BlockPos, CompoundTag[]> cacheEntitiesMap  = null;
+    private Map<BlockPos, CompoundTag[]> entitiesByPosition;
+    private BlueprintPositionInfo[][] positionPages;
 
     /**
      * Cache for storing rotate/mirror anchor
@@ -298,7 +301,10 @@ public class Blueprint
      */
     public void setEntities(CompoundTag[] entities)
     {
-        this.entities = entities;
+        this.entities = entities == null ? NO_ENTITIES : entities;
+        entitiesByPosition = null;
+        positionPages = null;
+        cacheEntitiesMap = null;
     }
 
     /**
@@ -448,7 +454,19 @@ public class Blueprint
     {
         if (cacheBlockInfo == null)
         {
-            buildBlockInfoCaches();
+            final List<BlockInfo> blocks = new ArrayList<>(getVolume());
+            final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+            for (int y = 0; y < sizeY; ++y)
+            {
+                for (int z = 0; z < sizeZ; ++z)
+                {
+                    for (int x = 0; x < sizeX; ++x)
+                    {
+                        blocks.add(getBlockInfo(pos.set(x, y, z)));
+                    }
+                }
+            }
+            cacheBlockInfo = blocks;
         }
         return cacheBlockInfo;
     }
@@ -462,7 +480,9 @@ public class Blueprint
     {
         if (cacheBlockInfoMap == null)
         {
-            buildBlockInfoCaches();
+            final Map<BlockPos, BlockInfo> blocks = new HashMap<>((int) Math.ceil(getVolume() / 0.75D));
+            for (final BlockInfo info : getBlockInfoAsList()) blocks.put(info.getPos(), info);
+            cacheBlockInfoMap = blocks;
         }
         return cacheBlockInfoMap;
     }
@@ -476,7 +496,16 @@ public class Blueprint
     {
         if (cacheEntitiesMap == null)
         {
-            buildBlockInfoCaches();
+            // This public view historically contains one entry for every cell, even empty ones.
+            // Iteration and individual lookups use the sparse index instead.
+            final Map<BlockPos, CompoundTag[]> all = new HashMap<>((int) Math.ceil(getVolume() / 0.75D));
+            final Map<BlockPos, CompoundTag[]> occupied = getEntityIndex();
+            for (final BlockInfo info : getBlockInfoAsList())
+            {
+                final BlockPos pos = info.getPos();
+                all.put(pos, occupied.getOrDefault(pos, NO_ENTITIES));
+            }
+            cacheEntitiesMap = all;
         }
         return cacheEntitiesMap;
     }
@@ -491,16 +520,13 @@ public class Blueprint
     @Nullable
     public CompoundTag getTileEntityData(final BlockPos worldPos, final BlockPos structurePos)
     {
-        if (!getBlockInfoAsMap().containsKey(structurePos) || !getBlockInfoAsMap().get(structurePos).hasTileEntityData())
-        {
-            return null;
-        }
-
-        final CompoundTag te = getBlockInfoAsMap().get(structurePos).getTileEntityData().copy();
-        final BlockPos tePos = structurePos.offset(worldPos);
-        te.putInt("x", tePos.getX());
-        te.putInt("y", tePos.getY());
-        te.putInt("z", tePos.getZ());
+        if (!contains(structurePos)) return null;
+        final CompoundTag source = tileEntities[structurePos.getY()][structurePos.getZ()][structurePos.getX()];
+        if (source == null) return null;
+        final CompoundTag te = source.copy();
+        te.putInt("x", structurePos.getX() + worldPos.getX());
+        te.putInt("y", structurePos.getY() + worldPos.getY());
+        te.putInt("z", structurePos.getZ() + worldPos.getZ());
         return te;
     }
 
@@ -513,49 +539,60 @@ public class Blueprint
     @Nullable
     public Item getItem(final BlockPos pos)
     {
-        @Nullable
-        final BlockInfo info = this.getBlockInfoAsMap().getOrDefault(pos, null);
-        if (info == null || info.getState() == null || info.getState().isAir()
-            || BlockUtils.isLiquidOnlyBlock(info.getState().getBlock()))
-        {
-            return null;
-        }
-
-        final ItemStack stack = BlockUtils.getItemStackFromBlockState(info.getState());
-
-        if (!ItemStackUtils.isEmpty(stack))
-        {
-            return stack.getItem();
-        }
-
-        return null;
+        final BlockState state = getRawBlockState(pos);
+        if (state == null || state.isAir() || BlockUtils.isLiquidOnlyBlock(state.getBlock())) return null;
+        final ItemStack stack = BlockUtils.getItemStackFromBlockState(state);
+        return ItemStackUtils.isEmpty(stack) ? null : stack.getItem();
     }
 
-    /**
-     * Build the caches.
-     */
-    private void buildBlockInfoCaches()
+    private boolean contains(final BlockPos pos)
     {
-        cacheBlockInfo = new ArrayList<>(getVolume());
-        cacheBlockInfoMap = new HashMap<>(getVolume());
-        cacheEntitiesMap = new HashMap<>(getEntities().length);
-        for (short y = 0; y < this.sizeY; y++)
+        return pos != null && pos.getX() >= 0 && pos.getX() < sizeX
+          && pos.getY() >= 0 && pos.getY() < sizeY && pos.getZ() >= 0 && pos.getZ() < sizeZ;
+    }
+
+    private int indexOf(final BlockPos pos)
+    {
+        return (pos.getY() * sizeZ + pos.getZ()) * sizeX + pos.getX();
+    }
+
+    /** A single anchor lookup must not materialize a whole structure. */
+    @Nullable
+    public BlockInfo getBlockInfo(final BlockPos pos)
+    {
+        if (!contains(pos)) return null;
+        final int index = indexOf(pos);
+        if (cacheBlockInfo != null) return cacheBlockInfo.get(index);
+        if (positionPages != null)
         {
-            for (short z = 0; z < this.sizeZ; z++)
+            final BlueprintPositionInfo[] page = positionPages[index >>> PAGE_SHIFT];
+            if (page != null)
             {
-                for (short x = 0; x < this.sizeX; x++)
-                {
-                    final BlockPos tempPos = new BlockPos(x, y, z);
-                    final BlockInfo blockInfo = new BlockInfo(tempPos, palette.get(structure[y][z][x] & 0xFFFF), tileEntities[y][z][x]);
-                    cacheBlockInfo.add(blockInfo);
-                    cacheBlockInfoMap.put(tempPos, blockInfo);
-                    cacheEntitiesMap.put(tempPos,
-                        Arrays.stream(this.getEntities())
-                            .filter(data -> data != null && isAtPos(data, tempPos))
-                            .toArray(CompoundTag[]::new));
-                }
+                final BlueprintPositionInfo cached = page[index & (PAGE_SIZE - 1)];
+                if (cached != null) return cached.getBlockInfo();
             }
         }
+        return new BlockInfo(pos.immutable(), getBlockState(pos), tileEntities[pos.getY()][pos.getZ()][pos.getX()]);
+    }
+
+    private Map<BlockPos, CompoundTag[]> getEntityIndex()
+    {
+        if (entitiesByPosition != null) return entitiesByPosition;
+        if (entities.length == 0) return entitiesByPosition = Map.of();
+
+        final Map<BlockPos, List<CompoundTag>> grouped = new HashMap<>();
+        for (final CompoundTag data : entities)
+        {
+            if (data == null) continue;
+            final ListTag loc = data.getList(ENTITY_POS, 6);
+            // Preserve the existing integer conversion and entity order for legacy blueprints.
+            final BlockPos pos = new BlockPos((int) loc.getDouble(0), (int) loc.getDouble(1), (int) loc.getDouble(2));
+            if (contains(pos)) grouped.computeIfAbsent(pos, key -> new ArrayList<>(1)).add(data);
+        }
+        final Map<BlockPos, CompoundTag[]> result = new HashMap<>(grouped.size());
+        grouped.forEach((pos, data) -> result.put(pos, data.toArray(NO_ENTITIES)));
+        entitiesByPosition = result;
+        return result;
     }
 
     /**
@@ -565,7 +602,7 @@ public class Blueprint
      */
     public void setCachePrimaryOffset(final BlockPos cachePrimaryOffset)
     {
-        this.cachePrimaryOffset = cachePrimaryOffset;
+        this.cachePrimaryOffset = cachePrimaryOffset == null ? null : cachePrimaryOffset.immutable();
     }
 
     /**
@@ -589,16 +626,24 @@ public class Blueprint
      */
     private BlockPos findPrimaryBlockOffset()
     {
-        final List<BlockInfo> list = getBlockInfoAsList().stream()
-            .filter(blockInfo -> blockInfo.getState().getBlock() instanceof IAnchorBlock ||
-                (blockInfo.hasTileEntityData() && blockInfo.getTileEntityData().contains(TAG_BLUEPRINTDATA)))
-            .toList();
-
-        if (list.size() != 1)
+        BlockPos anchor = null;
+        for (int y = 0; y < sizeY; ++y)
         {
-            return new BlockPos(getSizeX() / 2, 0, getSizeZ() / 2);
+            for (int z = 0; z < sizeZ; ++z)
+            {
+                for (int x = 0; x < sizeX; ++x)
+                {
+                    final CompoundTag data = tileEntities[y][z][x];
+                    if (palette.get(structure[y][z][x] & 0xFFFF).getBlock() instanceof IAnchorBlock
+                          || data != null && data.contains(TAG_BLUEPRINTDATA))
+                    {
+                        if (anchor != null) return new BlockPos(sizeX / 2, 0, sizeZ / 2);
+                        anchor = new BlockPos(x, y, z);
+                    }
+                }
+            }
         }
-        return list.get(0).getPos();
+        return anchor == null ? new BlockPos(sizeX / 2, 0, sizeZ / 2) : anchor;
     }
 
     /**
@@ -615,6 +660,8 @@ public class Blueprint
         }
         cacheBlockInfoMap = null;
         cacheEntitiesMap = null;
+        entitiesByPosition = null;
+        positionPages = null;
     }
 
     /**
@@ -626,19 +673,21 @@ public class Blueprint
      */
     public void rotateWithMirror(final Rotation localRotation, final Mirror localMirror, final Level world)
     {
-        final Rotation rotDifference = Rotation.values()[Math.floorMod(localRotation.ordinal() - this.rotation.ordinal(), Rotation.values().length)];
+        // Both settings describe the final orientation. Undo the old transform
+        // first. A reflection reverses the sense of the previous quarter-turn.
+        if (rotation == localRotation && mirror == localMirror) return;
         final Mirror mirDifference;
-        if (this.mirror == localMirror)
+        final Rotation rotDifference;
+        if (mirror == localMirror || mirror != Mirror.NONE && localMirror != Mirror.NONE)
         {
             mirDifference = Mirror.NONE;
-        }
-        else if (this.mirror == Mirror.NONE)
-        {
-            mirDifference = localMirror;
+            final int halfTurn = mirror == localMirror ? 0 : 2;
+            rotDifference = Rotation.values()[Math.floorMod(localRotation.ordinal() - rotation.ordinal() + halfTurn, 4)];
         }
         else
         {
-            mirDifference = this.mirror;
+            mirDifference = mirror == Mirror.NONE ? localMirror : mirror;
+            rotDifference = localRotation.getRotated(rotation);
         }
 
         final BlockPos primaryOffset = getPrimaryBlockOffset();
@@ -651,7 +700,7 @@ public class Blueprint
         final CompoundTag[] newEntities = new CompoundTag[entities.length];
         final CompoundTag[][][] newTileEntities = new CompoundTag[newSizeY][newSizeZ][newSizeX];
 
-        final List<BlockState> palette = new ArrayList<>();
+        final List<BlockState> palette = new ArrayList<>(this.palette.size());
         for (int i = 0; i < this.palette.size(); i++)
         {
             palette.add(i, this.palette.get(i).mirror(mirDifference).rotate(rotDifference));
@@ -662,26 +711,23 @@ public class Blueprint
         int minY = extremes.getY() < 0 ? -extremes.getY() - 1 : 0;
         int minZ = extremes.getZ() < 0 ? -extremes.getZ() - 1 : 0;
 
-        this.palette = palette;
-
-        for (short x = 0; x < this.sizeX; x++)
+        final BlockPos alongX = transformedBlockPos(1, 0, 0, mirDifference, rotDifference);
+        final BlockPos alongZ = transformedBlockPos(0, 0, 1, mirDifference, rotDifference);
+        for (int y = 0; y < sizeY; ++y)
         {
-            for (short y = 0; y < this.sizeY; y++)
+            for (int z = 0; z < sizeZ; ++z)
             {
-                for (short z = 0; z < this.sizeZ; z++)
+                int dstX = minX + z * alongZ.getX();
+                int dstZ = minZ + z * alongZ.getZ();
+                for (int x = 0; x < sizeX; ++x, dstX += alongX.getX(), dstZ += alongX.getZ())
                 {
-                    final BlockPos tempPos = transformedBlockPos(x, y, z, mirDifference, rotDifference).offset(minX, minY, minZ);
-                    final short value = structure[y][z][x];
-                    final BlockState state = palette.get(value & 0xFFFF);
-                    if (state.getBlock() == Blocks.STRUCTURE_VOID)
-                    {
-                        continue;
-                    }
-                    newStructure[tempPos.getY()][tempPos.getZ()][tempPos.getX()] = value;
-
+                    // Copy the palette index, including structure void. Index zero
+                    // may be an arbitrary block in a third-party schematic.
+                    newStructure[y][dstZ][dstX] = structure[y][z][x];
                     final CompoundTag compound = tileEntities[y][z][x];
                     if (compound != null)
                     {
+                        final BlockPos tempPos = new BlockPos(dstX, y, dstZ);
                         compound.putInt("x", tempPos.getX());
                         compound.putInt("y", tempPos.getY());
                         compound.putInt("z", tempPos.getZ());
@@ -723,21 +769,22 @@ public class Blueprint
                             BlockPosUtil.writeToNBT(dataCompound, TAG_CORNER_TWO, corner2);
                         }
                     }
-                    newTileEntities[tempPos.getY()][tempPos.getZ()][tempPos.getX()] = compound;
+                    newTileEntities[y][dstZ][dstX] = compound;
                 }
             }
         }
 
+        final BlockPos offset = new BlockPos(minX, minY, minZ);
         for (int i = 0; i < entities.length; i++)
         {
             final CompoundTag entitiesCompound = entities[i];
             if (entitiesCompound != null)
             {
-                newEntities[i] = transformEntityInfoWithSettings(entitiesCompound, world, new BlockPos(minX, minY, minZ), rotDifference, mirDifference);
+                newEntities[i] = transformEntityInfoWithSettings(entitiesCompound, world, offset, rotDifference, mirDifference);
             }
         }
 
-        BlockPos newOffsetPos = StructureTemplate.transform(primaryOffset, mirDifference, rotDifference, new BlockPos(0, 0, 0));
+        BlockPos newOffsetPos = StructureTemplate.transform(primaryOffset, mirDifference, rotDifference, BlockPos.ZERO);
 
         setCachePrimaryOffset(newOffsetPos.offset(minX, minY, minZ));
 
@@ -745,6 +792,7 @@ public class Blueprint
         sizeY = newSizeY;
         sizeZ = newSizeZ;
 
+        this.palette = palette;
         this.structure = newStructure;
         this.entities = newEntities;
         this.tileEntities = newTileEntities;
@@ -983,25 +1031,32 @@ public class Blueprint
      */
     public BlueprintPositionInfo getBluePrintPositionInfo(final BlockPos pos, final boolean includeEntities)
     {
-        return new BlueprintPositionInfo(pos,
-            getBlockInfoAsMap().get(pos),
-            includeEntities ? getCachedEntitiesAsMap().getOrDefault(pos, new CompoundTag[0]) : new CompoundTag[0]);
-    }
+        if (!contains(pos)) return new BlueprintPositionInfo(pos, null, NO_ENTITIES);
 
-    /**
-     * Check if an entityData object is at the local position.
-     * 
-     * @param entityData the data object to check.
-     * @param pos        the pos to check.
-     * @return true if so.
-     */
-    private boolean isAtPos(final CompoundTag entityData, final BlockPos pos)
-    {
-        final ListTag list = entityData.getList(ENTITY_POS, 6);
-        final int x = (int) list.getDouble(0);
-        final int y = (int) list.getDouble(1);
-        final int z = (int) list.getDouble(2);
-        return new BlockPos(x, y, z).equals(pos);
+        // Allocate only pages actually visited by builders. Multiple passes over unchanged
+        // cells reuse immutable coordinates and the same state/NBT and entity snapshots.
+        final int index = indexOf(pos);
+        if (positionPages == null)
+        {
+            positionPages = new BlueprintPositionInfo[((getVolume() - 1) >>> PAGE_SHIFT) + 1][];
+        }
+        BlueprintPositionInfo[] page = positionPages[index >>> PAGE_SHIFT];
+        if (page == null)
+        {
+            page = new BlueprintPositionInfo[PAGE_SIZE];
+            positionPages[index >>> PAGE_SHIFT] = page;
+        }
+        final int within = index & (PAGE_SIZE - 1);
+        BlueprintPositionInfo entry = page[within];
+        if (entry == null)
+        {
+            final BlockInfo info = getBlockInfo(pos);
+            final CompoundTag[] at = entities.length == 0 ? NO_ENTITIES : getEntityIndex().getOrDefault(pos, NO_ENTITIES);
+            entry = new BlueprintPositionInfo(info.getPos(), info, at);
+            page[within] = entry;
+        }
+        if (includeEntities || entry.getEntities().length == 0) return entry;
+        return new BlueprintPositionInfo(entry.getPos(), entry.getBlockInfo(), NO_ENTITIES);
     }
 
     /**
@@ -1012,14 +1067,13 @@ public class Blueprint
      */
     public BlockState getBlockState(final BlockPos pos)
     {
-        return getBlockInfoAsMap().get(pos).getState();
+        return palette.get(structure[pos.getY()][pos.getZ()][pos.getX()] & 0xFFFF);
     }
 
     @Nullable
     public BlockState getRawBlockState(final BlockPos pos)
     {
-        final BlockInfo blockInfo = getBlockInfoAsMap().get(pos);
-        return blockInfo == null ? null : blockInfo.getState();
+        return contains(pos) ? getBlockState(pos) : null;
     }
 
     public Function<BlockPos, BlockState> getRawBlockStateFunction()

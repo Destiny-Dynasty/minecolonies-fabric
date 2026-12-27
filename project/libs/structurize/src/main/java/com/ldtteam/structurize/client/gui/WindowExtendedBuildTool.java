@@ -799,7 +799,8 @@ public final class WindowExtendedBuildTool extends AbstractBlueprintManipulation
      */
     private boolean isInvisible(final Blueprint blueprint)
     {
-        final BlockInfo anchor = blueprint.getBlockInfoAsMap().get(blueprint.getPrimaryBlockOffset());
+        final BlockInfo anchor = blueprint.getBlockInfo(blueprint.getPrimaryBlockOffset());
+        if (anchor == null || anchor.getState() == null) return true;
         if (anchor.getState().getBlock() instanceof IInvisibleBlueprintAnchorBlock invis &&
                 !invis.isVisible(anchor.getTileEntityData()))
         {

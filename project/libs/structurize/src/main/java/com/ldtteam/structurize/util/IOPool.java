@@ -11,11 +11,6 @@ import java.util.concurrent.*;
 public final class IOPool
 {
     /**
-     * Hold our IO queue.
-     */
-    private static final BlockingQueue<Runnable> ioQueue = new LinkedBlockingDeque<>();
-
-    /**
      * Holds the specific executor for the queue.
      */
     private static ThreadPoolExecutor executor;
@@ -46,11 +41,12 @@ public final class IOPool
      *
      * @return the threadpool executor.
      */
-    public static ThreadPoolExecutor getExecutor()
+    public static synchronized ThreadPoolExecutor getExecutor()
     {
         if (executor == null)
         {
-            executor = new ThreadPoolExecutor(1, 2, 10, TimeUnit.SECONDS, ioQueue, new StructurizeThreadFactory());
+            executor = new ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new StructurizeThreadFactory());
+            executor.allowCoreThreadTimeOut(true);
         }
         return executor;
     }
@@ -58,10 +54,13 @@ public final class IOPool
     /**
      * Stops all running threads in this thread pool
      */
-    public static void shutdown()
+    public static synchronized void shutdown()
     {
-        getExecutor().shutdownNow();
-        ioQueue.clear();
+        if (executor == null) return;
+        for (final Runnable pending : executor.shutdownNow())
+        {
+            if (pending instanceof Future<?> future) future.cancel(false);
+        }
         executor = null;
     }
 
@@ -75,7 +74,7 @@ public final class IOPool
      * @param task the task to run.
      * @return the future.
      */
-    public static <T> Future<T> submit(@NotNull final Callable<T> task)
+    public static synchronized <T> Future<T> submit(@NotNull final Callable<T> task)
     {
         return getExecutor().submit(task);
     }
@@ -85,7 +84,7 @@ public final class IOPool
      * Execute a task to be processed in the pool.
      * @param task the task to run.
      */
-    public static void execute(@NotNull final Runnable task)
+    public static synchronized void execute(@NotNull final Runnable task)
     {
         getExecutor().execute(task);
     }

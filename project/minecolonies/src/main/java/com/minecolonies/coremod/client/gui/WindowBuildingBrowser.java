@@ -391,7 +391,8 @@ public class WindowBuildingBrowser extends AbstractWindowSkeleton
         // copied from WindowExtendedBuildTool -- todo move to utility class in Structurize
         private static boolean isInvisible(@NotNull final Blueprint blueprint)
         {
-            final BlockInfo anchor = blueprint.getBlockInfoAsMap().get(blueprint.getPrimaryBlockOffset());
+            final BlockInfo anchor = blueprint.getBlockInfo(blueprint.getPrimaryBlockOffset());
+            if (anchor == null || anchor.getState() == null) return true;
             if (anchor.getState().getBlock() instanceof IInvisibleBlueprintAnchorBlock invis &&
                     !invis.isVisible(anchor.getTileEntityData()))
             {

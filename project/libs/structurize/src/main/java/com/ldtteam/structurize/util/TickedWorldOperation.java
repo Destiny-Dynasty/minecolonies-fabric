@@ -81,7 +81,9 @@ public class TickedWorldOperation implements ITickedWorldOperation
     /**
      * The changeStorage associated to this operation..
      */
+    @Nullable
     private final ChangeStorage storage;
+    private final Level origin;
 
     /**
      * The undostorage for undo's
@@ -138,6 +140,7 @@ public class TickedWorldOperation implements ITickedWorldOperation
         this.currentPos = new BlockPos(Math.min(startPos.getX(), endPos.getX()), Math.min(startPos.getY(), endPos.getY()), Math.min(startPos.getZ(), endPos.getZ()));
         this.endPos = new BlockPos(Math.max(startPos.getX(), endPos.getX()), Math.max(startPos.getY(), endPos.getY()), Math.max(startPos.getZ(), endPos.getZ()));
         this.player = player;
+        this.origin = player == null ? null : player.level();
         this.firstBlock = firstBlock;
         this.secondBlock = secondBlock;
         this.storage = new ChangeStorage(type.toString(), player != null ? player.getUUID() : UUID.randomUUID());
@@ -158,6 +161,7 @@ public class TickedWorldOperation implements ITickedWorldOperation
         this.currentPos = BlockPos.ZERO;
         this.endPos = BlockPos.ZERO;
         this.player = player;
+        this.origin = player == null ? null : player.level();
         this.firstBlock = ItemStack.EMPTY;
         this.secondBlock = ItemStack.EMPTY;
         this.storage = storage;
@@ -182,21 +186,23 @@ public class TickedWorldOperation implements ITickedWorldOperation
         this.currentPos = NULL_POS;
         this.endPos = BlockPos.ZERO;
         this.player = player;
+        this.origin = player == null ? null : player.level();
         this.firstBlock = ItemStack.EMPTY;
         this.secondBlock = ItemStack.EMPTY;
-        this.storage = new ChangeStorage(operation + ":" + placer.getHandler().getBluePrint().getName(), player != null ? player.getUUID() : UUID.randomUUID());
+        // Automatic structures and restorations have no undo owner. StructurePlacer
+        // accepts null and can then skip snapshots of every block and block entity.
+        this.storage = player == null ? null : new ChangeStorage(operation + ":" + placer.getHandler().getBluePrint().getName(), player.getUUID());
         this.placer = placer;
     }
 
     @Override
     public boolean apply(final ServerLevel world)
     {
-        if (placer != null && !placer.isReady())
+        if (placer != null)
         {
-            return false;
+            if (placer.getHandler().getWorld() != world || !placer.isReady()) return false;
         }
-
-        if (player != null && player.level().dimension() != world.dimension())
+        else if (origin != null && origin != world)
         {
             return false;
         }
@@ -280,6 +286,9 @@ public class TickedWorldOperation implements ITickedWorldOperation
     private boolean run(final ServerLevel world)
     {
         final Player fakePlayer = player;
+        final int limit = Math.max(1, Structurize.getConfig().getServer().maxOperationsPerTick.get());
+        final int scanLimit = Math.max(1024, limit * 16);
+        int checked = 0;
         int count = 0;
         for (int y = currentPos.getY(); y <= endPos.getY(); y++)
         {
@@ -288,6 +297,11 @@ public class TickedWorldOperation implements ITickedWorldOperation
                 for (int z = currentPos.getZ(); z <= endPos.getZ(); z++)
                 {
                     final BlockPos here = new BlockPos(x, y, z);
+                    if (++checked > scanLimit)
+                    {
+                        currentPos = here;
+                        return false;
+                    }
                     final BlockState blockState = world.getBlockState(here);
                     final BlockEntity tileEntity = world.getBlockEntity(here);
                     boolean isMatch = false;
@@ -322,7 +336,7 @@ public class TickedWorldOperation implements ITickedWorldOperation
 
                     if (isMatch)
                     {
-                        if (pct < 100 && fakePlayer.getRandom().nextInt(100) > pct)
+                        if (pct < 100 && world.random.nextInt(100) >= pct)
                         {
                             continue;
                         }
@@ -340,9 +354,9 @@ public class TickedWorldOperation implements ITickedWorldOperation
                             BlockUtils.removeFluid(world, here);
                             if (firstBlock.getItem() instanceof BucketItem && !BlockUtils.isLiquidOnlyBlock(blockState.getBlock()))
                             {
-                                if (count >= Structurize.getConfig().getServer().maxOperationsPerTick.get())
+                                if (count >= limit)
                                 {
-                                    currentPos = new BlockPos(x, y, z);
+                                    currentPos = here.south();
                                     return false;
                                 }
                                 else
@@ -363,9 +377,9 @@ public class TickedWorldOperation implements ITickedWorldOperation
 
                         storage.addPostDataFor(here, world);
 
-                        if (count >= Structurize.getConfig().getServer().maxOperationsPerTick.get())
+                        if (count >= limit)
                         {
-                            currentPos = new BlockPos(x, y, z);
+                            currentPos = here.south();
                             return false;
                         }
                     }
@@ -380,6 +394,7 @@ public class TickedWorldOperation implements ITickedWorldOperation
     }
 
     @Override
+    @Nullable
     public ChangeStorage getChangeStorage()
     {
         return this.storage;

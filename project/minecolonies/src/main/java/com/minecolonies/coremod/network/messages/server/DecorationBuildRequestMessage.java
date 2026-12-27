@@ -177,7 +177,7 @@ public class DecorationBuildRequestMessage implements IMessage
               final String[] split = path.split("/");
               final String displayName = split[split.length - 1].replace(".blueprint", "");
 
-              final BlockState structureState = blueprint.getBlockInfoAsMap().get(blueprint.getPrimaryBlockOffset()).getState();
+              final BlockState structureState = blueprint.getRawBlockState(blueprint.getPrimaryBlockOffset());
               final WorkOrderType type = structureState != null && !(structureState.getBlock() instanceof BlockDecorationController)
                       ? WorkOrderType.BUILD : workOrderType;
 

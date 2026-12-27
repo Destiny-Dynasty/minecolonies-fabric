@@ -1,116 +1,111 @@
 package com.ldtteam.structurize.storage;
 
+import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.LinkedList;
-import java.util.Iterator;
+import java.util.ArrayDeque;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Queue;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
-/** Waits for blueprint futures to finish loading and processes them on server ticks. */
+/** Processes completed IO on the server thread of the level that requested it. */
 public final class ServerFutureProcessor
 {
-    private static final Queue<BlueprintProcessingData> blueprintConsumerQueue = new LinkedList<>();
-    private static final Queue<BlueprintDataProcessingData> blueprintDataConsumerQueue = new LinkedList<>();
-    private static final Queue<BlueprintListProcessingData> blueprintListConsumerQueue = new LinkedList<>();
+    private static final Map<ServerLevel, ArrayDeque<Pending<?>>> pending = new IdentityHashMap<>();
     private static boolean registered;
 
     private ServerFutureProcessor()
     {
     }
 
-    public static void register()
+    public static synchronized void register()
     {
-        if (registered)
-        {
-            return;
-        }
+        if (registered) return;
         registered = true;
         ServerTickEvents.END_WORLD_TICK.register(ServerFutureProcessor::processCompleted);
+        ServerWorldEvents.UNLOAD.register((server, level) -> pending.remove(level));
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> pending.keySet().removeIf(level -> level.getServer() == server));
     }
 
-    public static void queueBlueprint(@NotNull final BlueprintProcessingData processingData)
+    public static void queueBlueprint(@NotNull final BlueprintProcessingData data)
     {
-        blueprintConsumerQueue.add(processingData);
+        enqueue(data.level(), data.blueprintFuture(), data.consumer());
     }
 
-    public static void queueBlueprintList(@NotNull final BlueprintListProcessingData processingData)
+    public static void queueBlueprintList(@NotNull final BlueprintListProcessingData data)
     {
-        blueprintListConsumerQueue.add(processingData);
+        enqueue(data.level(), data.blueprintFuture(), data.consumer());
     }
 
-    public static void queueBlueprintData(@NotNull final BlueprintDataProcessingData processingData)
+    public static void queueBlueprintData(@NotNull final BlueprintDataProcessingData data)
     {
-        blueprintDataConsumerQueue.add(processingData);
+        enqueue(data.level(), data.blueprintDataFuture(), data.consumer());
     }
 
-    private static void processCompleted(final net.minecraft.server.level.ServerLevel level)
+    private static <T> void enqueue(final Level world, final Future<T> future, final Consumer<T> consumer)
     {
-        BlueprintProcessingData blueprintData;
-        while ((blueprintData = pollCompleted(blueprintConsumerQueue,
-          data -> data.level == level && data.blueprintFuture.isDone())) != null)
+        if (!(world instanceof ServerLevel level)) return;
+        final var server = level.getServer();
+        if (!server.isSameThread())
         {
-            accept(blueprintData.blueprintFuture, blueprintData.consumer);
+            server.execute(() -> {
+                if (server.getLevel(level.dimension()) == level) enqueue(level, future, consumer);
+            });
+            return;
         }
-
-        BlueprintDataProcessingData blueprintDataBytes;
-        while ((blueprintDataBytes = pollCompleted(blueprintDataConsumerQueue,
-          data -> data.level == level && data.blueprintDataFuture.isDone())) != null)
-        {
-            accept(blueprintDataBytes.blueprintDataFuture, blueprintDataBytes.consumer);
-        }
-
-        BlueprintListProcessingData blueprintList;
-        while ((blueprintList = pollCompleted(blueprintListConsumerQueue,
-          data -> data.level == level && data.blueprintFuture.isDone())) != null)
-        {
-            accept(blueprintList.blueprintFuture, blueprintList.consumer);
-        }
+        pending.computeIfAbsent(level, ignored -> new ArrayDeque<>()).addLast(new Pending<>(future, consumer));
     }
 
-    /**
-     * Removes the first completed entry for the current level without allowing
-     * a slow or unrelated dimension entry at the head of the global queue to
-     * starve ready server work.
-     */
-    private static <T> T pollCompleted(final Queue<T> queue, final Predicate<T> predicate)
+    private static void processCompleted(final ServerLevel level)
     {
-        final Iterator<T> iterator = queue.iterator();
-        while (iterator.hasNext())
+        final ArrayDeque<Pending<?>> queue = pending.get(level);
+        if (queue == null) return;
+        // Leave work submitted by a callback to the next tick, even for an already-completed future.
+        for (int remaining = queue.size(); remaining > 0; --remaining)
         {
-            final T entry = iterator.next();
-            if (predicate.test(entry))
+            final Pending<?> task = queue.removeFirst();
+            if (task.future().isDone()) task.accept();
+            else queue.addLast(task);
+        }
+        if (queue.isEmpty()) pending.remove(level);
+    }
+
+    private record Pending<T>(Future<T> future, Consumer<T> consumer)
+    {
+        void accept()
+        {
+            if (future.isCancelled()) return;
+            try
             {
-                iterator.remove();
-                return entry;
+                consumer.accept(future.get());
             }
-        }
-        return null;
-    }
-
-    private static <T> void accept(final Future<T> future, final Consumer<T> consumer)
-    {
-        try
-        {
-            consumer.accept(future.get());
-        }
-        catch (InterruptedException | ExecutionException e)
-        {
-            Thread.currentThread().interrupt();
-            e.printStackTrace();
+            catch (final InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+            }
+            catch (final CancellationException ignored)
+            {
+                // The request was cancelled after the completion check.
+            }
+            catch (final ExecutionException | RuntimeException e)
+            {
+                // An IO error must not set the interrupt flag on the server thread.
+                Log.getLogger().error("Unable to process a structure request", e);
+            }
         }
     }
 
     public record BlueprintProcessingData(Future<Blueprint> blueprintFuture, Level level, Consumer<Blueprint> consumer) { }
-
     public record BlueprintDataProcessingData(Future<byte[]> blueprintDataFuture, Level level, Consumer<byte[]> consumer) { }
-
     public record BlueprintListProcessingData(Future<List<Blueprint>> blueprintFuture, Level level, Consumer<List<Blueprint>> consumer) { }
 }

@@ -27,7 +27,8 @@ public class BlueprintTagUtils
     public static BlockPos getFirstPosForTag(final Blueprint blueprint, final String tagName)
     {
         final BlockPos anchorPos = blueprint.getPrimaryBlockOffset();
-        final CompoundTag nbt = blueprint.getBlockInfoAsMap().get(anchorPos).getTileEntityData();
+        final var anchor = blueprint.getBlockInfo(anchorPos);
+        final CompoundTag nbt = anchor == null ? null : anchor.getTileEntityData();
         if (nbt != null)
         {
             final Map<BlockPos, List<String>> tagPosMap = IBlueprintDataProviderBE.readTagPosMapFrom(nbt.getCompound(TAG_BLUEPRINTDATA));

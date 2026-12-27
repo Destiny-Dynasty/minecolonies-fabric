@@ -1,5 +1,6 @@
 package com.ldtteam.structurize.blueprints.v1;
 
+import org.jetbrains.annotations.Nullable;
 import com.ldtteam.structurize.api.util.BlockPosUtil;
 import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.util.EntityNbtUtils;
@@ -63,9 +64,27 @@ public class BlueprintUtil
       String name,
       Optional<BlockPos> anchorPos)
     {
-        final List<BlockState> pallete = new ArrayList<>();
-        // Allways add AIR to Pallete
-        pallete.add(Blocks.AIR.defaultBlockState());
+        return capture(world, pos, saveEntities, sizeX, sizeY, sizeZ, name, anchorPos, false);
+    }
+
+    /**
+     * Collect only the terrain a temporary structure may replace. Never stamp metadata on the
+     * world, copy live entities, or overwrite a container, protected block or another anchor.
+     */
+    @Nullable
+    public static Blueprint captureTerrain(final Level world, final BlockPos pos, final short sizeX, final short sizeY,
+      final short sizeZ, final BlockPos anchor)
+    {
+        return capture(world, pos, false, sizeX, sizeY, sizeZ, null, Optional.of(anchor), true);
+    }
+
+    private static Blueprint capture(final Level world, final BlockPos pos, final boolean saveEntities,
+      final short sizeX, final short sizeY, final short sizeZ, final String name, final Optional<BlockPos> anchorPos, final boolean terrain)
+    {
+        final List<BlockState> palette = new ArrayList<>();
+        final Map<BlockState, Short> indices = new IdentityHashMap<>();
+        palette.add(Blocks.AIR.defaultBlockState());
+        indices.put(Blocks.AIR.defaultBlockState(), (short) 0);
         final short[][][] structure = new short[sizeY][sizeZ][sizeX];
         final List<CompoundTag> tileEntities = new ArrayList<>();
 
@@ -73,26 +92,27 @@ public class BlueprintUtil
 
         for (final BlockPos mutablePos : BlockPos.betweenClosed(pos, pos.offset(sizeX - 1, sizeY - 1, sizeZ - 1)))
         {
-            BlockState state = world.getBlockState(mutablePos);
-            String modName = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace();
-
-            short x = (short) (mutablePos.getX() - pos.getX()), y = (short) (mutablePos.getY() - pos.getY()),
+            final BlockState state = world.getBlockState(mutablePos);
+            if (terrain && (state.hasBlockEntity() || state.getDestroySpeed(world, mutablePos) < 0)) return null;
+            final short x = (short) (mutablePos.getX() - pos.getX()), y = (short) (mutablePos.getY() - pos.getY()),
               z = (short) (mutablePos.getZ() - pos.getZ());
-
-            if (!modName.equals("minecraft") && !modName.equals(MOD_ID))
+            Short index = indices.get(state);
+            if (index == null)
             {
-                if (!FabricLoader.getInstance().isModLoaded(modName))
+                if (palette.size() >= Short.MAX_VALUE) throw new IllegalArgumentException("Blueprint palette exceeds the format limit");
+                index = (short) palette.size();
+                indices.put(state, index);
+                palette.add(state);
+                // A Fabric mod id need not match the namespace it uses in the block registry.
+                final String namespace = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace();
+                if (!namespace.equals("minecraft") && !namespace.equals(MOD_ID) && !requiredMods.contains(namespace)
+                      && FabricLoader.getInstance().isModLoaded(namespace))
                 {
-                    structure[y][z][x] = (short) pallete.indexOf(Blocks.AIR.defaultBlockState());
-                    continue;
-                }
-                if (!requiredMods.contains(modName))
-                {
-                    requiredMods.add(modName);
+                    requiredMods.add(namespace);
                 }
             }
-
-            final BlockEntity te = world.getBlockEntity(mutablePos);
+            structure[y][z][x] = index;
+            final BlockEntity te = state.hasBlockEntity() ? world.getBlockEntity(mutablePos) : null;
             if (te != null)
             {
                 CompoundTag teTag = te.saveWithFullMetadata();
@@ -101,11 +121,6 @@ public class BlueprintUtil
                 teTag.putShort("z", z);
                 tileEntities.add(teTag);
             }
-            if (!pallete.contains(state))
-            {
-                pallete.add(state);
-            }
-            structure[y][z][x] = (short) pallete.indexOf(state);
         }
 
         final CompoundTag[] tes = tileEntities.toArray(new CompoundTag[0]);
@@ -146,7 +161,7 @@ public class BlueprintUtil
             entitiesTag.add(entityTag);
         }
 
-        final Blueprint schem = new Blueprint(sizeX, sizeY, sizeZ, (short) pallete.size(), pallete, structure, tes, requiredMods);
+        final Blueprint schem = new Blueprint(sizeX, sizeY, sizeZ, (short) palette.size(), palette, structure, tes, requiredMods);
         schem.setEntities(entitiesTag.toArray(new CompoundTag[0]));
 
         if (anchorPos.isPresent())
@@ -157,10 +172,14 @@ public class BlueprintUtil
         }
 
         // Blueprints do auto-calc anchors when missing, so if it uses a blueprint provider as anchor we fill in the schematic data afterwards to both TE and blueprint
+        if (terrain) return schem;
         final BlockEntity tile = world.getBlockEntity(pos.offset(schem.getPrimaryBlockOffset()));
-        if (tile instanceof IBlueprintDataProviderBE)
+        final var primary = schem.getBlockInfo(schem.getPrimaryBlockOffset());
+        if (tile instanceof IBlueprintDataProviderBE && primary != null && primary.hasTileEntityData())
         {
-            final CompoundTag blueprintData = (CompoundTag) schem.getBlockInfoAsMap().get(schem.getPrimaryBlockOffset()).getTileEntityData().get(TAG_BLUEPRINTDATA);
+            final CompoundTag data = primary.getTileEntityData();
+            final CompoundTag blueprintData = data.getCompound(TAG_BLUEPRINTDATA);
+            data.put(TAG_BLUEPRINTDATA, blueprintData);
 
             if (name != null)
             {
@@ -221,12 +240,16 @@ public class BlueprintUtil
 
         // Adding Tile Entities
         final ListTag finishedTes = new ListTag();
-        final CompoundTag[] tes = Arrays.stream(schem.getTileEntities())
-                                    .flatMap(Arrays::stream)
-                                    .flatMap(Arrays::stream)
-                                    .filter(Objects::nonNull)
-                                    .toArray(CompoundTag[]::new);
-        finishedTes.addAll(Arrays.asList(tes));
+        for (final CompoundTag[][] layer : schem.getTileEntities())
+        {
+            for (final CompoundTag[] row : layer)
+            {
+                for (final CompoundTag tile : row)
+                {
+                    if (tile != null) finishedTes.add(tile);
+                }
+            }
+        }
         tag.put("tile_entities", finishedTes);
 
         // Adding Entities
@@ -277,10 +300,10 @@ public class BlueprintUtil
 
     public static List<BlockState> fixPalette(final int oldDataVersion, final ListTag paletteTag)
     {
-        final short paletteSize = (short) paletteTag.size();
-        final List<BlockState> palette = new ArrayList<>();
-
-        for (short i = 0; i < paletteSize; i++)
+        final int paletteSize = paletteTag.size();
+        if (paletteSize > Short.MAX_VALUE) throw new IllegalArgumentException("Invalid blueprint palette size");
+        final List<BlockState> palette = new ArrayList<>(paletteSize);
+        for (int i = 0; i < paletteSize; i++)
         {
             final CompoundTag nbt = paletteTag.getCompound(i);
             try
@@ -355,7 +378,7 @@ public class BlueprintUtil
     {
         final CompoundTag[] tileEntities = new CompoundTag[tileEntitiesTag.size()];
 
-        for (short i = 0; i < tileEntities.length; i++)
+        for (int i = 0; i < tileEntities.length; i++)
         {
             final CompoundTag nbt = tileEntitiesTag.getCompound(i);
 
@@ -395,7 +418,7 @@ public class BlueprintUtil
     {
         final CompoundTag[] entities = new CompoundTag[entitiesTag.size()];
 
-        for (short i = 0; i < entities.length; i++)
+        for (int i = 0; i < entities.length; i++)
         {
             final CompoundTag nbt = entitiesTag.getCompound(i);
 
@@ -615,37 +638,22 @@ public class BlueprintUtil
      */
     private static int[] convertBlocksToSaveData(short[][][] multDimArray, short sizeX, short sizeY, short sizeZ)
     {
-        // Converting 3 Dimensional Array to One DImensional
-        short[] oneDimArray = new short[sizeX * sizeY * sizeZ];
-
-        int j = 0;
-        for (short y = 0; y < sizeY; y++)
+        final int count = Math.multiplyExact(sizeX * sizeY, sizeZ);
+        final int[] packed = new int[(count + 1) >>> 1];
+        int index = 0;
+        for (int y = 0; y < sizeY; ++y)
         {
-            for (short z = 0; z < sizeZ; z++)
+            for (int z = 0; z < sizeZ; ++z)
             {
-                for (short x = 0; x < sizeX; x++)
+                final short[] row = multDimArray[y][z];
+                for (int x = 0; x < sizeX; ++x, ++index)
                 {
-                    oneDimArray[j++] = multDimArray[y][z][x];
+                    if ((index & 1) == 0) packed[index >>> 1] = row[x] << 16;
+                    else packed[index >>> 1] |= row[x] & 0xffff;
                 }
             }
         }
-
-        // Converting short Array to int Array
-        int[] ints = new int[(int) Math.ceil(oneDimArray.length / 2f)];
-
-        int currentInt;
-        for (int i = 1; i < oneDimArray.length; i += 2)
-        {
-            currentInt = oneDimArray[i - 1];
-            currentInt = currentInt << 16 | oneDimArray[i];
-            ints[(int) Math.ceil(i / 2f) - 1] = currentInt;
-        }
-        if (oneDimArray.length % 2 == 1)
-        {
-            currentInt = oneDimArray[oneDimArray.length - 1] << 16;
-            ints[ints.length - 1] = currentInt;
-        }
-        return ints;
+        return packed;
     }
 
     /**
@@ -659,29 +667,25 @@ public class BlueprintUtil
      */
     public static short[][][] convertSaveDataToBlocks(int[] ints, short sizeX, short sizeY, short sizeZ)
     {
-        // Convert int array to short array
-        short[] oneDimArray = new short[ints.length * 2];
-
-        for (int i = 0; i < ints.length; i++)
+        final long count = (long) sizeX * sizeY * sizeZ;
+        if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0 || count > Integer.MAX_VALUE || (count + 1) / 2 > ints.length)
         {
-            oneDimArray[i * 2] = (short) (ints[i] >> 16);
-            oneDimArray[(i * 2) + 1] = (short) (ints[i]);
+            throw new IllegalArgumentException("Invalid or truncated blueprint volume " + sizeX + "x" + sizeY + "x" + sizeZ);
         }
-
-        // Convert 1 Dimensional Array to 3 Dimensional Array
-        short[][][] multDimArray = new short[sizeY][sizeZ][sizeX];
-
-        int i = 0;
-        for (short y = 0; y < sizeY; y++)
+        final short[][][] blocks = new short[sizeY][sizeZ][sizeX];
+        int index = 0;
+        for (int y = 0; y < sizeY; ++y)
         {
-            for (short z = 0; z < sizeZ; z++)
+            for (int z = 0; z < sizeZ; ++z)
             {
-                for (short x = 0; x < sizeX; x++)
+                final short[] row = blocks[y][z];
+                for (int x = 0; x < sizeX; ++x, ++index)
                 {
-                    multDimArray[y][z][x] = oneDimArray[i++];
+                    final int packed = ints[index >>> 1];
+                    row[x] = (short) ((index & 1) == 0 ? packed >>> 16 : packed);
                 }
             }
         }
-        return multDimArray;
+        return blocks;
     }
 }

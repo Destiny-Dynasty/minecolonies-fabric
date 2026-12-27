@@ -67,6 +67,11 @@ public final class Manager
         }
         lifecycleRegistered = true;
         ServerLifecycleEvents.SERVER_STARTED.register(server -> currentServer = server);
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            scanToolOperationPool.clear();
+            changeQueue.clear();
+            serverUUID = null;
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             if (currentServer == server)
             {
@@ -88,10 +93,8 @@ public final class Manager
             if (operation != null && operation.apply(world))
             {
                 scanToolOperationPool.pop();
-                if (!operation.isUndoRedo())
-                {
-                    addToUndoRedoCache(operation.getChangeStorage());
-                }
+                final ChangeStorage storage = operation.getChangeStorage();
+                if (storage != null && !operation.isUndoRedo()) addToUndoRedoCache(storage);
             }
         }
     }
@@ -113,15 +116,15 @@ public final class Manager
      */
     public static void addToUndoRedoCache(final ChangeStorage storage)
     {
-        final List<ChangeStorage> storages = changeQueue.computeIfAbsent(storage.getPlayerID(), key -> new ArrayList<>());
-        if (!storages.contains(storage))
+        final int limit = Structurize.getConfig().getServer().maxCachedChanges.get();
+        if (limit <= 0)
         {
-            storages.add(0, storage);
-            if (storages.size() >= Structurize.getConfig().getServer().maxCachedChanges.get())
-            {
-                storages.remove(storages.size() - 1);
-            }
+            changeQueue.clear();
+            return;
         }
+        final List<ChangeStorage> storages = changeQueue.computeIfAbsent(storage.getPlayerID(), key -> new ArrayList<>());
+        if (!storages.contains(storage)) storages.add(0, storage);
+        while (storages.size() > limit) storages.remove(storages.size() - 1);
     }
 
     /**
@@ -132,7 +135,8 @@ public final class Manager
      */
     public static List<ChangeStorage> getChangeStoragesForPlayer(final UUID player)
     {
-        return changeQueue.getOrDefault(player, new ArrayList<>());
+        final List<ChangeStorage> history = changeQueue.get(player);
+        return history == null ? new ArrayList<>() : history;
     }
 
     /**

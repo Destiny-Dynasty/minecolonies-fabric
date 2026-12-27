@@ -1,11 +1,11 @@
 package com.minecolonies.api.tileentities;
 
+import java.util.Objects;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.StructurePackMeta;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.util.BlockInfo;
-import com.minecolonies.api.IMinecoloniesAPI;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
@@ -56,7 +56,6 @@ import java.util.function.Predicate;
 
 import static com.minecolonies.api.util.constant.BuildingConstants.DEACTIVATED;
 import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_BUILDING_TYPE;
-import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_NAME;
 
 /**
  * Class which handles the tileEntity of our colonyBuildings.
@@ -350,6 +349,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void load(@NotNull final CompoundTag compound)
     {
+        cancelPendingBlueprint();
         // Reading schematic data notifies the live building. Its callback must
         // see this load's identity, rather than an empty or previously used pack.
         final String schematicName = compound.contains(IBlueprintDataProviderBE.TAG_BLUEPRINTDATA)
@@ -403,7 +403,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
                     }
                 }
             }
-            else if (StructurePacks.selectedPack != null)
+            else if (level != null && level.isClientSide && StructurePacks.selectedPack != null)
             {
                 packName = StructurePacks.selectedPack.getName();
             }
@@ -419,8 +419,8 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
             path += ".blueprint";
         }
 
-        this.packMeta = packName;
-        this.path = path;
+        this.packMeta = packName == null ? "" : packName;
+        this.path = path == null ? "" : path;
 
         if (compound.contains(TAG_BUILDING_TYPE))
         {
@@ -463,16 +463,22 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
             updateColonyReferences();
         }
 
-        if (pendingBlueprintFuture != null && pendingBlueprintFuture.isDone())
+        final Future<Blueprint> request = pendingBlueprintFuture;
+        if (request != null && request.isDone())
         {
+            pendingBlueprintFuture = null;
+            if (request.isCancelled() || isRemoved() || level.getBlockEntity(worldPosition) != this) return;
             try
             {
-                processBlueprint(pendingBlueprintFuture.get());
-                pendingBlueprintFuture = null;
+                processBlueprint(request.get());
             }
-            catch (InterruptedException | ExecutionException e)
+            catch (final InterruptedException e)
             {
-                e.printStackTrace();
+                Thread.currentThread().interrupt();
+            }
+            catch (final ExecutionException | RuntimeException e)
+            {
+                Log.getLogger().warn("Cannot restore hut metadata at {} from {} / {}", worldPosition, packMeta, path, e);
             }
         }
     }
@@ -535,19 +541,21 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
      */
     public void setStructurePack(final StructurePackMeta style)
     {
-        this.packMeta = style.getName();
+        if (style != null) setPackName(style.getName());
     }
 
     @Override
     public void setBlueprintPath(final String path)
     {
-        this.path = path;
+        if (!Objects.equals(this.path, path)) cancelPendingBlueprint();
+        this.path = path == null ? "" : path;
     }
 
     @Override
     public void setPackName(final String packName)
     {
-        this.packMeta = packName;
+        if (!Objects.equals(this.packMeta, packName)) cancelPendingBlueprint();
+        this.packMeta = packName == null ? "" : packName;
     }
 
     @Override
@@ -650,39 +658,84 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
      */
     public void reactivate()
     {
-        final List<String> tags = new ArrayList<>(this.getPositionedTags().get(BlockPos.ZERO));
-        tags.remove(DEACTIVATED);
-        if (tags.isEmpty())
+        if (level == null || level.isClientSide || isRemoved()) return;
+        String style = null;
+        for (final String tag : getPositionedTags().getOrDefault(BlockPos.ZERO, List.of()))
         {
-            this.pendingBlueprintFuture = StructurePacks.getBlueprintFuture(this.packMeta, this.path);
+            if (!DEACTIVATED.equals(tag) && !tag.isBlank())
+            {
+                style = tag;
+                break;
+            }
+        }
+        if (style == null)
+        {
+            requestBlueprint(packMeta, path);
             return;
         }
 
-        // First tag on those buildings always has to be the stylename.
-        String tagName = tags.get(0);
-        final String blueprintPath;
+        final int slash = style.indexOf('/');
         final String packName;
-        if (tagName.contains("/"))
+        final String blueprintPath;
+        if (slash > 0)
         {
-            final String[] split = tagName.split("/");
-            packName = split[0];
-            blueprintPath = tagName.replace(packName, "");
+            packName = style.substring(0, slash);
+            blueprintPath = style.substring(slash + 1);
+        }
+        else if (!getSchematicName().isEmpty())
+        {
+            final String name = getSchematicName();
+            final int last = name.length() - 1;
+            packName = BlueprintMapping.getStyleMapping(style);
+            blueprintPath = BlueprintMapping.getPathMapping(style, name.substring(0, last)) + name.substring(last) + ".blueprint";
         }
         else
         {
-            final String level = this.getSchematicName().substring(this.getSchematicName().length() - 1);
-            packName = BlueprintMapping.getStyleMapping(tagName);
-            blueprintPath = BlueprintMapping.getPathMapping(tagName, this.getSchematicName().substring(0, this.getSchematicName().length() - 1)) + level + ".blueprint";
-        }
-
-        if (!StructurePacks.hasPack(packName))
-        {
-            this.pendingBlueprintFuture = StructurePacks.getBlueprintFuture(this.packMeta, this.path);
+            requestBlueprint(packMeta, path);
             return;
         }
+        if (StructurePacks.hasPack(packName) && !blueprintPath.isBlank()) requestBlueprint(packName, blueprintPath);
+        else requestBlueprint(packMeta, path);
+    }
 
-        this.setStructurePack(StructurePacks.getStructurePack(packName));
-        this.pendingBlueprintFuture = StructurePacks.getBlueprintFuture(packName, blueprintPath);
+    public void refreshSchematicData(final String fallbackPack, final String fallbackPath)
+    {
+        if (pendingBlueprintFuture != null || isRemoved() || level == null || level.isClientSide) return;
+        if (!getSchematicName().isEmpty() && !path.isBlank() && StructurePacks.hasPack(packMeta)) requestBlueprint(packMeta, path);
+        else requestBlueprint(fallbackPack, fallbackPath);
+    }
+
+    private void requestBlueprint(final String packName, final String blueprintPath)
+    {
+        cancelPendingBlueprint();
+        if (packName == null || packName.isBlank() || blueprintPath == null || blueprintPath.isBlank()) return;
+        pendingBlueprintFuture = StructurePacks.getBlueprintFuture(packName, blueprintPath);
+    }
+
+    private void cancelPendingBlueprint()
+    {
+        if (pendingBlueprintFuture != null)
+        {
+            pendingBlueprintFuture.cancel(false);
+            pendingBlueprintFuture = null;
+        }
+    }
+
+    @Override
+    public void setRemoved()
+    {
+        cancelPendingBlueprint();
+        invalidateContainers();
+        super.setRemoved();
+    }
+
+    /** Derive the turn from the same mirrored state used by Blueprint.rotateWithMirror. */
+    public static int rotationFor(final Blueprint blueprint, final BlockState hut, final boolean mirrored)
+    {
+        final BlockState anchor = blueprint.getRawBlockState(blueprint.getPrimaryBlockOffset());
+        if (anchor == null || !(anchor.getBlock() instanceof AbstractBlockHut) || !(hut.getBlock() instanceof AbstractBlockHut)) return -1;
+        final int original = (mirrored ? anchor.mirror(Mirror.FRONT_BACK) : anchor).getValue(AbstractBlockHut.FACING).get2DDataValue();
+        return (hut.getValue(AbstractBlockHut.FACING).get2DDataValue() - original) & 3;
     }
 
     /**
@@ -694,44 +747,28 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     {
         if (blueprint == null)
         {
-            Log.getLogger().error("Invalid building details for reactivation");
+            Log.getLogger().warn("No blueprint for hut metadata at {}", worldPosition);
             return;
         }
-
-        final BlockState structureState = blueprint.getBlockState(blueprint.getPrimaryBlockOffset());
-        if (structureState != null)
+        final int rotation = rotationFor(blueprint, getBlockState(), isMirrored());
+        if (rotation < 0)
         {
-            if (!(structureState.getBlock() instanceof AbstractBlockHut) || !(level.getBlockState(this.getPosition()).getBlock() instanceof AbstractBlockHut))
-            {
-                Log.getLogger().error(String.format("Schematic %s doesn't have a correct Primary Offset", blueprint.getName()));
-                return;
-            }
-            final int structureRotation = structureState.getValue(AbstractBlockHut.FACING).get2DDataValue();
-            final int worldRotation = level.getBlockState(this.getPosition()).getValue(AbstractBlockHut.FACING).get2DDataValue();
-
-            final int rotation;
-            if (structureRotation <= worldRotation)
-            {
-                rotation = worldRotation - structureRotation;
-            }
-            else
-            {
-                rotation = 4 + worldRotation - structureRotation;
-            }
-
-            blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotation), this.isMirrored() ? Mirror.FRONT_BACK : Mirror.NONE, level);
-            final BlockInfo info = blueprint.getBlockInfoAsMap().getOrDefault(blueprint.getPrimaryBlockOffset(), null);
-
-            if (info.getTileEntityData() != null)
-            {
-                final CompoundTag teCompound = info.getTileEntityData().copy();
-                final CompoundTag tagData = teCompound.getCompound(TAG_BLUEPRINTDATA);
-
-                tagData.putString(TAG_PACK, blueprint.getPackName());
-                final String location = StructurePacks.getStructurePack(blueprint.getPackName()).getSubPath(blueprint.getFilePath().resolve(blueprint.getFileName()));
-                tagData.putString(TAG_NAME, location);
-                this.readSchematicDataFromNBT(teCompound);
-            }
+            Log.getLogger().warn("Invalid hut anchor for {} at {}", blueprint.getName(), worldPosition);
+            return;
         }
+        blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotation), isMirrored() ? Mirror.FRONT_BACK : Mirror.NONE, level);
+        final BlockInfo info = blueprint.getBlockInfo(blueprint.getPrimaryBlockOffset());
+        final var pack = StructurePacks.getStructurePack(blueprint.getPackName());
+        if (info == null || !info.hasTileEntityData() || pack == null || !info.getTileEntityData().contains(TAG_BLUEPRINTDATA)) return;
+        final String location = pack.getSubPath(blueprint.getFilePath().resolve(blueprint.getFileName() + ".blueprint")).replace('\\', '/');
+        setPackName(blueprint.getPackName());
+        setBlueprintPath(location);
+        if (building != null && building.getTileEntity() == this)
+        {
+            if (!packMeta.equals(building.getStructurePack())) building.setStructurePack(packMeta);
+            if (!path.equals(building.getBlueprintPath())) building.setBlueprintPath(path);
+        }
+        readSchematicDataFromNBT(info.getTileEntityData().copy());
+        setChanged();
     }
 }
