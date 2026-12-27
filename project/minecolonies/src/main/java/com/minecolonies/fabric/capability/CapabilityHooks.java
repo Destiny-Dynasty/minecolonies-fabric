@@ -219,8 +219,7 @@ public final class CapabilityHooks
                         ? new SidedInvWrapper(sided, face) : new InvWrapper(inventory);
                     handlers.put(face, new java.lang.ref.WeakReference<>(handler));
                 }
-                final IItemHandler resolved = handler;
-                return LazyOptional.of(() -> resolved).cast();
+                return LazyOptional.ofValue(handler).cast();
             }
         };
     }

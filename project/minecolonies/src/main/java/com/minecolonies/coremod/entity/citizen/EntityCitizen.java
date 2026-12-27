@@ -1975,9 +1975,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             {
                 return super.getCapability(capability, facing);
             }
-            final InventoryCitizen inv = data.getInventory();
-
-            return LazyOptional.of(() -> (T) inv);
+            return LazyOptional.ofValue(data.getInventory()).cast();
         }
 
         return super.getCapability(capability, facing);

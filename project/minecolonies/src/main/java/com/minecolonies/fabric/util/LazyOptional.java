@@ -10,25 +10,28 @@ import java.util.function.Supplier;
 /** Small Optional-like capability handle with Forge-compatible call shapes. */
 public final class LazyOptional<T>
 {
-    private static final LazyOptional<?> EMPTY = new LazyOptional<>(() -> null);
-    static
+    private static final Object UNRESOLVED = new Object();
+    private static final LazyOptional<?> EMPTY = new LazyOptional<>(null, null);
+
+    private Supplier<? extends T> factory;
+    /** One read per lookup. Null is an empty or invalidated handle. */
+    private volatile Object state;
+
+    private LazyOptional(final Supplier<? extends T> factory, final Object state)
     {
-        EMPTY.resolved = true;
+        this.factory = factory;
+        this.state = state;
     }
 
-    private final Supplier<? extends T> factory;
-    private volatile boolean resolved;
-    private volatile boolean invalid;
-    private volatile T value;
-
-    private LazyOptional(final Supplier<? extends T> factory)
+    /** Use for an already constructed capability without retaining a capturing lambda. */
+    public static <T> LazyOptional<T> ofValue(final T value)
     {
-        this.factory = Objects.requireNonNull(factory);
+        return value == null ? empty() : new LazyOptional<>(null, value);
     }
 
     public static <T> LazyOptional<T> of(final Supplier<? extends T> factory)
     {
-        return new LazyOptional<>(factory);
+        return new LazyOptional<>(Objects.requireNonNull(factory), UNRESOLVED);
     }
 
     public static <T> LazyOptional<T> empty()
@@ -36,41 +39,46 @@ public final class LazyOptional<T>
         return EMPTY.cast();
     }
 
+    @SuppressWarnings("unchecked")
     private T value()
     {
-        if (!resolved)
+        final Object current = state;
+        return current == UNRESOLVED ? initialize() : (T) current;
+    }
+
+    @SuppressWarnings("unchecked")
+    private synchronized T initialize()
+    {
+        if (state == UNRESOLVED)
         {
-            synchronized (this)
-            {
-                if (!resolved)
-                {
-                    value = factory.get();
-                    resolved = true;
-                }
-            }
+            final T result = factory.get();
+            factory = null;
+            // A provider may have invalidated itself while initializing.
+            if (state == UNRESOLVED) state = result;
         }
-        return value;
+        return (T) state;
     }
 
     public boolean isPresent()
     {
-        return !invalid && value() != null;
+        return value() != null;
     }
 
     public T orElse(final T fallback)
     {
-        return isPresent() ? value : fallback;
+        final T snapshot = value();
+        return snapshot == null ? fallback : snapshot;
     }
 
     public T orElseGet(final Supplier<? extends T> fallback)
     {
-        return isPresent() ? value : fallback == null ? null : fallback.get();
+        final T snapshot = value();
+        return snapshot != null || fallback == null ? snapshot : fallback.get();
     }
 
-    /** Resolves this handle to the JDK Optional shape used by newer callers. */
     public Optional<T> resolve()
     {
-        return isPresent() ? Optional.of(value) : Optional.empty();
+        return Optional.ofNullable(value());
     }
 
     public <U> Optional<U> map(final Function<? super T, ? extends U> mapper)
@@ -80,13 +88,15 @@ public final class LazyOptional<T>
 
     public T orElseThrow()
     {
-        if (!isPresent()) throw new NoSuchElementException("Empty LazyOptional");
-        return value;
+        final T snapshot = value();
+        if (snapshot == null) throw new NoSuchElementException("Empty LazyOptional");
+        return snapshot;
     }
 
     public void ifPresent(final Consumer<? super T> consumer)
     {
-        if (isPresent()) consumer.accept(value);
+        final T snapshot = value();
+        if (snapshot != null) consumer.accept(snapshot);
     }
 
     @SuppressWarnings("unchecked")
@@ -98,13 +108,17 @@ public final class LazyOptional<T>
 
     public <U> LazyOptional<U> lazyMap(final Function<? super T, ? extends U> mapper)
     {
-        return LazyOptional.of(() -> isPresent() ? mapper.apply(value) : null);
+        return LazyOptional.of(() ->
+        {
+            final T snapshot = value();
+            return snapshot == null ? null : mapper.apply(snapshot);
+        });
     }
 
-    public void invalidate()
+    public synchronized void invalidate()
     {
         if (this == EMPTY) return;
-        invalid = true;
-        value = null;
+        factory = null;
+        state = null;
     }
 }
