@@ -1,5 +1,8 @@
 package com.minecolonies.api.entity;
 
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import java.util.Optional;
 import net.minecraft.world.level.chunk.LevelChunk;
 import java.util.function.Predicate;
 import net.minecraft.world.level.block.state.BlockState;
@@ -174,39 +177,93 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
     }
 
     /**
-     * Gravity repeatedly tests a stationary mob against the same floor. Re-read the actual
-     * block on each check so breaking a floor takes effect immediately. Edges, partial shapes,
-     * context-sensitive blocks and moving entities keep the normal collision solver.
+     * A full block under the horizontal centre is the nearest support. Require a previous support at
+     * this height, and ask the world again on every check. Exact ties and partial shapes go to vanilla.
      */
-    private boolean standingOnFullBlock()
+    @Nullable
+    private BlockPos fullSupport()
     {
-        final BlockPos floor = mainSupportingBlockPos.orElse(null);
-        if (floor == null || getBoundingBox().minY != floor.getY() + 1.0
-              || getX() <= floor.getX() || getX() >= floor.getX() + 1.0
-              || getZ() <= floor.getZ() || getZ() >= floor.getZ() + 1.0)
-        {
-            return false;
-        }
+        final BlockPos previous = mainSupportingBlockPos.orElse(null);
+        if (previous == null || getBoundingBox().minY != previous.getY() + 1.0) return null;
+        final BlockPos feet = blockPosition();
+        if (feet.getY() != previous.getY() + 1 || getX() == feet.getX() || getZ() == feet.getZ()) return null;
+        final BlockPos floor = feet.getX() == previous.getX() && feet.getZ() == previous.getZ() ? previous : feet.below();
         final BlockState state = level().getBlockState(floor);
-        return !state.getBlock().hasDynamicShape() && state.getCollisionShape(level(), floor) == Shapes.block();
+        return !state.getBlock().hasDynamicShape() && state.getCollisionShape(level(), floor) == Shapes.block() ? floor : null;
     }
 
     @Override
     protected Vec3 collide(final Vec3 motion)
     {
-        if (motion.x == 0.0 && motion.z == 0.0 && motion.y < 0.0 && onGround() && standingOnFullBlock())
+        if (motion.y < 0.0 && onGround() && fullSupport() != null)
         {
-            return Vec3.ZERO;
+            if (motion.x == 0.0 && motion.z == 0.0) return Vec3.ZERO;
+            if (motion.y >= -0.5 && isWalkingDelta(motion.x) && isWalkingDelta(motion.z))
+            {
+                final AABB swept = getBoundingBox().expandTowards(motion);
+                if (clearWalk(swept) && !level().getWorldBorder().isInsideCloseToBorder(this, swept)
+                      && level().getEntityCollisions(this, swept).isEmpty())
+                {
+                    return new Vec3(motion.x, 0.0, motion.z);
+                }
+            }
         }
         return super.collide(motion);
+    }
+
+    private static boolean isWalkingDelta(final double value)
+    {
+        return value == 0.0 || (Math.abs(value) >= 1.0E-7 && Math.abs(value) <= 0.5);
+    }
+
+    /**
+     * On a flat walk Y clips to zero first. Only skip the shape iterator if the body sweeps
+     * exclusively through air and nothing can protrude into it. Inspect the same one-cell halo
+     * as BlockCollisions, including the ground and moving pistons. Never load adjacent chunks.
+     */
+    private boolean clearWalk(final AABB swept)
+    {
+        final int minX = Mth.floor(swept.minX - 1.0E-7);
+        final int maxX = Mth.floor(swept.maxX + 1.0E-7);
+        final int minZ = Mth.floor(swept.minZ - 1.0E-7);
+        final int maxZ = Mth.floor(swept.maxZ + 1.0E-7);
+        if (((minX - 1) >> 4) != ((maxX + 1) >> 4) || ((minZ - 1) >> 4) != ((maxZ + 1) >> 4)) return false;
+        final int feet = blockPosition().getY();
+        final int top = Mth.floor(swept.maxY + 1.0E-7);
+        final Level level = level();
+        if (level.isOutsideBuildHeight(feet - 2) || level.isOutsideBuildHeight(top + 1)) return false;
+        final LevelChunk chunk = level.getChunkSource().getChunkNow(minX >> 4, minZ >> 4);
+        if (chunk == null) return false;
+        for (int y = feet - 2; y <= top + 1; ++y)
+        {
+            final LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
+            if (section.hasOnlyAir()) continue;
+            for (int z = minZ - 1; z <= maxZ + 1; ++z)
+            {
+                for (int x = minX - 1; x <= maxX + 1; ++x)
+                {
+                    final BlockState state = section.getBlockState(x & 15, y & 15, z & 15);
+                    if (state.isAir()) continue;
+                    if ((y >= feet && y <= top && z >= minZ && z <= maxZ && x >= minX && x <= maxX)
+                          || state.hasLargeCollisionShape() || state.is(Blocks.MOVING_PISTON)) return false;
+                }
+            }
+        }
+        return true;
     }
 
     @Override
     protected void checkSupportingBlock(final boolean grounded, @Nullable final Vec3 movement)
     {
-        // The full cube below the center is still the nearest support. Keep the existing
-        // Optional and block position. Vanilla clears both flags when leaving the ground.
-        if (grounded && standingOnFullBlock()) return;
+        if (grounded)
+        {
+            final BlockPos floor = fullSupport();
+            if (floor != null)
+            {
+                if (mainSupportingBlockPos.orElse(null) != floor) mainSupportingBlockPos = Optional.of(floor);
+                return;
+            }
+        }
         super.checkSupportingBlock(grounded, movement);
     }
 

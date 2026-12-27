@@ -72,6 +72,11 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
             ++pushes;
         }
 
+        Vec3 clip(final Vec3 delta)
+        {
+            return collide(delta);
+        }
+
         boolean inFluid()
         {
             return updateInWaterStateAndDoFluidPushing();
@@ -115,6 +120,50 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         level.setBlockAndUpdate(floor, Blocks.AIR.defaultBlockState());
         mob.move(MoverType.SELF, gravity);
         helper.assertTrue(!mob.onGround() && mob.getY() < at.y - 0.5 && !mob.isSupportedBy(floor), "Floated over a removed floor");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
+    public void walkingAgreesWithVanillaCollisionShapes(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final ContactCitizen mob = new ContactCitizen(level);
+        mob.setMaxUpStep(0);
+        final BlockPos floor = helper.absolutePos(new BlockPos(2, 1, 2));
+        final BlockPos ahead = floor.east();
+        level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+        final Vec3 origin = Vec3.atBottomCenterOf(floor.above());
+        for (final var ground : List.of(Blocks.STONE, Blocks.STONE_SLAB, Blocks.AIR, Blocks.OAK_FENCE, Blocks.COBBLESTONE_WALL))
+        {
+            level.setBlockAndUpdate(ahead, ground.defaultBlockState());
+            for (final var obstacle : List.of(Blocks.AIR, Blocks.STONE, Blocks.STONE_SLAB, Blocks.OAK_FENCE_GATE, Blocks.SNOW))
+            {
+                level.setBlockAndUpdate(ahead.above(), obstacle.defaultBlockState());
+                for (final double start : new double[] {0.0, 0.16, 0.19})
+                {
+                    mob.setPos(origin.add(start, 0, 0));
+                    mob.setOnGround(true);
+                    for (final double dx : new double[] {0.01, 0.18, 0.35, 0.5})
+                    {
+                        final Vec3 delta = new Vec3(dx, -0.0784, -0.04);
+                        final var box = mob.getBoundingBox();
+                        final Vec3 expected = Entity.collideBoundingBox(mob, delta, box, level, level.getEntityCollisions(mob, box.expandTowards(delta)));
+                        final Vec3 actual = mob.clip(delta);
+                        helper.assertTrue(actual.distanceToSqr(expected) < 1.0E-16,
+                          "Walk through " + ground + "/" + obstacle + " moved " + actual + ", expected " + expected);
+                    }
+                }
+            }
+        }
+        level.setBlockAndUpdate(ahead.above(), Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(ahead, Blocks.STONE.defaultBlockState());
+        mob.setPos(origin);
+        mob.setOnGround(true);
+        for (int i = 0; i < 4; ++i) mob.move(MoverType.SELF, new Vec3(0.24, -0.0784, 0));
+        helper.assertTrue(mob.onGround() && mob.isSupportedBy(ahead) && mob.getY() == origin.y, "Did not switch supporting block");
+        level.setBlockAndUpdate(ahead, Blocks.AIR.defaultBlockState());
+        mob.move(MoverType.SELF, new Vec3(0.1, -0.0784, 0));
+        helper.assertTrue(!mob.onGround() && mob.getY() < origin.y, "Missed the gap after switching supporting block");
         helper.succeed();
     }
 
