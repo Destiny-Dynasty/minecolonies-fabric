@@ -384,12 +384,13 @@ public class WindowHireWorker extends AbstractWindowSkeleton
                 final MutableComponent intermString = Component.literal(" ");
                 final TextBuilder textBuilder = PaneBuilders.textBuilder();
                 textBuilder.append(Component.literal(""));
-                int skillCount = citizen.getCitizenSkillHandler().getSkills().entrySet().size();
+                final var skills = citizen.getCitizenSkillHandler().getSkills();
+                int skillCount = skills.size();
 
                 final Skill primary = selectedModule instanceof  WorkerBuildingModuleView ? ((WorkerBuildingModuleView) selectedModule).getPrimarySkill() : null;
                 final Skill secondary = selectedModule instanceof  WorkerBuildingModuleView ? ((WorkerBuildingModuleView) selectedModule).getSecondarySkill() : null;
 
-                for (final Map.Entry<Skill, Tuple<Integer, Double>> entry : citizen.getCitizenSkillHandler().getSkills().entrySet())
+                for (final Map.Entry<Skill, Tuple<Integer, Double>> entry : skills.entrySet())
                 {
                     final String skillName = entry.getKey().name().toLowerCase(Locale.US);
                     final int skillLevel = entry.getValue().getA();

@@ -15,16 +15,14 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.Tuple;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.Map;
 import java.util.Random;
 
-import static com.minecolonies.api.sounds.EventType.GREETING;
 import static com.minecolonies.api.sounds.EventType.SUCCESS;
 import static com.minecolonies.api.util.SoundUtils.playSoundAtCitizenWith;
 import static com.minecolonies.api.util.constant.CitizenConstants.MAX_CITIZEN_LEVEL;
@@ -39,14 +37,15 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
     /**
      * Skill map.
      */
-    public Map<Skill, Tuple<Integer, Double>> skillMap = new HashMap<>();
+    public Map<Skill, Tuple<Integer, Double>> skillMap = new EnumMap<>(Skill.class);
+    private static final Skill[] ALL_SKILLS = Skill.values();
 
     @Override
     public void init(final int levelCap)
     {
         if (levelCap <= 1)
         {
-            for (final Skill skill : Skill.values())
+            for (final Skill skill : ALL_SKILLS)
             {
                 skillMap.put(skill, new Tuple<>(1, 0.0D));
             }
@@ -54,7 +53,7 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
         else
         {
             final Random random = new Random();
-            for (final Skill skill : Skill.values())
+            for (final Skill skill : ALL_SKILLS)
             {
                 skillMap.put(skill, new Tuple<>(random.nextInt(levelCap - 1) + 1, 0.0D));
             }
@@ -92,17 +91,17 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
         final int bonusPoints = 25 + rand.nextInt(25);
 
         int totalPoints = 0;
-        for (final Skill skill : Skill.values())
+        for (final Skill skill : ALL_SKILLS)
         {
-            final int firstRoleModelLevel = roleModelA.getCitizenSkillHandler().getSkills().get(skill).getA();
-            final int secondRoleModelLevel = roleModelB.getCitizenSkillHandler().getSkills().get(skill).getA();
+            final int firstRoleModelLevel = roleModelA.getCitizenSkillHandler().getLevel(skill);
+            final int secondRoleModelLevel = roleModelB.getCitizenSkillHandler().getLevel(skill);
             totalPoints += firstRoleModelLevel + secondRoleModelLevel;
         }
 
-        for (final Skill skill : Skill.values())
+        for (final Skill skill : ALL_SKILLS)
         {
-            final double firstRoleModelLevel = roleModelA.getCitizenSkillHandler().getSkills().get(skill).getA();
-            final double secondRoleModelLevel = roleModelB.getCitizenSkillHandler().getSkills().get(skill).getA();
+            final double firstRoleModelLevel = roleModelA.getCitizenSkillHandler().getLevel(skill);
+            final double secondRoleModelLevel = roleModelB.getCitizenSkillHandler().getLevel(skill);
 
             int newPoints = (int) (((firstRoleModelLevel + secondRoleModelLevel) / totalPoints) * bonusPoints);
 
@@ -136,12 +135,25 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
     @Override
     public void read(@NotNull final CompoundTag compoundNBT)
     {
-        final ListTag levelTagList = compoundNBT.getList(TAG_LEVEL_MAP, Tag.TAG_COMPOUND);
-        for (int i = 0; i < levelTagList.size(); ++i)
+        skillMap.clear();
+        final ListTag levels = compoundNBT.getList(TAG_LEVEL_MAP, Tag.TAG_COMPOUND);
+        for (int i = 0; i < levels.size(); ++i)
         {
-            final CompoundTag levelExperienceAtJob = levelTagList.getCompound(i);
-            skillMap.put(Skill.values()[levelExperienceAtJob.getInt(TAG_SKILL)],
-              new Tuple<>(Math.max(1, Math.min(levelExperienceAtJob.getInt(TAG_LEVEL), MAX_CITIZEN_LEVEL)), levelExperienceAtJob.getDouble(TAG_EXPERIENCE)));
+            final CompoundTag entry = levels.getCompound(i);
+            final int index = entry.getInt(TAG_SKILL);
+            if (index < 0 || index >= ALL_SKILLS.length || !entry.contains(TAG_SKILL, Tag.TAG_ANY_NUMERIC)) continue;
+            final int level = Math.max(1, Math.min(entry.getInt(TAG_LEVEL), MAX_CITIZEN_LEVEL));
+            final double xp = entry.getDouble(TAG_EXPERIENCE);
+            final double progress = Double.isFinite(xp) ? Math.min(ExperienceUtils.getXPNeededForNextLevel(level), Math.max(0, xp)) : 0;
+            skillMap.put(ALL_SKILLS[index], new Tuple<>(level, progress));
+        }
+        // Old or partial records need a valid entry for every current skill.
+        if (skillMap.size() < ALL_SKILLS.length)
+        {
+            for (final Skill skill : ALL_SKILLS)
+            {
+                if (!skillMap.containsKey(skill)) skillMap.put(skill, new Tuple<>(1, 0.0D));
+            }
         }
     }
 
@@ -163,7 +175,8 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
     @Override
     public int getLevel(@NotNull final Skill skill)
     {
-        return skillMap.get(skill).getA();
+        final Tuple<Integer, Double> value = skillMap.get(skill);
+        return value == null ? 1 : value.getA();
     }
 
     @Override
@@ -176,41 +189,29 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
     @Override
     public void addXpToSkill(final Skill skill, final double xp, final ICitizenData data)
     {
-        final Tuple<Integer, Double> tuple = skillMap.getOrDefault(skill, new Tuple<>(0, 0.0D));
-        int level = tuple.getA();
-        final double currentXp = tuple.getB();
-
+        if (!(xp > 0) || !Double.isFinite(xp)) return;
+        final Tuple<Integer, Double> tuple = skillMap.get(skill);
+        final int start = tuple == null ? 1 : tuple.getA();
         final IBuilding home = data.getHomeBuilding();
+        final int hutLevel = home == null ? 0 : home.getBuildingLevel();
+        final int maxHutLevel = home == null ? MAX_BUILDING_LEVEL : home.getMaxBuildingLevel();
+        final int limit = hutLevel < maxHutLevel || maxHutLevel < MAX_BUILDING_LEVEL
+          ? Math.min(MAX_CITIZEN_LEVEL, (hutLevel + 1) * 10) : MAX_CITIZEN_LEVEL;
+        if (start >= limit) return;
 
-        final double citizenHutLevel = home == null ? 0 : home.getBuildingLevel();
-        final double citizenHutMaxLevel = home == null ? MAX_BUILDING_LEVEL : home.getMaxBuildingLevel();
-
-        if (((citizenHutLevel < citizenHutMaxLevel || citizenHutMaxLevel < MAX_BUILDING_LEVEL) && (citizenHutLevel + 1) * 10 <= level) || level >= MAX_CITIZEN_LEVEL)
+        int level = start;
+        double remaining = (tuple == null ? 0.0D : tuple.getB()) + xp;
+        while (level < limit)
         {
-            return;
+            final double required = ExperienceUtils.getXPNeededForNextLevel(level);
+            if (remaining < required) break;
+            remaining -= required;
+            ++level;
         }
-
-        double xpToLevelUp = Math.min(Double.MAX_VALUE, currentXp + xp);
-        while (xpToLevelUp > 0)
-        {
-            final double nextLevel = ExperienceUtils.getXPNeededForNextLevel(level);
-            if (nextLevel > xpToLevelUp)
-            {
-                skillMap.put(skill, new Tuple<>(Math.min(MAX_CITIZEN_LEVEL, level), xpToLevelUp));
-                xpToLevelUp = 0;
-            }
-            else
-            {
-                xpToLevelUp = xpToLevelUp - nextLevel;
-                level++;
-            }
-        }
-
-        if (level > tuple.getA())
-        {
-            levelUp(data);
-            data.markDirty(10);
-        }
+        // An exact level-up has zero remainder. Commit it before callbacks inspect the skill.
+        skillMap.put(skill, new Tuple<>(level, level == limit ? 0.0D : remaining));
+        if (level > start) levelUp(data);
+        data.markDirty(10);
     }
 
     @Override
@@ -220,6 +221,7 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
         int level = tuple.getA();
         double currentXp = tuple.getB();
 
+        if (!(xp > 0) || !Double.isFinite(xp) || level <= 1 && currentXp == 0) return;
         double xpToDiscount = xp;
         while (xpToDiscount > 0)
         {
@@ -246,13 +248,13 @@ public class CitizenSkillHandler implements ICitizenSkillHandler
     public void levelUp(final ICitizenData data)
     {
         // Show level-up particles
-        if (data.getEntity().isPresent())
+        final AbstractEntityCitizen citizen = data.getEntity().orElse(null);
+        if (citizen != null)
         {
-            final AbstractEntityCitizen citizen = data.getEntity().get();
             playSoundAtCitizenWith(citizen.level(), citizen.blockPosition(), SUCCESS, data);
             Network.getNetwork()
               .sendToTrackingEntity(new VanillaParticleMessage(citizen.getX(), citizen.getY(), citizen.getZ(), ParticleTypes.HAPPY_VILLAGER),
-                data.getEntity().get());
+                citizen);
         }
 
         if (data.getJob() != null)

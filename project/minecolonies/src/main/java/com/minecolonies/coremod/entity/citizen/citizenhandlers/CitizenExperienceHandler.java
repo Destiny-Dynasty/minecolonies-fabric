@@ -7,15 +7,11 @@ import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.entity.citizen.citizenhandlers.ICitizenExperienceHandler;
 import com.minecolonies.api.util.CompatibilityUtils;
 import com.minecolonies.api.util.WorldUtil;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.GameRules;
-import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.WorkerBuildingModule;
-import org.jetbrains.annotations.NotNull;
 
 import static com.minecolonies.api.research.util.ResearchConstants.LEVELING;
 import static com.minecolonies.api.util.constant.Constants.XP_PARTICLE_EXPLOSION_SIZE;
@@ -49,6 +45,7 @@ public class CitizenExperienceHandler implements ICitizenExperienceHandler
      * Number of times we've moved XP consecutively
      */
     private int counterMovedXp = 0;
+    private int attractedOrb = -1;
 
     /**
      * Constructor for the experience handler.
@@ -69,31 +66,27 @@ public class CitizenExperienceHandler implements ICitizenExperienceHandler
         }
     }
 
+    private WorkerBuildingModule activeWork(final ICitizenData data)
+    {
+        if (data == null || data.getJob() == null || data.getSaturation() <= 0
+              || !(data.getJob().getWorkModule() instanceof WorkerBuildingModule module)) return null;
+        final IBuilding workplace = data.getWorkBuilding();
+        return workplace != null && module.getBuilding() == workplace && module.hasAssignedCitizen(data) ? module : null;
+    }
+
     @Override
     public void addExperience(final double xp)
     {
-        final IBuilding home = citizen.getCitizenColonyHandler().getHomeBuilding();
-        final double citizenHutLevel = home == null ? 0 : home.getBuildingLevel();
-
         final ICitizenData data = citizen.getCitizenData();
-        final IBuilding workBuilding = data.getWorkBuilding();
-        if (workBuilding == null || data.getJob() == null || !(data.getJob().getWorkModule() instanceof WorkerBuildingModule module)
-              || module.getBuilding() != workBuilding || !module.hasAssignedCitizen(data))
-        {
-            return;
-        }
-
-        final double workBuildingLevel = workBuilding.getBuildingLevel();
+        final WorkerBuildingModule module = activeWork(data);
+        if (module == null || !(xp > 0) || !Double.isFinite(xp)) return;
+        final IBuilding home = data.getHomeBuilding();
+        final double citizenHutLevel = home == null ? 0 : home.getBuildingLevel();
+        final double workBuildingLevel = module.getBuilding().getBuildingLevel();
         final double buildingXPModifier = 1 + (workBuildingLevel + citizenHutLevel) / 10;
         double localXp = xp * buildingXPModifier;
-        final double saturation = citizen.getCitizenData().getSaturation();
         final int intelligenceLevel = data.getCitizenSkillHandler().getLevel(Skill.Intelligence);
         localXp += localXp * (intelligenceLevel / 100.0);
-
-        if (saturation <= 0)
-        {
-            return;
-        }
 
         localXp *= (1 + citizen.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(LEVELING));
 
@@ -150,53 +143,38 @@ public class CitizenExperienceHandler implements ICitizenExperienceHandler
     @Override
     public void gatherXp()
     {
-        if (citizen.level().isClientSide)
-        {
-            return;
-        }
+        if (citizen.level().isClientSide || activeWork(citizen.getCitizenData()) == null) return;
 
         final int growSize = counterMovedXp > 0 || citizen.getRandom().nextInt(100) < 20 ? 4 : 2;
-
         final AABB box = citizen.getBoundingBox().inflate(growSize);
-        if (!WorldUtil.isAABBLoaded(citizen.level(), box))
-        {
-            return;
-        }
+        if (!WorldUtil.isAABBLoaded(citizen.level(), box)) return;
 
-        boolean movedXp = false;
-
-        for (@NotNull final ExperienceOrb orb : citizen.level().getEntitiesOfClass(ExperienceOrb.class, box))
+        int nextOrb = -1;
+        for (final ExperienceOrb orb : citizen.level().getEntitiesOfClass(ExperienceOrb.class, box))
         {
-            if (orb.tickCount < 5)
+            if (orb.tickCount < 5 || !orb.isAlive()) continue;
+
+            final double dx = citizen.getX() - orb.getX();
+            final double dy = citizen.getY() + citizen.getEyeHeight() * 0.5D - orb.getY();
+            final double dz = citizen.getZ() - orb.getZ();
+            final double distanceSq = dx * dx + dy * dy + dz * dz;
+            final boolean stuck = orb.getId() == attractedOrb && counterMovedXp > MAX_XP_PICKUP_ATTEMPTS;
+            if (distanceSq < 1.0D || stuck)
             {
+                final double total = (double) orb.getValue() * orb.count;
+                addExperience(total / (distanceSq < 1.0D ? 2.5D : 2.0D));
+                orb.discard();
                 continue;
             }
 
-            Vec3 vec3d = new Vec3(citizen.getX() - orb.getX(), citizen.getY() + (double) this.citizen.getEyeHeight() / 2.0D - orb.getY(), citizen.getZ() - orb.getZ());
-            double d1 = vec3d.lengthSqr();
-
-            if (d1 < 1.0D)
-            {
-                addExperience(orb.getValue() / 2.5D);
-                orb.remove(Entity.RemovalReason.DISCARDED);
-                counterMovedXp = 0;
-            }
-            else if (counterMovedXp > MAX_XP_PICKUP_ATTEMPTS)
-            {
-                addExperience(orb.getValue() / 2.0D);
-                orb.remove(Entity.RemovalReason.DISCARDED);
-                counterMovedXp = 0;
-                return;
-            }
-
-            double d2 = 1.0D - Math.sqrt(d1) / 8.0D;
-            orb.setDeltaMovement(orb.getDeltaMovement().add(vec3d.normalize().scale(d2 * d2 * 0.1D)));
-            movedXp = true;
-            counterMovedXp++;
+            final double distance = Math.sqrt(distanceSq);
+            final double pull = 1.0D - distance / 8.0D;
+            final double factor = pull * pull * 0.1D / distance;
+            orb.setDeltaMovement(orb.getDeltaMovement().add(dx * factor, dy * factor, dz * factor));
+            if (nextOrb == -1 || orb.getId() == attractedOrb) nextOrb = orb.getId();
         }
-        if(!movedXp)
-        {
-            counterMovedXp = 0;
-        }
+        // Count retries on one orb across scans, never the number of orbs in the scan.
+        counterMovedXp = nextOrb == -1 ? 0 : nextOrb == attractedOrb ? counterMovedXp + 1 : 1;
+        attractedOrb = nextOrb;
     }
 }

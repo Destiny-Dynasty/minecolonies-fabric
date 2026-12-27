@@ -170,7 +170,9 @@ public class WorldUtil
      */
     public static boolean isAABBLoaded(final Level world, final AABB box)
     {
-        return isChunkLoaded(world, ((int) box.minX) >> 4, ((int) box.minZ) >> 4) && isChunkLoaded(world, ((int) box.maxX) >> 4, ((int) box.maxZ) >> 4);
+        // AABB maxima are exclusive. Casting negative fractional coordinates truncates toward zero.
+        return areChunksLoaded(world, (int) Math.floor(box.minX), (int) Math.floor(box.minZ),
+          (int) Math.ceil(box.maxX) - 1, (int) Math.ceil(box.maxZ) - 1);
     }
 
     /**

@@ -88,12 +88,12 @@ public class CommandCitizenInfo implements IMCColonyOfficerCommand
         context.getSource().sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_HEALTH, entityCitizen.getHealth(), entityCitizen.getMaxHealth()), true);
 
         Object[] skills =
-          new Object[] {citizenData.getCitizenSkillHandler().getSkills().get(Skill.Athletics).getA(), citizenData.getCitizenSkillHandler().getSkills().get(Skill.Dexterity).getA(),
-            citizenData.getCitizenSkillHandler().getSkills().get(Skill.Strength).getA(), citizenData.getCitizenSkillHandler().getSkills().get(Skill.Agility).getA(),
-            citizenData.getCitizenSkillHandler().getSkills().get(Skill.Stamina).getA(), citizenData.getCitizenSkillHandler().getSkills().get(Skill.Mana).getA(),
-            citizenData.getCitizenSkillHandler().getSkills().get(Skill.Adaptability).getA(), citizenData.getCitizenSkillHandler().getSkills().get(Skill.Focus).getA(),
-            citizenData.getCitizenSkillHandler().getSkills().get(Skill.Creativity).getA(), citizenData.getCitizenSkillHandler().getSkills().get(Skill.Knowledge).getA(),
-            citizenData.getCitizenSkillHandler().getSkills().get(Skill.Intelligence).getA()};
+          new Object[] {citizenData.getCitizenSkillHandler().getLevel(Skill.Athletics), citizenData.getCitizenSkillHandler().getLevel(Skill.Dexterity),
+            citizenData.getCitizenSkillHandler().getLevel(Skill.Strength), citizenData.getCitizenSkillHandler().getLevel(Skill.Agility),
+            citizenData.getCitizenSkillHandler().getLevel(Skill.Stamina), citizenData.getCitizenSkillHandler().getLevel(Skill.Mana),
+            citizenData.getCitizenSkillHandler().getLevel(Skill.Adaptability), citizenData.getCitizenSkillHandler().getLevel(Skill.Focus),
+            citizenData.getCitizenSkillHandler().getLevel(Skill.Creativity), citizenData.getCitizenSkillHandler().getLevel(Skill.Knowledge),
+            citizenData.getCitizenSkillHandler().getLevel(Skill.Intelligence)};
         context.getSource().sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_SKILLS, skills), true);
 
         if (entityCitizen.getCitizenJobHandler().getColonyJob() == null)
