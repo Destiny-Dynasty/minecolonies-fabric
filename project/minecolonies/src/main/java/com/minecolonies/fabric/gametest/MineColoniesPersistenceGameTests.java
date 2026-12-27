@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.event.EventHandler;
 import net.minecraft.server.level.ServerPlayer;
 import com.minecolonies.coremod.colony.Colony;
 import io.netty.buffer.Unpooled;
@@ -55,6 +56,53 @@ public final class MineColoniesPersistenceGameTests implements FabricGameTest
     private static final ChunkPos QUEUED = new ChunkPos(240, 240);
     private static final ChunkPos QUEUED_BUILDING = new ChunkPos(241, 240);
     private static final BlockPos BUILDING_ANCHOR = CENTER.offset(10, 0, 0);
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
+    public void stationaryVisitorFollowsNewClaimsAndRespawns(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BlockPos center = helper.absolutePos(new BlockPos(1, 1, 1));
+        final LevelChunk chunk = level.getChunkAt(center);
+        final IColonyManagerCapability manager = CapabilityHooks.getCapability(level, MineColonies.COLONY_MANAGER_CAP, null)
+          .resolve().orElseThrow();
+        final ServerPlayer first = helper.makeMockServerPlayerInLevel();
+        final ServerPlayer second = helper.makeMockServerPlayerInLevel();
+        first.setPos(center.getX(), center.getY(), center.getZ());
+        second.setPos(first.position());
+        first.tickCount = 3;
+        second.tickCount = 4;
+        final IColonyTagCapability cap = claims(chunk);
+        final int previous = cap.getOwningColony();
+        final IColony colony = manager.createColony(level, center);
+        colony.setName("Stationary visitor");
+        colony.getPermissions().setOwner(first);
+        try
+        {
+            final var viewers = colony.getPackageManager().getCloseSubscribers();
+            final ChunkClaimBatch visit = ChunkClaimBatch.of(first);
+            cap.setOwningColony(0, chunk);
+            visit.refreshVisit(first);
+            helper.assertTrue(!viewers.contains(first), "Unclaimed territory kept a visitor");
+            cap.setOwningColony(colony.getID(), chunk);
+            visit.queue(chunk);
+            visit.refreshVisit(first);
+            visit.refreshVisit(first);
+            helper.assertTrue(viewers.size() == 1 && viewers.contains(first), "Stationary visitor missed a new colony");
+            EventHandler.onPlayerRespawn(first, second, false);
+            helper.assertTrue(viewers.size() == 1 && viewers.contains(second) && !viewers.contains(first)
+                && !colony.getPackageManager().getImportantColonyPlayers().contains(first), "Respawn retained the old player");
+            cap.setOwningColony(0, chunk);
+            ChunkClaimBatch.of(second).queue(chunk);
+            ChunkClaimBatch.of(second).refreshVisit(second);
+            helper.assertTrue(viewers.isEmpty(), "Stationary player remained after relinquishing a claim");
+        }
+        finally
+        {
+            cap.setOwningColony(previous, chunk);
+            manager.deleteColony(colony.getID());
+        }
+        helper.succeed();
+    }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_claim_storage")
     public void untouchedChunksStayEmptyAndClaimsAreChunkLocal(final GameTestHelper helper)

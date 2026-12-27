@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.lifecycle;
 
+import com.minecolonies.coremod.event.EventHandler;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.fabric.common.util.BlockSnapshot;
 import com.minecolonies.fabric.event.Event;
@@ -65,6 +67,7 @@ public final class FabricGameplayHooks
         PlayerBlockBreakEvents.BEFORE.register(FabricGameplayHooks::onBeforeBlockBreak);
 
         ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register(FabricGameplayHooks::onPlayerChangedDimension);
+        ServerPlayerEvents.AFTER_RESPAWN.register(EventHandler::onPlayerRespawn);
         ServerLivingEntityEvents.ALLOW_DAMAGE.register(FabricGameplayHooks::onLivingHurt);
         ServerLivingEntityEvents.AFTER_DEATH.register(FabricGameplayHooks::onLivingDeath);
         ServerLivingEntityEvents.MOB_CONVERSION.register(FabricGameplayHooks::onMobConversion);

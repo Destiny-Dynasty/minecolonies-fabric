@@ -1,5 +1,10 @@
 package com.minecolonies.coremod.util;
 
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import com.minecolonies.api.colony.IColonyManager;
+import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyTagCapability;
 import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.coremod.Network;
@@ -28,6 +33,71 @@ public final class ChunkClaimBatch
     private ResourceKey<Level> dimension;
     private LongOpenHashSet pending;
 
+    // An unchanged position does not imply an unchanged owner. Store this on the
+    // actual player, so a respawn or a reconnect cannot inherit a stale visit.
+    private ResourceKey<Level> visitedDimension;
+    private ChunkPos visitedChunk;
+    private int visitedOwner;
+    private boolean revisit;
+
+    /** Update subscriptions on movement and live territory changes, without loading chunks. */
+    public void refreshVisit(final ServerPlayer player)
+    {
+        final ServerLevel world = player.serverLevel();
+        final ChunkPos pos = player.chunkPosition();
+        final boolean moved = visitedDimension != world.dimension() || !pos.equals(visitedChunk);
+        // Also recover when tracking starts after a claim changed or a resolver was unavailable.
+        if (!moved && !revisit && player.tickCount % 100 != 0) return;
+        final LevelChunk chunk = WorldUtil.getLoadedChunk(world.getChunkSource(), pos.x, pos.z);
+        if (chunk == null) return;
+
+        final IColonyTagCapability claims = CapabilityHooks.findClaims(chunk);
+        final int owner = claims == null ? 0 : claims.getOwningColony();
+        final boolean changed = visitedDimension != world.dimension() || visitedOwner != owner;
+        if (changed) leaveVisit(player);
+        visitedChunk = pos;
+        visitedDimension = world.dimension();
+        visitedOwner = owner;
+        revisit = false;
+        if (owner == 0 || !player.isAlive()) return;
+
+        final IColony colony = IColonyManager.getInstance().getColonyByWorld(owner, world);
+        if (colony == null) return;
+        if (!colony.getPackageManager().getCloseSubscribers().contains(player))
+        {
+            colony.addVisitingPlayer(player);
+            colony.getPackageManager().addCloseSubscriber(player);
+        }
+        if (!moved && !changed) return;
+        for (final Map.Entry<Integer, Set<BlockPos>> entry : claims.getAllClaimingBuildings().entrySet())
+        {
+            final IColony nearby = entry.getKey() == owner ? colony : IColonyManager.getInstance().getColonyByWorld(entry.getKey(), world);
+            if (nearby == null) continue;
+            for (final BlockPos anchor : entry.getValue())
+            {
+                final var building = nearby.getBuildingManager().getBuilding(anchor);
+                if (building != null) building.onPlayerEnterNearby(player);
+            }
+        }
+    }
+
+    public void leaveVisit(final ServerPlayer player)
+    {
+        if (visitedOwner != 0 && visitedDimension != null)
+        {
+            final IColony previous = IColonyManager.getInstance().getColonyByDimension(visitedOwner, visitedDimension);
+            if (previous != null)
+            {
+                previous.removeVisitingPlayer(player);
+                previous.getPackageManager().removeCloseSubscriber(player);
+            }
+        }
+        visitedDimension = null;
+        visitedChunk = null;
+        visitedOwner = 0;
+        revisit = false;
+    }
+
     public static ChunkClaimBatch of(final ServerPlayer player)
     {
         return ((Holder) player).minecolonies$claims();
@@ -51,6 +121,7 @@ public final class ChunkClaimBatch
     public void queue(final LevelChunk chunk)
     {
         final ResourceKey<Level> key = chunk.getLevel().dimension();
+        if (key == visitedDimension && chunk.getPos().equals(visitedChunk)) revisit = true;
         if (pending == null) pending = new LongOpenHashSet();
         if (dimension != key)
         {

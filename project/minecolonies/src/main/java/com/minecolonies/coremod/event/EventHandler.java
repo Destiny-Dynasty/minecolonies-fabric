@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.event;
 
+import com.minecolonies.coremod.util.ChunkClaimBatch;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.blocks.interfaces.IRSComponentBlock;
 import com.minecolonies.api.colony.*;
@@ -64,7 +65,6 @@ import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.chunk.LevelChunk;
 import com.minecolonies.fabric.event.*;
 import com.minecolonies.fabric.event.entity.EntityJoinLevelEvent;
-import com.minecolonies.fabric.event.entity.EntityTravelToDimensionEvent;
 import com.minecolonies.fabric.event.entity.living.LivingConversionEvent;
 import com.minecolonies.fabric.event.entity.living.MobSpawnEvent;
 import com.minecolonies.fabric.event.entity.player.PlayerEvent;
@@ -86,18 +86,12 @@ import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_EVENT_ID;
 import static com.minecolonies.api.util.constant.TranslationConstants.*;
 import static com.minecolonies.api.util.constant.translation.BaseGameTranslationConstants.BASE_BED_OCCUPIED;
 import static com.minecolonies.fabric.event.EventPriority.HIGHEST;
-import static com.minecolonies.fabric.event.EventPriority.LOWEST;
 
 /**
  * Handles all forge events.
  */
 public class EventHandler
 {
-    /**
-     * Player position map for watching chunk entries
-     */
-    private static final Map<UUID, ChunkPos> playerPositions = new HashMap<>();
-
     @SubscribeEvent
     public static void onCommandsRegister(final RegisterCommandsEvent event)
     {
@@ -182,117 +176,27 @@ public class EventHandler
         }
     }
 
-    /**
-     * Called right before dimension change event, used to remove the player from an existing colony
-     *
-     * @param event dim travel event.
-     */
-    @SubscribeEvent(priority = LOWEST)
-    public static void onEntityTravelToDimensionEvent(final EntityTravelToDimensionEvent event)
-    {
-        if (event.getEntity() instanceof ServerPlayer player && !event.isCanceled())
-        {
-            final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(player.level(), player.blockPosition());
-            if (colony != null)
-            {
-                colony.removeVisitingPlayer(player);
-                colony.getPackageManager().removeCloseSubscriber(player);
-            }
-        }
-    }
-
-    /**
-     * Adds the player to the new colony on dim enter.
-     *
-     * @param event DimChangedEvent
-     */
+    /** Only commit the departure after a successful dimension change. */
     @SubscribeEvent
     public static void playerChangeDim(final PlayerEvent.PlayerChangedDimensionEvent event)
     {
         if (event.getEntity() instanceof ServerPlayer player)
         {
-            playerPositions.remove(player.getUUID());
-            final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(player.level(), player.blockPosition());
-            if (colony != null)
-            {
-                colony.addVisitingPlayer(player);
-                colony.getPackageManager().addCloseSubscriber(player);
-            }
+            final ChunkClaimBatch batch = ChunkClaimBatch.of(player);
+            batch.leaveVisit(player);
+            batch.refreshVisit(player);
         }
     }
 
-    /**
-     * Event called when the player enters a new chunk.
-     */
     @SubscribeEvent
     public static void onEnteringChunk(final TickEvent.PlayerTickEvent event)
     {
-        if (event.phase != TickEvent.Phase.END || event.player.level().isClientSide() || event.player.level().getGameTime() % 100 != 0)
+        if (event.phase == TickEvent.Phase.END && event.player instanceof ServerPlayer player)
         {
-            return;
-        }
-
-        final Level world = event.player.level();
-        final ChunkPos chunkPos = event.player.chunkPosition();
-
-        final ChunkPos oldPos = playerPositions.get(event.player.getUUID());
-        if (oldPos != null && oldPos.equals(chunkPos))
-        {
-            return;
-        }
-
-        final LevelChunk chunk = world.getChunk(chunkPos.x, chunkPos.z);
-
-        if (chunk.isEmpty())
-        {
-            return;
-        }
-
-        ChunkDataHelper.loadChunk(chunk, world);
-        playerPositions.put(event.player.getUUID(), chunkPos);
-
-        final IColonyTagCapability newCloseColonies = com.minecolonies.fabric.capability.CapabilityHooks.findClaims(chunk);
-        if (newCloseColonies == null)
-        {
-            return;
-        }
-
-        if (newCloseColonies.getOwningColony() > 0)
-        {
-            final IColony colony = IColonyManager.getInstance().getColonyByWorld(newCloseColonies.getOwningColony(), world);
-            if (colony != null)
-            {
-                colony.addVisitingPlayer(event.player);
-                colony.getPackageManager().addCloseSubscriber((ServerPlayer) event.player);
-            }
-        }
-
-        // Alert nearby buildings of close player
-        if (newCloseColonies.getOwningColony() != 0)
-        {
-            for (final Map.Entry<Integer, Set<BlockPos>> entry : newCloseColonies.getAllClaimingBuildings().entrySet())
-            {
-                final IColony newColony = IColonyManager.getInstance().getColonyByWorld(entry.getKey(), world);
-                if (newColony != null)
-                {
-                    for (final BlockPos buildingPos : entry.getValue())
-                    {
-                        IBuilding building = newColony.getBuildingManager().getBuilding(buildingPos);
-                        if (building != null)
-                        {
-                            building.onPlayerEnterNearby(event.player);
-                        }
-                    }
-                }
-            }
+            ChunkClaimBatch.of(player).refreshVisit(player);
         }
     }
 
-    /**
-     * Join world event.
-     *
-     * @param event the join world event.
-     */
     @SubscribeEvent
     public static void on(final MobSpawnEvent.PositionCheck event)
     {
@@ -340,16 +244,7 @@ public class EventHandler
         if (event.getEntity() instanceof ServerPlayer)
         {
             final ServerPlayer player = (ServerPlayer) event.getEntity();
-            for (final IColony colony : IColonyManager.getInstance().getAllColonies())
-            {
-                if (colony.getPermissions().hasPermission(player, Action.CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY)
-                      || colony.getPermissions().hasPermission(player, Action.RECEIVE_MESSAGES_FAR_AWAY))
-                {
-                    colony.getPackageManager().addImportantColonyPlayer(player);
-                    // Finish the initial view once, including its citizens and structures.
-                    colony.getPackageManager().updateSubscribers();
-                }
-            }
+            subscribeImportantPlayer(player);
 
             final int size = player.getInventory().getContainerSize();
             for (int i = 0; i < size; i++)
@@ -374,13 +269,39 @@ public class EventHandler
         if (event.getEntity() instanceof ServerPlayer)
         {
             final ServerPlayer player = (ServerPlayer) event.getEntity();
-            playerPositions.remove(player.getUUID());
-            com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob.trackingMap.remove(player);
-            for (final IColony colony : IColonyManager.getInstance().getAllColonies())
+            removePlayer(player);
+        }
+    }
+
+    /** A vanilla respawn replaces the ServerPlayer without a network disconnect. */
+    public static void onPlayerRespawn(final ServerPlayer oldPlayer, final ServerPlayer newPlayer, final boolean alive)
+    {
+        removePlayer(oldPlayer);
+        subscribeImportantPlayer(newPlayer);
+        ChunkClaimBatch.of(newPlayer).refreshVisit(newPlayer);
+    }
+
+    private static void subscribeImportantPlayer(final ServerPlayer player)
+    {
+        for (final IColony colony : IColonyManager.getInstance().getAllColonies())
+        {
+            if (colony.getPermissions().hasPermission(player, Action.CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY)
+                  || colony.getPermissions().hasPermission(player, Action.RECEIVE_MESSAGES_FAR_AWAY))
             {
-                colony.getPackageManager().removeCloseSubscriber(player);
-                colony.getPackageManager().removeImportantColonyPlayer(player);
+                colony.getPackageManager().addImportantColonyPlayer(player);
+                // Finish the initial view once, including its citizens and structures.
+                colony.getPackageManager().updateSubscribers();
             }
+        }
+    }
+
+    private static void removePlayer(final ServerPlayer player)
+    {
+        com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob.trackingMap.remove(player);
+        for (final IColony colony : IColonyManager.getInstance().getAllColonies())
+        {
+            colony.getPackageManager().removeCloseSubscriber(player);
+            colony.getPackageManager().removeImportantColonyPlayer(player);
         }
     }
 
