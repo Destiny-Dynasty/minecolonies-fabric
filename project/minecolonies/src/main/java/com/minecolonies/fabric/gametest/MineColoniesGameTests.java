@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.placementhandlers.main.SuppliesHandler;
+import com.minecolonies.coremod.placementhandlers.main.SupplyBlueprint;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.AbstractPathJob;
 import com.minecolonies.coremod.entity.pathfinding.MinecoloniesAdvancedPathNavigate;
 import com.minecolonies.api.entity.pathfinding.PathingStuckHandler;
@@ -693,6 +695,10 @@ public final class MineColoniesGameTests implements FabricGameTest
             payload.writeInt(Mirror.FRONT_BACK.ordinal());
             // This exact constructor crashed on dedicated servers when the
             // preview class retained methods referring to ClientLevel.
+            final var key = new com.ldtteam.structurize.storage.rendering.types.BlueprintPreviewData(
+              new FriendlyByteBuf(payload.duplicate()));
+            helper.assertTrue(key.hasSharedSelection() && !key.hasBlueprintSelection(),
+              "Server preview decoding submitted a local file read for a move packet");
             final var message = new com.ldtteam.structurize.network.messages.SyncPreviewCacheToServer(payload);
             helper.assertTrue(!payload.isReadable(), "Preview decoder left unread data");
             message.toBytes(forwarded);
@@ -710,6 +716,62 @@ public final class MineColoniesGameTests implements FabricGameTest
             payload.release();
             forwarded.release();
         }
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 100)
+    public void previewReflectionSurvivesSingleBitBuildingStorage(final GameTestHelper helper)
+    {
+        final BlockPos offset = new BlockPos(3, 1, -7);
+        for (final Rotation rotation : Rotation.values())
+        {
+            for (final Mirror mirror : Mirror.values())
+            {
+                final var placed = com.ldtteam.structurize.util.PlacementSettings.forPlacement(mirror, rotation);
+                helper.assertTrue(placed.mirror == (mirror == Mirror.NONE ? Mirror.NONE : Mirror.FRONT_BACK),
+                  "The saved mirror bit cannot represent this placement");
+                final BlockPos preview = Blueprint.transformedBlockPos(offset, mirror, rotation);
+                final BlockPos actual = Blueprint.transformedBlockPos(offset, placed.mirror, placed.rotation);
+                helper.assertTrue(preview.equals(actual), "Footprint mismatch for " + rotation + "/" + mirror);
+                for (final Direction facing : Direction.Plane.HORIZONTAL)
+                {
+                    final BlockState state = Blocks.FURNACE.defaultBlockState().setValue(
+                      net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING, facing);
+                    helper.assertTrue(state.mirror(mirror).rotate(rotation) == state.mirror(placed.mirror).rotate(placed.rotation),
+                      "Facing changed after storing " + rotation + "/" + mirror + "/" + facing);
+                }
+            }
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 100)
+    public void supplyStylesIncludeNetherAndRejectUnrelatedPlans(final GameTestHelper helper)
+    {
+        helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Supply pack discovery interrupted");
+        final var camp = SupplyBlueprint.resolve(null, "supplycamp");
+        final var ship = SupplyBlueprint.resolve(null, "supplyship");
+        final var lava = SupplyBlueprint.resolve(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE), "nethership");
+        helper.assertTrue(camp != null && SupplyBlueprint.requiredItem(camp.path()) == ModItems.supplyCamp,
+          "No default supply camp");
+        helper.assertTrue(ship != null && SupplyBlueprint.requiredItem(ship.path()) == ModItems.supplyChest,
+          "No default supply ship");
+        helper.assertTrue(lava != null && SupplyBlueprint.requiredItem(lava.path()) == ModItems.supplyChest
+          && StructurePacks.getBlueprint(lava.pack().getName(), lava.path()) != null,
+          "Missing Nether supply ship or required deployer");
+        helper.assertTrue(SupplyBlueprint.requiredItem("decorations\\supplies\\nethership.blueprint") == ModItems.supplyChest,
+          "A pack-provided Nether ship did not require the ship deployer");
+        helper.assertTrue(SupplyBlueprint.requiredItem("other/supplycamp.blueprint") == null,
+          "An unrelated folder was accepted for supply placement");
+        final var player = helper.makeMockServerPlayerInLevel();
+        player.getInventory().setItem(0, new ItemStack(Items.DIAMOND, 4));
+        final String path = "fundamentals/builder1.blueprint";
+        final Blueprint unrelated = StructurePacks.getBlueprint(Constants.DEFAULT_STYLE, path);
+        helper.assertTrue(unrelated != null, "Missing control blueprint");
+        new SuppliesHandler().handle(unrelated, Constants.DEFAULT_STYLE, path, false, helper.getLevel(), player,
+          helper.absolutePos(new BlockPos(1, 1, 1)), new com.ldtteam.structurize.util.PlacementSettings());
+        helper.assertTrue(player.getInventory().getItem(0).is(Items.DIAMOND)
+          && player.getInventory().getItem(0).getCount() == 4, "Unexpected plan consumed an unrelated stack");
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 200)
@@ -1775,6 +1837,20 @@ public final class MineColoniesGameTests implements FabricGameTest
         builder.removeContainerPosition(chestPos);
         helper.assertTrue(!replaced.isPresent() && builder.getCapability(capability, null).orElseThrow().getSlots() == 72,
           "Container deregistration left stale slots");
+        final BlockPos futurePos = helper.absolutePos(new BlockPos(7, 1, 3));
+        level.removeBlock(futurePos, false);
+        builder.addContainerPosition(futurePos);
+        final var missing = builder.getCapability(capability, null);
+        for (int i = 0; i < 12; ++i) hut.tick();
+        helper.assertTrue(builder.getCapability(capability, null) == missing,
+          "A subscribed but missing container invalidated the combined handler every tick");
+        level.setBlockAndUpdate(futurePos, Blocks.BARREL.defaultBlockState());
+        helper.assertTrue(!missing.isPresent() && builder.getCapability(capability, null).orElseThrow().getSlots() == 99,
+          "A newly loaded barrel did not invalidate the incomplete view immediately");
+        final var index = com.minecolonies.fabric.inventory.ContainerUpdateHooks.of(level);
+        helper.assertTrue(index.ownerOfRack(level, rackPos, BlockPos.ZERO) == builder, "Lost a registered rack with a stale owner");
+        builder.removeContainerPosition(rackPos);
+        helper.assertTrue(index.ownerOfRack(level, rackPos, builder.getID()) == null, "A removed rack still notified its old owner");
         helper.succeed();
     }
 
@@ -7271,6 +7347,8 @@ public final class MineColoniesGameTests implements FabricGameTest
             }
         }
 
+        helper.assertTrue(ItemSupplyChestDeployer.canShipBePlaced(level, placement, ship, null, player),
+          "Server-only ship validation diverged on valid water");
         final List<PlacementError> shipErrors = new ArrayList<>();
         helper.assertTrue(ItemSupplyChestDeployer.canShipBePlaced(level, placement, ship, shipErrors, player),
           "A ship blueprint over water with clear overhead was rejected: " + shipErrors);
@@ -7279,11 +7357,20 @@ public final class MineColoniesGameTests implements FabricGameTest
         final BlockPos missingWater = new BlockPos(shipOrigin.getX(), shipOrigin.getY(), shipOrigin.getZ());
         level.setBlock(missingWater, Blocks.AIR.defaultBlockState(), 2);
         shipErrors.clear();
+        helper.assertTrue(!ItemSupplyChestDeployer.canShipBePlaced(level, placement, ship, null, player),
+          "Server accepted a ship with a dry waterline");
         helper.assertTrue(!ItemSupplyChestDeployer.canShipBePlaced(level, placement, ship, shipErrors, player),
           "A ship blueprint with a dry waterline was accepted");
         helper.assertTrue(shipErrors.stream().anyMatch(error ->
             error.getType() == PlacementError.PlacementErrorType.NOT_WATER),
           "Ship waterline error did not report NOT_WATER");
+        helper.assertTrue(shipErrors.stream().anyMatch(error -> error.getPos().equals(missingWater)),
+          "The placement cursor overwrote the missing water position");
+        player.getInventory().setItem(0, new ItemStack(ModItems.supplyChest));
+        ship.setFileName("supplyship");
+        new SuppliesHandler().handle(ship, Constants.DEFAULT_STYLE, "decorations/supplies/supplyship.blueprint", false,
+          level, player, placement, new com.ldtteam.structurize.util.PlacementSettings());
+        helper.assertTrue(player.getInventory().getItem(0).is(ModItems.supplyChest), "Dry terrain consumed the ship deployer");
         helper.succeed();
         LOGGER.info("GameTest supplyCampAndShipPlacementValidateTerrain passed all assertions");
     }

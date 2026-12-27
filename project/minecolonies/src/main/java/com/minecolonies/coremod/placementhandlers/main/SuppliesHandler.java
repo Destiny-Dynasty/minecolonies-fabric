@@ -1,5 +1,9 @@
 package com.minecolonies.coremod.placementhandlers.main;
 
+import net.minecraft.world.item.Item;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.coremod.items.ItemSupplyCampDeployer;
+import com.minecolonies.coremod.items.ItemSupplyChestDeployer;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.placement.StructurePlacementUtils;
 import com.ldtteam.structurize.storage.ISurvivalBlueprintHandler;
@@ -19,12 +23,10 @@ import net.minecraft.stats.Stats;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Mirror;
 import com.minecolonies.fabric.dist.Dist;
 import com.minecolonies.fabric.dist.OnlyIn;
 import com.minecolonies.fabric.inventory.InvWrapper;
 
-import java.util.function.Predicate;
 
 import static com.minecolonies.api.util.constant.Constants.*;
 import static com.minecolonies.api.util.constant.TranslationConstants.*;
@@ -72,39 +74,43 @@ public class SuppliesHandler implements ISurvivalBlueprintHandler
             return;
         }
 
-        final ServerPlayer player = (ServerPlayer) playerArg;
-
-        blueprint.rotateWithMirror(placementSettings.rotation, placementSettings.mirror == Mirror.NONE ? Mirror.NONE : Mirror.FRONT_BACK, world);
-
+        if (!(playerArg instanceof ServerPlayer player) || player.level() != world || blueprint == null) return;
+        if (!MineColonies.getConfig().getServer().allowOtherDimColonies.get() && !WorldUtil.isOverworldType(world))
+        {
+            MessageUtils.format(CANT_PLACE_COLONY_IN_OTHER_DIM).sendTo(player);
+            return;
+        }
+        final Item required = SupplyBlueprint.requiredItem(blueprintPath);
+        if (required == null || !blueprintPath.replace('\\', '/').endsWith("/" + blueprint.getFileName() + ".blueprint"))
+        {
+            MessageUtils.format(NO_CUSTOM_CAMPS).sendTo(player);
+            return;
+        }
+        final boolean instant = player.getMainHandItem().is(required) && isFreeInstantPlacementMH(player);
         if (player.getStats().getValue(Stats.ITEM_USED.get(ModItems.supplyChest)) > 0 && !MineColonies.getConfig().getServer().allowInfiniteSupplyChests.get()
-                && !isFreeInstantPlacementMH(player) && !player.isCreative())
+              && !instant && !player.isCreative())
         {
             MessageUtils.format(WARNING_SUPPLY_CHEST_ALREADY_PLACED).sendTo(player);
             SoundUtils.playErrorSound(player, player.blockPosition());
             return;
         }
 
-        Predicate<ItemStack> searchPredicate = stack -> !stack.isEmpty();
-        if (blueprintPath.contains("supplyship"))
+        final int slot = instant ? player.getInventory().selected :
+          InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(new InvWrapper(player.getInventory()), stack -> stack.is(required));
+        if (slot != -1)
         {
-            searchPredicate = searchPredicate.and(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, new ItemStack(ModItems.supplyChest), true, false));
-        }
-        if (blueprintPath.contains("supplycamp"))
-        {
-            searchPredicate = searchPredicate.and(stack -> ItemStackUtils.compareItemStacksIgnoreStackSize(stack, new ItemStack(ModItems.supplyCamp), true, false));
-        }
-
-        if (isFreeInstantPlacementMH(player))
-        {
-            searchPredicate =
-                    searchPredicate.and(
-                            stack -> stack.hasTag() && stack.getTag().get(PLACEMENT_NBT) != null && stack.getTag().getString(PLACEMENT_NBT).equals(INSTANT_PLACEMENT));
-        }
-
-        final int slot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(new InvWrapper(player.getInventory()), searchPredicate);
-
-        if (slot != -1 && !ItemStackUtils.isEmpty(player.getInventory().removeItemNoUpdate(slot)))
-        {
+            blueprint.rotateWithMirror(placementSettings.rotation, placementSettings.mirror, world);
+            final BlockPos origin = blockPos.subtract(blueprint.getPrimaryBlockOffset());
+            final BlockPos end = origin.offset(blueprint.getSizeX() - 1, blueprint.getSizeY() - 1, blueprint.getSizeZ() - 1);
+            if (!world.isInWorldBounds(origin) || !world.isInWorldBounds(end) || !world.hasChunksAt(origin, end)
+              || !(required == ModItems.supplyCamp
+                ? ItemSupplyCampDeployer.canCampBePlaced(world, blockPos, null, player, blueprint)
+                : ItemSupplyChestDeployer.canShipBePlaced(world, blockPos, blueprint, null, player)))
+            {
+                MessageUtils.format(WARNING_SUPPLY_BUILDING_BAD_BLOCKS).sendTo(player);
+                return;
+            }
+            if (player.getInventory().removeItem(slot, 1).isEmpty()) return;
             if (player.getStats().getValue(Stats.ITEM_USED.get(ModItems.supplyChest)) < 1)
             {
                 MessageUtils.format(PROGRESS_SUPPLY_CHEST_PLACED).sendTo(player);
@@ -115,7 +121,7 @@ public class SuppliesHandler implements ISurvivalBlueprintHandler
             SoundUtils.playSuccessSound(player, player.blockPosition());
 
             StructurePlacementUtils.loadAndPlaceStructureWithRotation(player.level(), blueprint,
-                    blockPos, placementSettings.getRotation(), placementSettings.getMirror() != Mirror.NONE ? Mirror.FRONT_BACK : Mirror.NONE, true, player);
+                    blockPos, placementSettings.getRotation(), placementSettings.getMirror(), true, player);
         }
         else
         {
