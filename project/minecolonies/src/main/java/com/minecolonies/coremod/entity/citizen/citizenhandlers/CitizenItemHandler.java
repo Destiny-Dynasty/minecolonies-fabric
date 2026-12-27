@@ -126,14 +126,13 @@ public class CitizenItemHandler implements ICitizenItemHandler
     @Override
     public void setHeldItem(final InteractionHand hand, final int slot)
     {
-        citizen.getCitizenData().getInventory().setHeldItem(hand, slot);
-        if (hand.equals(InteractionHand.MAIN_HAND))
+        final var inventory = citizen.getCitizenData().getInventory();
+        inventory.setHeldItem(hand, slot);
+        final ItemStack held = inventory.getHeldItem(hand);
+        if (citizen.getItemInHand(hand) != held)
         {
-            citizen.setItemSlot(EquipmentSlot.MAINHAND, citizen.getCitizenData().getInventory().getStackInSlot(slot));
-        }
-        else if (hand.equals(InteractionHand.OFF_HAND))
-        {
-            citizen.setItemSlot(EquipmentSlot.OFFHAND, citizen.getCitizenData().getInventory().getStackInSlot(slot));
+            if (citizen.isUsingItem() && citizen.getUsedItemHand() == hand) citizen.stopUsingItem();
+            citizen.setItemInHand(hand, held);
         }
     }
 
@@ -145,8 +144,7 @@ public class CitizenItemHandler implements ICitizenItemHandler
     @Override
     public void setMainHeldItem(final int slot)
     {
-        citizen.getCitizenData().getInventory().setHeldItem(InteractionHand.MAIN_HAND, slot);
-        citizen.setItemSlot(EquipmentSlot.MAINHAND, citizen.getCitizenData().getInventory().getStackInSlot(slot));
+        setHeldItem(InteractionHand.MAIN_HAND, slot);
     }
 
     /**

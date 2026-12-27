@@ -1567,8 +1567,11 @@ public class InventoryUtils
       @NotNull final IItemHandler itemHandler, @NotNull final IToolType toolType, final int minimalLevel,
       final int maximumLevel)
     {
-        return findFirstSlotInItemHandlerWith(itemHandler,
-          (ItemStack stack) -> ItemStackUtils.hasToolLevel(stack, toolType, minimalLevel, maximumLevel));
+        for (int slot = 0, slots = itemHandler.getSlots(); slot < slots; ++slot)
+        {
+            if (ItemStackUtils.hasToolLevel(itemHandler.getStackInSlot(slot), toolType, minimalLevel, maximumLevel)) return slot;
+        }
+        return -1;
     }
 
     /**
@@ -1582,10 +1585,7 @@ public class InventoryUtils
      */
     public static boolean hasItemHandlerToolWithLevel(@NotNull final IItemHandler itemHandler, final IToolType toolType, final int requiredLevel, final int maximumLevel)
     {
-        return findFirstSlotInItemHandlerWith(itemHandler,
-          (ItemStack stack) -> (!ItemStackUtils.isEmpty(stack) && (ItemStackUtils.isTool(stack, toolType) && ItemStackUtils.verifyToolLevel(stack,
-            ItemStackUtils.getMiningLevel(stack, toolType),
-            requiredLevel, maximumLevel)))) > -1;
+        return getFirstSlotOfItemHandlerContainingTool(itemHandler, toolType, requiredLevel, maximumLevel) >= 0;
     }
 
     /**

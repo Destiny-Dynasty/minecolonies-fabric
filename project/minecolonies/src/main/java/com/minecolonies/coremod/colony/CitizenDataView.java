@@ -25,7 +25,6 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import org.jetbrains.annotations.NotNull;
@@ -34,7 +33,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.*;
 import java.util.stream.Collectors;
 
-import static com.minecolonies.api.util.constant.NbtTagConstants.TAG_OFFHAND_HELD_ITEM_SLOT;
 import static com.minecolonies.api.util.constant.TranslationConstants.COM_MINECOLONIES_COREMOD_GUI_TOWNHALL_CITIZEN_UNEMPLOYED;
 
 /**
@@ -43,8 +41,6 @@ import static com.minecolonies.api.util.constant.TranslationConstants.COM_MINECO
  */
 public class CitizenDataView implements ICitizenDataView
 {
-    private static final String TAG_HELD_ITEM_SLOT = "HeldItemSlot";
-
     /**
      * The resource location for the blocking overlay.
      */
@@ -334,8 +330,6 @@ public class CitizenDataView implements ICitizenDataView
         final CompoundTag compound = buf.readNbt();
         inventory = new InventoryCitizen(this.name, true);
         this.inventory.read(compound);
-        this.inventory.setHeldItem(InteractionHand.MAIN_HAND, compound.getInt(TAG_HELD_ITEM_SLOT));
-        this.inventory.setHeldItem(InteractionHand.OFF_HAND, compound.getInt(TAG_OFFHAND_HELD_ITEM_SLOT));
 
         position = buf.readBlockPos();
 

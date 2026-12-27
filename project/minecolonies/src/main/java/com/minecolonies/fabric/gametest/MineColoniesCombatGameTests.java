@@ -1,5 +1,15 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIRanger;
+import com.minecolonies.coremod.entity.ai.citizen.guard.RangerCombatAI;
+import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIKnight;
+import com.minecolonies.coremod.entity.ai.citizen.guard.KnightCombatAI;
+import net.minecraft.world.item.enchantment.Enchantments;
+import com.minecolonies.api.research.util.ResearchConstants;
+import com.minecolonies.api.util.constant.NbtTagConstants;
+import net.minecraft.world.InteractionHand;
+import com.minecolonies.coremod.research.GlobalResearchEffect;
+import com.minecolonies.api.inventory.InventoryCitizen;
 import net.minecraft.nbt.CompoundTag;
 import com.minecolonies.coremod.colony.managers.ReproductionManager;
 import com.minecolonies.coremod.colony.buildings.modules.WorkAtHomeBuildingModule;
@@ -413,6 +423,116 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
           "A restored deployment did not finish exactly once");
         helper.assertTrue(data.getEntity().orElse(null) == guard && guard.isAlive() && guard.blockPosition().closerThan(guards.getID(), 12),
           "An available home tower replaced or lost its guard");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_knight_hands")
+    public void knightKeepsBothHandsIndependentAcrossCombatAndReload(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BuildingGuardTower guards = createGuardTower(helper, helper.makeMockServerPlayerInLevel());
+        guards.setBuildingLevel(1);
+        final IColony colony = guards.getColony();
+        final var module = guards.getModuleMatching(GuardBuildingModule.class, role -> role.getJobEntry() == ModJobs.knight.get());
+        final var data = colony.getCitizenManager().spawnOrCreateCitizen(null, level, guards.getID().above());
+        helper.assertTrue(module != null && module.assignCitizen(data), "Knight was not hired");
+        final EntityCitizen knight = (EntityCitizen) data.getEntity().orElseThrow();
+        final class Combat extends KnightCombatAI
+        {
+            Combat()
+            {
+                super(knight, new TickRateStateMachine<IAIState>(CombatAIStates.NO_TARGET, ignored -> {}), (EntityAIKnight) data.getJob().getWorkerAI());
+            }
+
+            void defend(final Zombie enemy)
+            {
+                target = enemy;
+                nextAttackTime = level.getGameTime() + 30;
+                attackProtect();
+            }
+
+            void loseTarget() { clearTarget(); }
+        }
+
+        final Combat ai = new Combat();
+        final Zombie enemy = EntityType.ZOMBIE.create(level);
+        final var bag = data.getInventory();
+        for (int slot = 0; slot < bag.getSlots(); ++slot) bag.setStackInSlot(slot, ItemStack.EMPTY);
+        bag.setStackInSlot(0, new ItemStack(Items.SHIELD));
+        bag.setStackInSlot(9, new ItemStack(Items.STONE_SWORD));
+        helper.assertTrue(ai.canAttack() && knight.getMainHandItem() == bag.getStackInSlot(9), "Knight did not equip his sword");
+        ai.defend(enemy);
+        helper.assertTrue(!knight.isBlocking() && bag.getHeldItem(InteractionHand.OFF_HAND).isEmpty(), "Unresearched shield or a mirrored sword");
+        colony.getResearchManager().getResearchEffects().applyEffect(new GlobalResearchEffect(ResearchConstants.SHIELD_USAGE, 1, 1));
+        ai.defend(enemy);
+        final ItemStack shield = bag.getStackInSlot(0);
+        final var patterns = shield.getOrCreateTagElement("BlockEntityTag").get(NbtTagConstants.TAG_BANNER_PATTERNS);
+        helper.assertTrue(knight.isBlocking() && knight.getOffhandItem() == shield && patterns != colony.getColonyFlag()
+          && colony.getColonyFlag().equals(patterns), "Shield did not get a separate copy of the flag");
+        bag.setStackInSlot(3, new ItemStack(Items.WOODEN_SWORD));
+        helper.assertTrue(ai.canAttack() && knight.getMainHandItem() == bag.getStackInSlot(3)
+          && bag.getHeldItem(InteractionHand.OFF_HAND) == shield && knight.isBlocking(), "Reselecting a weapon discarded the shield");
+        final CompoundTag saved = new CompoundTag();
+        bag.write(saved);
+        final InventoryCitizen restored = new InventoryCitizen("reload", false);
+        restored.read(saved);
+        helper.assertTrue(restored.getHeldItemSlot(InteractionHand.OFF_HAND) == 0 && restored.getHeldItemSlot(InteractionHand.MAIN_HAND) == 3,
+          "Hand assignment did not survive a save");
+        saved.putInt(NbtTagConstants.TAG_OFFHAND_HELD_ITEM_SLOT, 3);
+        restored.read(saved);
+        helper.assertTrue(restored.getHeldItem(InteractionHand.OFF_HAND).isEmpty() && restored.getHeldItem(InteractionHand.MAIN_HAND).is(Items.WOODEN_SWORD),
+          "Legacy save assigned the same sword twice");
+        saved.remove(NbtTagConstants.TAG_HELD_ITEM_SLOT);
+        saved.remove(NbtTagConstants.TAG_OFFHAND_HELD_ITEM_SLOT);
+        restored.read(saved);
+        helper.assertTrue(restored.getHeldItem(InteractionHand.OFF_HAND).isEmpty() && restored.getHeldItem(InteractionHand.MAIN_HAND).isEmpty(),
+          "Missing held slots were read as slot zero");
+        ai.loseTarget();
+        helper.assertTrue(!knight.isBlocking(), "Lost target but kept blocking");
+        ai.defend(enemy);
+        bag.extractItem(0, 1, true);
+        helper.assertTrue(knight.isBlocking(), "Simulated transfer lowered the shield");
+        helper.assertTrue(bag.extractItem(0, 1, false) == shield && knight.getOffhandItem().isEmpty() && !knight.isBlocking(),
+          "Shield remained active after extraction");
+        bag.getStackInSlot(3).enchant(Enchantments.SHARPNESS, 5);
+        helper.assertTrue(ai.canAttack() && knight.getMainHandItem() == bag.getStackInSlot(9), "In-place enchantment bypassed tower level");
+        bag.setStackInSlot(9, new ItemStack(Items.DIRT));
+        helper.assertTrue(!ai.canAttack() && knight.getMainHandItem().isEmpty(), "Knight used an unavailable weapon");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_ranger_hands")
+    public void rangerRechecksBowAndStopsDrawingOnDisarm(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final var post = createGuardTower(helper, helper.makeMockServerPlayerInLevel());
+        post.setBuildingLevel(1);
+        final var module = post.getModuleMatching(GuardBuildingModule.class, role -> role.getJobEntry() == ModJobs.archer.get());
+        final var data = post.getColony().getCitizenManager().spawnOrCreateCitizen(null, level, post.getID().above());
+        helper.assertTrue(module != null && module.assignCitizen(data), "Archer was not hired");
+        final EntityCitizen ranger = (EntityCitizen) data.getEntity().orElseThrow();
+        final class Combat extends RangerCombatAI
+        {
+            Combat()
+            {
+                super(ranger, new TickRateStateMachine<IAIState>(CombatAIStates.NO_TARGET, ignored -> {}), (EntityAIRanger) data.getJob().getWorkerAI());
+                target = EntityType.ZOMBIE.create(level);
+                nextAttackTime = level.getGameTime() + 30;
+            }
+
+            void loseTarget() { clearTarget(); }
+        }
+
+        final var bag = data.getInventory();
+        for (int slot = 0; slot < bag.getSlots(); ++slot) bag.setStackInSlot(slot, ItemStack.EMPTY);
+        final var ai = new Combat();
+        bag.setStackInSlot(23, new ItemStack(Items.BOW));
+        helper.assertTrue(ai.canAttack() && ranger.getUseItem() == bag.getStackInSlot(23), "Ranger did not draw the available bow");
+        ai.loseTarget();
+        helper.assertTrue(!ranger.isUsingItem(), "Ranger kept drawing after losing the enemy");
+        helper.assertTrue(ai.canAttack(), "Ranger lost an equipped bow");
+        bag.extractItem(23, 1, false);
+        helper.assertTrue(!ranger.isUsingItem() && ranger.getMainHandItem().isEmpty() && !ai.canAttack(), "Ranger drew an extracted bow");
         helper.succeed();
     }
 

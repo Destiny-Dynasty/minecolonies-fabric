@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.guard;
 
+import net.minecraft.world.item.BowItem;
 import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.ITickRateStateMachine;
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
@@ -81,24 +82,21 @@ public class RangerCombatAI extends AttackMoveAI<EntityCitizen>
     }
 
     @Override
+    protected void clearTarget()
+    {
+        if (target != null && user.getUseItem().getItem() instanceof BowItem) user.stopUsingItem();
+        super.clearTarget();
+    }
+
+    @Override
     public boolean canAttack()
     {
-        if (user.getCitizenData() == null || !(user.getCitizenData().getWorkBuilding() instanceof AbstractBuildingGuards post)
-              || user.getCitizenColonyHandler().getColony() == null) return false;
-        final int weaponSlot =
-          InventoryUtils.getFirstSlotOfItemHandlerContainingTool(user.getInventoryCitizen(), ToolType.BOW, 0, post.getMaxToolLevel());
-
-        if (weaponSlot != -1)
+        if (!parentAI.equipWeapon(ToolType.BOW)) return false;
+        if (!user.isUsingItem() && nextAttackTime - BOW_HOLDING_DELAY >= user.level().getGameTime())
         {
-            user.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, weaponSlot);
-            if (nextAttackTime - BOW_HOLDING_DELAY >= user.level().getGameTime())
-            {
-                user.startUsingItem(InteractionHand.MAIN_HAND);
-            }
-            return true;
+            user.startUsingItem(InteractionHand.MAIN_HAND);
         }
-
-        return false;
+        return true;
     }
 
     @Override

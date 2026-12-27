@@ -1,19 +1,18 @@
 package com.minecolonies.coremod.colony.jobs;
 
+import net.minecraft.world.item.ShieldItem;
 import net.minecraft.resources.ResourceLocation;
 import com.minecolonies.api.client.render.modeltype.ModModelTypes;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.coremod.entity.ai.citizen.guard.AbstractEntityAIGuard;
 import com.minecolonies.coremod.entity.ai.citizen.guard.EntityAIKnight;
 import com.minecolonies.coremod.util.AttributeModifierUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.InteractionHand;
@@ -75,27 +74,41 @@ public class JobKnight extends AbstractJobGuard<JobKnight>
         return ModModelTypes.KNIGHT_GUARD_ID;
     }
 
+    /** Check research before looking for a shield, including for explosive damage. */
+    public static boolean raiseShield(final AbstractEntityCitizen worker)
+    {
+        final var colony = worker.getCitizenColonyHandler().getColony();
+        if (colony == null || worker.getCitizenData() == null
+              || colony.getResearchManager().getResearchEffects().getEffectStrength(SHIELD_USAGE) <= 0) return false;
+
+        final var inventory = worker.getInventoryCitizen();
+        ItemStack stack = inventory.getHeldItem(InteractionHand.OFF_HAND);
+        if (!(stack.getItem() instanceof ShieldItem) || worker.getOffhandItem() != stack)
+        {
+            final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(inventory, item -> item.getItem() instanceof ShieldItem);
+            if (slot < 0) return false;
+            worker.getCitizenItemHandler().setHeldItem(InteractionHand.OFF_HAND, slot);
+            stack = inventory.getStackInSlot(slot);
+        }
+
+        final CompoundTag nbt = stack.getOrCreateTagElement("BlockEntityTag");
+        final var flag = colony.getColonyFlag();
+        if (flag != null && !flag.equals(nbt.get(TAG_BANNER_PATTERNS))) nbt.put(TAG_BANNER_PATTERNS, flag.copy());
+        if (!worker.isUsingItem()) worker.startUsingItem(InteractionHand.OFF_HAND);
+        return worker.getUseItem() == stack;
+    }
+
     @Override
     public boolean ignoresDamage(@NotNull final DamageSource damageSource)
     {
-        if(damageSource.is(DamageTypeTags.IS_EXPLOSION) && this.getColony().getResearchManager().getResearchEffects().getEffectStrength(SHIELD_USAGE) > 0
-                && InventoryUtils.findFirstSlotInItemHandlerWith(this.getCitizen().getInventory(), Items.SHIELD) != -1)
+        if (damageSource.is(DamageTypeTags.IS_EXPLOSION))
         {
-            if (!this.getCitizen().getEntity().isPresent())
+            final var worker = getCitizen().getEntity().orElse(null);
+            if (worker != null && raiseShield(worker))
             {
+                worker.decreaseSaturationForContinuousAction();
                 return true;
             }
-            final AbstractEntityCitizen worker = this.getCitizen().getEntity().get();
-            worker.getCitizenItemHandler().setHeldItem(InteractionHand.OFF_HAND, InventoryUtils.findFirstSlotInItemHandlerWith(this.getCitizen().getInventory(), Items.SHIELD));
-            worker.startUsingItem(InteractionHand.OFF_HAND);
-
-            // Apply the colony Flag to the shield
-            ItemStack shieldStack = worker.getInventoryCitizen().getHeldItem(InteractionHand.OFF_HAND);
-            CompoundTag nbt = shieldStack.getOrCreateTagElement("BlockEntityTag");
-            nbt.put(TAG_BANNER_PATTERNS, worker.getCitizenColonyHandler().getColony().getColonyFlag());
-
-            worker.decreaseSaturationForContinuousAction();
-            return true;
         }
         return super.ignoresDamage(damageSource);
     }

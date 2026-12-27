@@ -281,13 +281,9 @@ public final class ItemStackUtils
      */
     public static boolean hasToolLevel(@Nullable final ItemStack stack, final IToolType toolType, final int minimalLevel, final int maximumLevel)
     {
-        if (isEmpty(stack))
-        {
-            return false;
-        }
-
-        final int level = Compatibility.isTinkersWeapon(stack) ? Compatibility.getToolLevel(stack) : getMiningLevel(stack, toolType);
-        return isTool(stack, toolType) && verifyToolLevel(stack, level, minimalLevel, maximumLevel);
+        if (toolType == null || !isTool(stack, toolType)) return false;
+        final int level = Compatibility.isTinkersWeapon(stack) ? Compatibility.getToolLevel(stack) : levelOfMatchingTool(stack, toolType);
+        return verifyToolLevel(stack, level, minimalLevel, maximumLevel);
     }
 
     /**
@@ -327,14 +323,13 @@ public final class ItemStackUtils
             //empty hand is best on blocks who don't care (0 better 1)
             return stack == null ? 0 : 1;
         }
-        if (!Compatibility.getMiningLevelCompatibility(stack, toolType.toString()))
-        {
-            return -1;
-        }
-        if (!isTool(stack, toolType))
-        {
-            return -1;
-        }
+        if (toolType == null || !isTool(stack, toolType)) return -1;
+        return levelOfMatchingTool(stack, toolType);
+    }
+
+    private static int levelOfMatchingTool(final ItemStack stack, final IToolType toolType)
+    {
+        if (!Compatibility.getMiningLevelCompatibility(stack, toolType.toString())) return -1;
 
         if (toolType == ToolType.SWORD && Compatibility.isTinkersWeapon(stack))
         {
@@ -589,23 +584,13 @@ public final class ItemStackUtils
      */
     public static int getMaxEnchantmentLevel(final ItemStack itemStack)
     {
-        if (itemStack == null)
-        {
-            return 0;
-        }
+        // getEnchantmentTags creates an empty list when the tool has no enchantments.
+        if (isEmpty(itemStack) || !itemStack.isEnchanted()) return 0;
+        final ListTag enchantments = itemStack.getEnchantmentTags();
         int maxLevel = 0;
-        if (itemStack != null)
+        for (int i = 0; i < enchantments.size(); ++i)
         {
-            final ListTag ListNBT = itemStack.getEnchantmentTags();
-
-            if (ListNBT != null)
-            {
-                for (int j = 0; j < ListNBT.size(); ++j)
-                {
-                    final int level = ListNBT.getCompound(j).getShort("lvl");
-                    maxLevel = level > maxLevel ? level : maxLevel;
-                }
-            }
+            maxLevel = Math.max(maxLevel, enchantments.getCompound(i).getShort("lvl"));
         }
         return Math.max(maxLevel - 1, 0);
     }

@@ -157,8 +157,11 @@ public class AttackMoveAI<T extends Mob & IThreatTableEntity> extends TargetAI<T
      */
     protected IState tryAttack()
     {
-        if (!checkForTarget() || !canAttack())
+        if (!checkForTarget()) return CombatAIStates.NO_TARGET;
+        if (!canAttack())
         {
+            // Losing the weapon must release this pursuit and active use without blacklisting the target.
+            clearTarget();
             return CombatAIStates.NO_TARGET;
         }
 

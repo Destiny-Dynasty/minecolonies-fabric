@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.guard;
 
+import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
@@ -163,6 +164,11 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      * The last position a guard did some guard task on
      */
     private BlockPos lastGuardActionPos;
+
+    private ToolType lastTool;
+    private int lastToolLevel;
+    private int lastToolRevision;
+    private int lastToolSlot = -1;
 
     public AbstractEntityAIGuard(@NotNull final J job)
     {
@@ -588,6 +594,36 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
         }
     }
 
+    /** Only remember a successful selection. Mutable tools still need a fresh eligibility check. */
+    private int findWeapon(final ToolType type, final int limit)
+    {
+        final var inventory = worker.getInventoryCitizen();
+        if (lastToolSlot >= 0 && type == lastTool && lastToolLevel == limit && lastToolRevision == inventory.getRevision()
+              && ItemStackUtils.hasToolLevel(inventory.getStackInSlot(lastToolSlot), type, 0, limit))
+        {
+            return lastToolSlot;
+        }
+        lastTool = type;
+        lastToolLevel = limit;
+        lastToolRevision = inventory.getRevision();
+        lastToolSlot = InventoryUtils.getFirstSlotOfItemHandlerContainingTool(inventory, type, 0, limit);
+        return lastToolSlot;
+    }
+
+    boolean equipWeapon(final ToolType type)
+    {
+        if (worker.getCitizenData() == null || worker.getCitizenData().getWorkBuilding() != buildingGuards
+              || worker.getCitizenColonyHandler().getColony() == null) return false;
+        final int slot = findWeapon(type, buildingGuards.getMaxToolLevel());
+        if (slot < 0) return false;
+        final var inventory = worker.getInventoryCitizen();
+        if (inventory.getHeldItemSlot(InteractionHand.MAIN_HAND) != slot || worker.getMainHandItem() != inventory.getStackInSlot(slot))
+        {
+            worker.getCitizenItemHandler().setMainHeldItem(slot);
+        }
+        return true;
+    }
+
     /**
      * Check if the worker has the required tool to fight.
      *
@@ -595,12 +631,10 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     public boolean hasTool()
     {
-        for (final ToolType toolType : toolsNeeded)
+        final int limit = buildingGuards.getMaxToolLevel();
+        for (int i = 0; i < toolsNeeded.size(); ++i)
         {
-            if (!InventoryUtils.hasItemHandlerToolWithLevel(getInventory(), toolType, 0, buildingGuards.getMaxToolLevel()))
-            {
-                return false;
-            }
+            if (findWeapon(toolsNeeded.get(i), limit) < 0) return false;
         }
         return true;
     }
