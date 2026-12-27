@@ -2,7 +2,6 @@ package com.minecolonies.coremod.colony.buildings;
 
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Lists;
 import com.google.common.reflect.TypeToken;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.StructurePacks;
@@ -74,7 +73,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
 import com.minecolonies.fabric.util.LazyOptional;
@@ -83,6 +81,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -151,6 +150,9 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
      * Made to check if the building has to update the server/client.
      */
     private boolean dirty = false;
+
+    /** Slot callbacks must not complete a request in the middle of a player transfer. */
+    private int transferDepth;
 
     /** Normal production pickups share a fixed window; later deposits must not postpone it. */
     private static final int PICKUP_BATCH_TICKS = 20 * 20;
@@ -1043,8 +1045,8 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         calculateCorners();
         this.isBuilt = true;
 
-        final List<IToken<?>> playerRequests = colony.getRequestManager().getPlayerResolver().getAllAssignedRequests();
-        final List<IToken<?>> retryingRequests = colony.getRequestManager().getRetryingRequestResolver().getAllAssignedRequests();
+        final IPlayerRequestResolver playerRequests = colony.getRequestManager().getPlayerResolver();
+        final IRetryingRequestResolver retryingRequests = colony.getRequestManager().getRetryingRequestResolver();
 
         for (final Collection<IToken<?>> requestList : new ArrayList<>(getOpenRequestsByCitizen().values()))
         {
@@ -1338,8 +1340,9 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         {
             for (final BlockPos pos : containerList)
             {
+                if (!WorldUtil.isBlockLoaded(world, pos)) continue;
                 final BlockEntity tempTileEntity = world.getBlockEntity(pos);
-                if (tempTileEntity instanceof ChestBlockEntity && !InventoryUtils.isProviderFull(tempTileEntity))
+                if (InventoryUtils.isStorageContainer(tempTileEntity) && !InventoryUtils.isProviderFull(tempTileEntity))
                 {
                     return forceItemStackToProvider(tempTileEntity, stack);
                 }
@@ -1827,93 +1830,111 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         markDirty();
     }
 
-    /**
-     * Overrule the next open request with a give stack.
-     * <p>
-     * We squid:s135 which takes care that there are not too many continue statements in a loop since it makes sense here out of performance reasons.
-     *
-     * @param stack the stack.
-     */
-    @Override
-    @SuppressWarnings("squid:S135")
-    public void overruleNextOpenRequestWithStack(@NotNull final ItemStack stack)
+    /** Defer request resolution until all slots of a player transfer have settled. */
+    public int applyInventoryTransfer(final IntSupplier transfer)
     {
-        if (ItemStackUtils.isEmpty(stack))
+        ++transferDepth;
+        try
         {
-            return;
+            return transfer.getAsInt();
         }
-
-        final Collection<IRequestResolver<?>> resolvers = getResolvers();
-        final List<IToken<?>> playerRequests = colony.getRequestManager().getPlayerResolver().getAllAssignedRequests();
-        final List<IToken<?>> retryingRequests = colony.getRequestManager().getRetryingRequestResolver().getAllAssignedRequests();
-
-
-        for (final IRequestResolver<?> resolver : resolvers)
+        finally
         {
-            final IStandardRequestManager requestManager = (IStandardRequestManager) colony.getRequestManager();
-
-            final List<IRequest<? extends IDeliverable>> deliverableRequests =
-              requestManager.getRequestHandler().getRequestsMadeByRequester(resolver)
-                .stream()
-                .filter(iRequest -> iRequest.getRequest() instanceof IDeliverable)
-                .map(iRequest -> (IRequest<? extends IDeliverable>) iRequest)
-                .collect(Collectors.toList());
-
-            final IRequest<? extends IDeliverable> target = getFirstOverullingRequestFromInputList(deliverableRequests, stack);
-
-            if (target == null || !isRequestStuck(target, playerRequests, retryingRequests))
-            {
-                continue;
-            }
-
-            colony.getRequestManager().overruleRequest(target.getId(), stack.copy());
-            return;
-        }
-
-        final Set<Integer> citizenIdsWithRequests = getOpenRequestsByCitizen().keySet();
-        for (final int citizenId : citizenIdsWithRequests)
-        {
-            final ICitizenData data = colony.getCitizenManager().getCivilian(citizenId);
-
-            if (data == null)
-            {
-                continue;
-            }
-
-            final IRequest<? extends IDeliverable> target = getFirstOverullingRequestFromInputList(getOpenRequestsOfType(data.getId(), TypeConstants.DELIVERABLE), stack);
-
-            if (target == null || !isRequestStuck(target, playerRequests, retryingRequests))
-            {
-                continue;
-            }
-
-            colony.getRequestManager().overruleRequest(target.getId(), stack.copy());
-            return;
+            --transferDepth;
         }
     }
 
-    /**
-     * Check if the request or one of the child requests is stuck in the retrying resolver.
-     *
-     * @param target the request to check.
-     * @return true if stuck.
-     */
-    private boolean isRequestStuck(final IRequest<?> target, final List<IToken<?>> playerResolverRequests, final List<IToken<?>> retryingRequests)
+    @Override
+    public void overruleNextOpenRequestWithStack(@NotNull final ItemStack stack)
     {
-        if (playerResolverRequests.contains(target.getId())
-              || retryingRequests.contains(target.getId()))
-        {
-            return true;
-        }
+        if (transferDepth != 0 || ItemStackUtils.isEmpty(stack)) return;
+        final IStandardRequestManager manager = (IStandardRequestManager) colony.getRequestManager();
+        final IPlayerRequestResolver player = manager.getPlayerResolver();
+        final IRetryingRequestResolver retry = manager.getRetryingRequestResolver();
+        if (!player.hasAssignedRequests() && !retry.hasAssignedRequests()) return;
 
-        for (final IToken<?> child : target.getChildren())
+        // Scan once and preserve the building's resolver priority. Never assign fresh
+        // resolver identities or mutate the colony while selecting a request.
+        final Collection<IToken<?>> resolvers = manager.getProviderHandler().getRegisteredResolvers(this);
+        if (!resolvers.isEmpty())
         {
-            if (isRequestStuck(colony.getRequestManager().getRequestForToken(child), playerResolverRequests, retryingRequests))
+            int best = resolvers.size();
+            IRequest<?> selected = null;
+            ImmutableList<ItemStack> deliveries = ImmutableList.of();
+            for (final IRequest<?> candidate : manager.getRequestIdentitiesDataStore().getIdentities().values())
             {
-                return true;
+                if (candidate.getState() != RequestState.IN_PROGRESS || !(candidate.getRequest() instanceof IDeliverable)) continue;
+                final IToken<?> requesterId = candidate.getRequester().getId();
+                int index = 0;
+                for (final IToken<?> resolver : resolvers)
+                {
+                    if (index >= best || resolver.equals(requesterId)) break;
+                    ++index;
+                }
+                if (index >= best) continue;
+                final ImmutableList<ItemStack> stock = availableFor(candidate, stack, player, retry);
+                if (stock.isEmpty()) continue;
+                selected = candidate;
+                deliveries = stock;
+                best = index;
+                if (best == 0) break;
+            }
+            if (selected != null)
+            {
+                selected.overrideCurrentDeliveries(deliveries);
+                manager.overruleRequest(selected.getId(), null);
+                return;
             }
         }
 
+        for (final var entry : getOpenRequestsByCitizen().entrySet())
+        {
+            // A request made by the building itself is stored under -1.
+            if (entry.getKey() >= 0 && colony.getCitizenManager().getCivilian(entry.getKey()) == null) continue;
+            for (final IToken<?> token : entry.getValue())
+            {
+                final IRequest<?> candidate = manager.getRequestForToken(token);
+                if (candidate == null || !candidate.getRequester().getId().equals(getId())) continue;
+                final ImmutableList<ItemStack> stock = availableFor(candidate, stack, player, retry);
+                if (stock.isEmpty()) continue;
+                candidate.overrideCurrentDeliveries(stock);
+                manager.overruleRequest(candidate.getId(), null);
+                return;
+            }
+        }
+    }
+
+    @SuppressWarnings(UNCHECKED)
+    private ImmutableList<ItemStack> availableFor(final IRequest<?> request, final ItemStack stack,
+      final IPlayerRequestResolver player, final IRetryingRequestResolver retry)
+    {
+        if (request.getState() != RequestState.IN_PROGRESS || !(request.getRequest() instanceof IDeliverable demand)
+            || !demand.matches(stack) || !isRequestStuck(request, player, retry)) return ImmutableList.of();
+        return BuildingRequestResolver.selectDeliveries(this, (IRequest<? extends IDeliverable>) request);
+    }
+
+    private boolean isRequestStuck(final IRequest<?> target, final IPlayerRequestResolver player, final IRetryingRequestResolver retry)
+    {
+        if (player.hasAssignedRequest(target.getId()) || retry.hasAssignedRequest(target.getId())) return true;
+        if (!target.hasChildren()) return false;
+
+        // A stale, cyclic or reassigned child must not complete the wrong parent.
+        final Set<IToken<?>> visited = new HashSet<>();
+        final ArrayDeque<IRequest<?>> pending = new ArrayDeque<>();
+        visited.add(target.getId());
+        pending.add(target);
+        final IRequestManager manager = colony.getRequestManager();
+        while (!pending.isEmpty())
+        {
+            final IRequest<?> parent = pending.removeFirst();
+            for (final IToken<?> token : parent.getChildren())
+            {
+                final IRequest<?> child = manager.getRequestForToken(token);
+                if (child == null || !child.hasParent() || !parent.getId().equals(child.getParent()) || !visited.add(token)) continue;
+                if (player.hasAssignedRequest(token) || retry.hasAssignedRequest(token)) return true;
+                if (child.hasChildren()) pending.addLast(child);
+            }
+        }
         return false;
     }
 
@@ -1939,7 +1960,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             return false;
         }
 
-        final IRequest<? extends IDeliverable> target = getFirstOverullingRequestFromInputList(getOpenRequestsOfType(citizenData.getId(), TypeConstants.DELIVERABLE), stack);
+        final IRequest<? extends IDeliverable> target = firstMatchingRequest(getOpenRequestsOfType(citizenData.getId(), TypeConstants.DELIVERABLE), stack);
 
         if (target == null)
         {
@@ -1966,7 +1987,6 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
                     if (deliverableChildRequest != null)
                     {
-                        deliverableChildRequest.overrideCurrentDeliveries(ImmutableList.of(stack));
                         colony.getRequestManager().overruleRequest(deliverableChildRequest.getId(), stack.copy());
                         return true;
                     }
@@ -1978,7 +1998,6 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
         try
         {
-            target.overrideCurrentDeliveries(ImmutableList.of(stack));
             colony.getRequestManager().overruleRequest(target.getId(), stack.copy());
         }
         catch (final Exception ex)
@@ -1991,7 +2010,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
         return true;
     }
 
-    private IRequest<? extends IDeliverable> getFirstOverullingRequestFromInputList(
+    private IRequest<? extends IDeliverable> firstMatchingRequest(
       @NotNull final Collection<IRequest<? extends IDeliverable>> queue,
       @NotNull final ItemStack stack)
     {
@@ -2000,35 +2019,16 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             return null;
         }
 
-        List<IToken<?>> validRequesterTokens = Lists.newArrayList();
-        validRequesterTokens.add(this.getId());
-        this.getResolvers().forEach(iRequestResolver -> validRequesterTokens.add(iRequestResolver.getId()));
-
-        return queue
-          .stream()
-          .filter(request -> request.getState() == RequestState.IN_PROGRESS && validRequesterTokens.contains(request.getRequester().getId()) && request.getRequest()
-            .matches(stack))
-          .findFirst()
-          .orElse(null);
-    }
-
-    /*
-    private Collection<IRequest<? extends IDeliverable>> flattenDeliverableChildRequests(@NotNull final IRequest<? extends IDeliverable> request)
-    {
-        if (!request.hasChildren())
+        final IStandardRequestManager manager = (IStandardRequestManager) colony.getRequestManager();
+        final Collection<IToken<?>> resolvers = manager.getProviderHandler().getRegisteredResolvers(this);
+        for (final IRequest<? extends IDeliverable> request : queue)
         {
-            return ImmutableList.of();
+            if (request.getState() != RequestState.IN_PROGRESS) continue;
+            final IToken<?> requesterId = request.getRequester().getId();
+            if ((getId().equals(requesterId) || resolvers.contains(requesterId)) && request.getRequest().matches(stack)) return request;
         }
-
-        return request.getChildren()
-                 .stream()
-                 .map(colony.getRequestManager()::getRequestForToken)
-                 .filter(Objects::nonNull)
-                 .filter(request1 -> request1.getRequest() instanceof IDeliverable)
-                 .map(request1 -> (IRequest<? extends IDeliverable>) request1)
-                 .collect(Collectors.toList());
+        return null;
     }
-    */
 
     @Override
     public IToken<?> getId()
@@ -2039,16 +2039,12 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public final ImmutableCollection<IRequestResolver<?>> getResolvers()
     {
-        final IStandardRequestManager requestManager = (IStandardRequestManager) colony.getRequestManager();
-        if (!requestManager.getProviderHandler().getRegisteredResolvers(this).isEmpty())
-        {
-            return ImmutableList.copyOf(requestManager.getProviderHandler().getRegisteredResolvers(this)
-              .stream()
-              .map(token -> requestManager.getResolverHandler().getResolver(token))
-              .collect(Collectors.toList()));
-        }
-
-        return createResolvers();
+        final IStandardRequestManager manager = (IStandardRequestManager) colony.getRequestManager();
+        final Collection<IToken<?>> resolvers = manager.getProviderHandler().getRegisteredResolvers(this);
+        if (resolvers.isEmpty()) return createResolvers();
+        final ImmutableList.Builder<IRequestResolver<?>> result = ImmutableList.builderWithExpectedSize(resolvers.size());
+        for (final IToken<?> resolver : resolvers) result.add(manager.getResolverHandler().getResolver(resolver));
+        return result.build();
     }
 
     @Override

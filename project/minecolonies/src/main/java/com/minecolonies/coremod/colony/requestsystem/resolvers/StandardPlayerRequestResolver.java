@@ -165,6 +165,18 @@ public class StandardPlayerRequestResolver implements IPlayerRequestResolver
     }
 
     @Override
+    public boolean hasAssignedRequests()
+    {
+        return !assignedRequests.isEmpty();
+    }
+
+    @Override
+    public boolean hasAssignedRequest(final IToken<?> token)
+    {
+        return assignedRequests.contains(token);
+    }
+
+    @Override
     public ImmutableList<IToken<?>> getAllAssignedRequests()
     {
         return ImmutableList.copyOf(assignedRequests);

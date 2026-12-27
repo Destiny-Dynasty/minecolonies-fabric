@@ -7,17 +7,13 @@ import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
 import com.minecolonies.api.colony.requestsystem.request.IRequest;
 import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
-import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.AbstractAssignedCitizenModule;
 import com.minecolonies.coremod.colony.buildings.modules.WorkerBuildingModule;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingWareHouse;
-import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
-import java.util.function.Predicate;
 
 /**
  * Resolver that checks if a deliverable request is already in the station where the citizen is assigned to that requested things.
@@ -90,22 +86,6 @@ public class StationRequestResolver extends BuildingRequestResolver
             return false;
         }
 
-        final Predicate<ItemStack> pred = itemStack -> {
-            if (ItemStackUtils.isEmpty(itemStack) || !request.getRequest().matches(itemStack))
-            {
-                return false;
-            }
-
-            if (!request.hasParent())
-            {
-                return true;
-            }
-
-            final IRequest<?> requestParent = manager.getRequestForToken(request.getParent());
-
-            return !requestParent.getRequestOfType(IDeliverable.class).map(d -> d.matches(itemStack)).orElse(false);
-        };
-
-        return InventoryUtils.hasBuildingEnoughElseCount(building, pred, 1) > 0;
+        return hasEligibleStock(manager, request, building, 1);
     }
 }

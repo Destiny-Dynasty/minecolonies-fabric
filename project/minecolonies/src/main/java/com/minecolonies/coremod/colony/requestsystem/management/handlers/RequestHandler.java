@@ -303,6 +303,8 @@ public class RequestHandler implements IRequestHandler
         //Retrieve a followup request.
         final List<IRequest<?>> followupRequests = resolver.getFollowupRequestForCompletion(manager, request);
 
+        // A resolver may discover stale inventory and reassign the request during this callback.
+        if (getRequestOrNull(token) != request || request.getState() != RequestState.RESOLVED) return;
         request.setState(manager, RequestState.FOLLOWUP_IN_PROGRESS);
 
         //Assign the followup to the parent as a child so that processing is still halted.

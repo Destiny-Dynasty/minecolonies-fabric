@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.tileentities;
 
+import net.minecraft.world.Container;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import java.util.function.BiPredicate;
@@ -10,7 +13,6 @@ import com.minecolonies.api.tileentities.TileEntityRack;
 import com.minecolonies.api.util.*;
 import com.minecolonies.coremod.colony.buildings.modules.BuildingModules;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -43,27 +45,11 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     }
 
     @Override
-    public boolean hasMatchingItemStackInWarehouse(@NotNull final Predicate<ItemStack> itemStackSelectionPredicate, int count)
+    public boolean hasMatchingItemStackInWarehouse(@NotNull final Predicate<ItemStack> itemStackSelectionPredicate, final int count)
     {
         if (count <= 0) return true;
         final var hut = getBuilding();
-        if (hut == null || level == null) return false;
-        for (final BlockPos pos : hut.getContainerSnapshot())
-        {
-            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
-            final BlockEntity entity = level.getBlockEntity(pos);
-            if (entity instanceof TileEntityRack rack)
-            {
-                count -= rack.getItemCount(itemStackSelectionPredicate);
-            }
-            else if (entity instanceof ChestBlockEntity)
-            {
-                final IItemHandler handler = CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
-                if (handler != null) count -= InventoryUtils.getItemCountInItemHandler(handler, itemStackSelectionPredicate);
-            }
-            if (count <= 0) return true;
-        }
-        return false;
+        return hut != null && level != null && InventoryUtils.hasBuildingEnoughElseCount(hut, itemStackSelectionPredicate, count - 1) >= count;
     }
 
     @Override
@@ -75,8 +61,11 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     @Override
     public boolean hasMatchingItemStackInWarehouse(@NotNull final ItemStack itemStack, final int count, final boolean ignoreNBT, final boolean ignoreDamage, final int leftOver)
     {
-        return hasMatchingItemStackInWarehouse(stack ->
-          ItemStackUtils.compareItemStacksIgnoreStackSize(stack, itemStack, !ignoreDamage, !ignoreNBT), count + leftOver);
+        final long needed = (long) count + leftOver;
+        if (needed <= 0) return true;
+        final var hut = getBuilding();
+        return hut != null && level != null && needed <= Integer.MAX_VALUE && !itemStack.isEmpty()
+          && InventoryUtils.hasBuildingEnoughElseCount(hut, new ItemStorage(itemStack, ignoreDamage, ignoreNBT), (int) needed - 1) >= needed;
     }
 
     @Override
@@ -97,28 +86,36 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     /** Visit real slots in storage order until the requested amount is reached. Do not load missing terrain. */
     public void visitMatching(final Predicate<ItemStack> matches, final BiPredicate<ItemStack, BlockPos> keepScanning)
     {
+        visitMatching(matches, keepScanning, null);
+    }
+
+    public void visitMatching(final Predicate<ItemStack> matches, final BiPredicate<ItemStack, BlockPos> keepScanning,
+      @Nullable final LongSet visited)
+    {
         final var hut = getBuilding();
         if (hut == null || level == null) return;
         for (final BlockPos pos : hut.getContainerSnapshot())
         {
-            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
+            if ((visited != null && !visited.add(pos.asLong())) || !WorldUtil.isBlockLoaded(level, pos)) continue;
             final BlockEntity entity = level.getBlockEntity(pos);
-            final IItemHandler handler;
             if (entity instanceof TileEntityRack rack)
             {
-                if (rack.isEmpty() || !rack.hasItemStack(matches)) continue;
-                handler = rack.getInventory();
+                if (rack.isEmpty()) continue;
+                final var handler = rack.getInventory();
+                for (int slot = 0, size = handler.getSlots(); slot < size; ++slot)
+                {
+                    final ItemStack stack = handler.getStackInSlot(slot);
+                    if (!stack.isEmpty() && matches.test(stack) && !keepScanning.test(stack, pos)) return;
+                }
             }
-            else if (entity instanceof ChestBlockEntity)
+            else if (InventoryUtils.isStorageContainer(entity))
             {
-                handler = CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
-                if (handler == null) continue;
-            }
-            else continue;
-            for (int slot = 0, size = handler.getSlots(); slot < size; ++slot)
-            {
-                final ItemStack stack = handler.getStackInSlot(slot);
-                if (!stack.isEmpty() && matches.test(stack) && !keepScanning.test(stack, pos)) return;
+                final Container storage = (Container) entity;
+                for (int slot = 0, size = storage.getContainerSize(); slot < size; ++slot)
+                {
+                    final ItemStack stack = storage.getItem(slot);
+                    if (!stack.isEmpty() && matches.test(stack) && !keepScanning.test(stack, pos)) return;
+                }
             }
         }
     }
@@ -176,14 +173,26 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
     {
         final var hut = getBuilding();
         if (hut == null || level == null || stack.isEmpty()) return null;
+        final ItemStorage exact = new ItemStorage(stack, true);
+        BlockEntity fallback = null;
         TileEntityRack similar = null;
         TileEntityRack emptiest = null;
         int free = 0;
         for (final BlockPos pos : hut.getContainerSnapshot())
         {
-            if (!WorldUtil.isBlockLoaded(level, pos) || !(level.getBlockEntity(pos) instanceof TileEntityRack rack)) continue;
+            if (!WorldUtil.isBlockLoaded(level, pos)) continue;
+            final BlockEntity entity = level.getBlockEntity(pos);
+            if (!(entity instanceof TileEntityRack rack))
+            {
+                if (fallback == null && emptiest == null && InventoryUtils.isStorageContainer(entity))
+                {
+                    final var handler = CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+                    if (handler != null && InventoryUtils.canInsertAll(handler, stack)) fallback = entity;
+                }
+                continue;
+            }
             final int slots = rack.getFreeSlots();
-            if (rack.hasItemStack(stack, 1, true)
+            if (rack.getAllContent().containsKey(exact)
                   && (slots > 0 || InventoryUtils.canInsertAll(rack.getInventory(), stack))) return rack;
             if (slots <= 0) continue;
             if (similar == null && !rack.isEmpty() && rack.hasSimilarStack(stack)) similar = rack;
@@ -193,6 +202,6 @@ public class TileEntityWareHouse extends AbstractTileEntityWareHouse
                 emptiest = rack;
             }
         }
-        return similar != null ? similar : emptiest;
+        return similar != null ? similar : emptiest != null ? emptiest : fallback;
     }
 }

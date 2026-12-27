@@ -1,7 +1,8 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers;
 
-import com.google.common.collect.Lists;
-import com.google.common.collect.Sets;
+import net.minecraft.world.Container;
+import com.minecolonies.api.tileentities.TileEntityRack;
+import com.google.common.collect.ImmutableList;
 import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.requestsystem.location.ILocation;
 import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
@@ -12,17 +13,14 @@ import com.minecolonies.api.colony.requestsystem.requester.IRequester;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingWareHouse;
 import com.minecolonies.coremod.colony.requestsystem.resolvers.core.AbstractBuildingDependentRequestResolver;
-import com.minecolonies.fabric.capability.CapabilityHooks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import com.minecolonies.fabric.capability.ICapabilityProvider;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -78,23 +76,19 @@ public class BuildingRequestResolver extends AbstractBuildingDependentRequestRes
             return false;
         }
 
-        final Predicate<ItemStack> pred = itemStack -> {
-            if (ItemStackUtils.isEmpty(itemStack) || !request.getRequest().matches(itemStack))
-            {
-                return false;
-            }
+        return hasEligibleStock(manager, request, building, request.getRequest().getMinimumCount());
+    }
 
-            if (!request.hasParent())
-            {
-                return true;
-            }
-
-            final IRequest<?> requestParent = manager.getRequestForToken(request.getParent());
-
-            return !requestParent.getRequestOfType(IDeliverable.class).map(d -> d.matches(itemStack)).orElse(false);
-        };
-
-        return InventoryUtils.hasBuildingEnoughElseCount(building, pred, request.getRequest().getMinimumCount()) >= request.getRequest().getMinimumCount();
+    protected static boolean hasEligibleStock(final IRequestManager manager, final IRequest<? extends IDeliverable> request,
+      final AbstractBuilding building, final int minimum)
+    {
+        final IDeliverable demand = request.getRequest();
+        final IRequest<?> parent = request.hasParent() ? manager.getRequestForToken(request.getParent()) : null;
+        if (request.hasParent() && parent == null) return false;
+        final Predicate<ItemStack> eligible = parent != null && parent.getRequest() instanceof IDeliverable other
+          ? stack -> demand.matches(stack) && !other.matches(stack) : demand::matches;
+        final int needed = Math.max(1, minimum);
+        return InventoryUtils.hasBuildingEnoughElseCount(building, eligible, needed - 1) >= needed;
     }
 
     @Nullable
@@ -104,62 +98,26 @@ public class BuildingRequestResolver extends AbstractBuildingDependentRequestRes
       @NotNull final IRequest<? extends IDeliverable> request,
       @NotNull final AbstractBuilding building)
     {
-        final int totalRequested = request.getRequest().getCount();
-        int totalAvailable = InventoryUtils.getCountFromBuilding(building, itemStack -> request.getRequest().matches(itemStack));
-        for (final Map.Entry<ItemStorage, Integer> reserved : building.reservedStacksExcluding(request).entrySet())
-        {
-            if (request.getRequest().matches(reserved.getKey().getItemStack()))
-            {
-                totalAvailable = Math.max(0, totalAvailable - reserved.getValue());
-                break;
-            }
-        }
-
-        if (totalAvailable <= 0)
-        {
-            //Most likely the reserved amount consumed everything. Backtrack.
-            return null;
-        }
-
-        if (totalAvailable >= totalRequested)
-        {
-            return Lists.newArrayList();
-        }
-
-        if (totalAvailable >= request.getRequest().getMinimumCount())
-        {
-            return Lists.newArrayList();
-        }
-
-        final int totalRemainingRequired = totalRequested - totalAvailable;
-        final IDeliverable remainingRequest = request.getRequest().copyWithCount(totalRemainingRequired);
-        return Lists.newArrayList(manager.createRequest(this, remainingRequest));
+        final IDeliverable demand = request.getRequest();
+        final int available = select(building, request, null);
+        if (available <= 0) return null;
+        if (available >= demand.getMinimumCount()) return List.of();
+        final int missing = demand.getCount() - available;
+        return missing <= 0 ? List.of() : List.of(manager.createRequest(this, demand.copyWithCount(missing)));
     }
 
     @Override
     public void resolveForBuilding(@NotNull final IRequestManager manager, @NotNull final IRequest<? extends IDeliverable> request, @NotNull final AbstractBuilding building)
     {
-        final Set<ICapabilityProvider> tileEntities = getCapabilityProviders(manager, building);
-
-        final int total = request.getRequest().getCount();
-        int current = 0;
-        final List<ItemStack> deliveries = new ArrayList<>();
-
-        for (final ICapabilityProvider tile : tileEntities)
+        final ImmutableList<ItemStack> stock = selectDeliveries(building, request);
+        if (stock.isEmpty())
         {
-            final List<ItemStack> inv = InventoryUtils.filterProvider(tile, itemStack -> request.getRequest().matches(itemStack));
-            for (final ItemStack stack : inv)
-            {
-                if (!stack.isEmpty() && current < total)
-                {
-                    deliveries.add(stack);
-                    current += stack.getCount();
-                }
-            }
+            // A player or another worker may have taken the stock while a child was in flight.
+            request.resetDeliveries();
+            manager.reassignRequest(request.getId(), List.of(getId()));
+            return;
         }
-
-        request.addDelivery(deliveries);
-
+        request.overrideCurrentDeliveries(stock);
         manager.updateRequestState(request.getId(), RequestState.RESOLVED);
     }
 
@@ -193,32 +151,60 @@ public class BuildingRequestResolver extends AbstractBuildingDependentRequestRes
         return Optional.empty();
     }
 
-    @NotNull
-    private Set<ICapabilityProvider> getCapabilityProviders(
-      @NotNull final IRequestManager manager,
-      @NotNull final AbstractBuilding building)
+    /** Return only physical stacks, capped to the order and detached from storage. */
+    public static ImmutableList<ItemStack> selectDeliveries(final AbstractBuilding building, final IRequest<? extends IDeliverable> request)
     {
-        final Set<ICapabilityProvider> tileEntities = Sets.newHashSet();
-        tileEntities.add(building.getTileEntity());
-        // Forge exposed registered building containers through the capability
-        // lookup used by this resolver. The Fabric bridge has no attached
-        // capability list on AbstractBuilding, so include every loaded
-        // registered container explicitly (racks, chests, and the building
-        // tile itself). Without this, a valid request can stay IN_PROGRESS
-        // forever even though the building inventory scan sees the item.
+        final ImmutableList.Builder<ItemStack> result = ImmutableList.builder();
+        return select(building, request, result) >= Math.max(1, request.getRequest().getMinimumCount()) ? result.build() : ImmutableList.of();
+    }
+
+    private static int select(final AbstractBuilding building, final IRequest<? extends IDeliverable> request,
+      @Nullable final ImmutableList.Builder<ItemStack> deliveries)
+    {
         final var world = building.getColony().getWorld();
+        final IDeliverable demand = request.getRequest();
+        final int wanted = demand.getCount();
+        if (world == null || wanted <= 0) return 0;
+        final IRequest<?> parent = request.hasParent() ? building.getColony().getRequestManager().getRequestForToken(request.getParent()) : null;
+        if (request.hasParent() && parent == null) return 0;
+        final IDeliverable excluded = parent != null && parent.getRequest() instanceof IDeliverable other ? other : null;
+        // The building returns a fresh aggregate. Consume each reservation once across split stacks.
+        final Map<ItemStorage, Integer> reserved = building.reservedStacksExcluding(request);
+        int total = 0;
         for (final BlockPos pos : building.getContainerSnapshot())
         {
-            if (WorldUtil.isBlockLoaded(world, pos))
+            if (!WorldUtil.isBlockLoaded(world, pos)) continue;
+            final BlockEntity entity = world.getBlockEntity(pos);
+            // A hut's capability includes its racks, and each half of a double rack exposes
+            // the pair. Use the physical inventories once, in registered order.
+            final var rack = entity instanceof TileEntityRack storage ? storage.getInventory() : null;
+            final Container container = InventoryUtils.isStorageContainer(entity) ? (Container) entity : null;
+            if (rack == null && container == null) continue;
+            final int slots = rack == null ? container.getContainerSize() : rack.getSlots();
+            for (int slot = 0; slot < slots; ++slot)
             {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity != null)
+                final ItemStack actual = rack == null ? container.getItem(slot) : rack.getStackInSlot(slot);
+                if (actual.isEmpty() || !demand.matches(actual) || excluded != null && excluded.matches(actual)) continue;
+
+                int available = actual.getCount();
+                if (!reserved.isEmpty())
                 {
-                    tileEntities.add(CapabilityHooks.asProvider(entity));
+                    final ItemStorage key = new ItemStorage(actual);
+                    final int held = reserved.getOrDefault(key, 0);
+                    if (held > 0)
+                    {
+                        if (held > available) reserved.put(key, held - available);
+                        else reserved.remove(key);
+                        available -= held;
+                    }
                 }
+                if (available <= 0) continue;
+                final int take = Math.min(wanted - total, available);
+                if (deliveries != null) deliveries.add(actual.copyWithCount(take));
+                total += take;
+                if (total == wanted) return total;
             }
         }
-        tileEntities.removeIf(Objects::isNull);
-        return tileEntities;
+        return total;
     }
 }

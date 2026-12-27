@@ -48,7 +48,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
 import com.minecolonies.fabric.capability.ICapabilityProvider;
@@ -907,7 +906,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
                         }
                     }
                 }
-                else if (entity instanceof ChestBlockEntity)
+                else if (InventoryUtils.isStorageContainer(entity))
                 {
                     if (retrieveToolInTileEntity(entity, toolType, minimalLevel, building.getMaxToolLevel()))
                     {

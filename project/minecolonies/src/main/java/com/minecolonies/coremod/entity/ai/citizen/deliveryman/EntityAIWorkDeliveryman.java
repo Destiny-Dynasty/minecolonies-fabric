@@ -1,6 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.deliveryman;
 
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import com.minecolonies.coremod.tileentities.TileEntityWareHouse;
 import java.util.LinkedHashSet;
 import java.util.function.Predicate;
 import java.util.Set;
@@ -441,8 +441,8 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
      */
     public boolean gatherIfInTileEntity(final BlockEntity entity, final ItemStack is)
     {
-        if (is.isEmpty()) return false;
-        if (entity instanceof ChestBlockEntity)
+        if (is.isEmpty() || entity == null || entity.isRemoved() || entity.getLevel() != world) return false;
+        if (InventoryUtils.isStorageContainer(entity))
         {
             boolean registered = false;
             for (final IWareHouse warehouse : building.getColony().getBuildingManager().getWareHouses())
@@ -456,8 +456,10 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
             if (!registered) return false;
         }
         else if (!(entity instanceof TileEntityRack)) return false;
-        final IItemHandler handler = com.minecolonies.fabric.capability.CapabilityHooks
-          .getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
+        // Warehouse orders refer to a physical inventory. The combined hut capability
+        // can otherwise consume the stock reserved for a later rack order.
+        final IItemHandler handler = entity instanceof TileEntityWareHouse warehouse ? warehouse.getInventory()
+            : com.minecolonies.fabric.capability.CapabilityHooks.getCapability(entity, ForgeCapabilities.ITEM_HANDLER, null).orElse(null);
         // Use the actual accessible slots for availability and extraction, including the hut's own inventory.
         return handler != null && InventoryUtils.transferExactStack(handler, worker.getInventoryCitizen(), is, null);
     }

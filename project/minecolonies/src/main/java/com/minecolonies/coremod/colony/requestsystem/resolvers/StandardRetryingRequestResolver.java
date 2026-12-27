@@ -215,6 +215,18 @@ public class StandardRetryingRequestResolver implements IRetryingRequestResolver
     }
 
     @Override
+    public boolean hasAssignedRequests()
+    {
+        return !assignedRequests.isEmpty();
+    }
+
+    @Override
+    public boolean hasAssignedRequest(final IToken<?> token)
+    {
+        return assignedRequests.containsKey(token);
+    }
+
+    @Override
     public ImmutableList<IToken<?>> getAllAssignedRequests()
     {
         return ImmutableList.copyOf(assignedRequests.keySet());

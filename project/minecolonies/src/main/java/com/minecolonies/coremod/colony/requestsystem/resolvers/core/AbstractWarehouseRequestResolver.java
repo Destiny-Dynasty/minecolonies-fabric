@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.requestsystem.resolvers.core;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.BiPredicate;
@@ -120,7 +121,7 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
         {
             if (!seen.add(cursor.getId())) return false;
             cursor = manager.getRequestForToken(cursor.getParent());
-            if (cursor == null) return true;
+            if (cursor == null) return false;
             if (isRequestFromSelf(cursor)) return false;
         }
         return true;
@@ -164,10 +165,11 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
     {
         final int keep = request instanceof INonExhaustiveDeliverable limited ? Math.max(0, limited.getLeftOver()) : 0;
         final StockScan scan = new StockScan(limit, keep, orders);
+        final LongOpenHashSet visited = warehouses.size() > 1 ? new LongOpenHashSet() : null;
         for (final TileEntityWareHouse warehouse : warehouses)
         {
             if (scan.remaining <= 0) break;
-            warehouse.visitMatching(request::matches, scan);
+            warehouse.visitMatching(request::matches, scan, visited);
         }
         return limit - scan.remaining;
     }
@@ -224,8 +226,19 @@ public abstract class AbstractWarehouseRequestResolver extends AbstractRequestRe
         final List<TileEntityWareHouse> warehouses = getWareHousesInColony(colony, target.getInDimensionLocation());
         final List<Tuple<ItemStack, BlockPos>> orders = new ArrayList<>();
         final IDeliverable requested = completedRequest.getRequest();
-        countAvailable(warehouses, requested, requested.getCount(), orders);
-        if (orders.isEmpty()) return null;
+        final int available = countAvailable(warehouses, requested, requested.getCount(), orders);
+        if (available < minimum(requested))
+        {
+            // A child may finish after another courier collected this stock.
+            // Returning an empty follow-up alone would report a successful delivery.
+            if (completedRequest.getState() == RequestState.RESOLVED
+                && manager.getRequestForToken(completedRequest.getId()) == completedRequest)
+            {
+                completedRequest.resetDeliveries();
+                manager.reassignRequest(completedRequest.getId(), List.of(getId()));
+            }
+            return null;
+        }
 
         final List<IRequest<?>> deliveries = new ArrayList<>(orders.size());
         for (final Tuple<ItemStack, BlockPos> order : orders)

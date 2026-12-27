@@ -13,6 +13,16 @@ public interface IQueuedRequestResolver<R extends IRequestable> extends IRequest
      */
     ImmutableList<IToken<?>> getAllAssignedRequests();
 
+    default boolean hasAssignedRequests()
+    {
+        return !getAllAssignedRequests().isEmpty();
+    }
+
+    default boolean hasAssignedRequest(final IToken<?> token)
+    {
+        return getAllAssignedRequests().contains(token);
+    }
+
     /**
      * Called when the request system this is part of gets reset.
      */

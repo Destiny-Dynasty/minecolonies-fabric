@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.network.messages.server.colony.building;
 
+import java.util.function.IntSupplier;
+import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
 import com.minecolonies.api.util.WorldUtil;
@@ -119,7 +121,8 @@ public class TransferItemsRequestMessage extends AbstractBuildingServerMessage<I
         final var source = new InvWrapper(player.getInventory());
         final var before = !player.isCreative() && MineColonies.getConfig().getServer().debugInventories.get()
           ? InventoryUtils.getAllItemsForProviders(tile, source) : null;
-        final int moved = player.isCreative() ? supplyCreative(target) : transfer(player, source, target);
+        final IntSupplier move = () -> player.isCreative() ? supplyCreative(target) : transfer(player, source, target);
+        final int moved = building instanceof AbstractBuilding hut ? hut.applyInventoryTransfer(move) : move.getAsInt();
         if (moved > 0)
         {
             tile.setChanged();
