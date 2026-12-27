@@ -5,7 +5,6 @@ import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.permissions.Action;
 import com.minecolonies.api.colony.requestsystem.StandardFactoryController;
 import com.minecolonies.api.colony.requestsystem.location.ILocation;
-import com.minecolonies.api.entity.CustomGoalSelector;
 import com.minecolonies.api.entity.ai.pathfinding.IWalkToProxy;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.citizenhandlers.*;
@@ -41,7 +40,6 @@ import net.minecraft.world.entity.ai.goal.OpenDoorGoal;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.item.BowlFoodItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.NameTagItem;
 import net.minecraft.world.level.Level;
@@ -142,7 +140,10 @@ VisitorCitizen extends AbstractEntityCitizen
         this.moveControl = new MovementHandler(this);
         this.setPersistenceRequired();
         this.setCustomNameVisible(MineColonies.getConfig().getServer().alwaysRenderNameTag.get());
-        initTasks();
+        if (!world.isClientSide)
+        {
+            initTasks();
+        }
     }
 
     private void initTasks()
@@ -477,8 +478,11 @@ VisitorCitizen extends AbstractEntityCitizen
     @Override
     public InteractionResult checkAndHandleImportantInteractions(final Player player, @NotNull final InteractionHand hand)
     {
-        final IColonyView iColonyView = IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), player.level().dimension());
-        if (iColonyView != null && !iColonyView.getPermissions().hasPermission(player, Action.ACCESS_HUTS))
+        final IColonyView iColonyView = level().isClientSide
+          ? IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), player.level().dimension()) : null;
+        if (level().isClientSide
+              ? iColonyView != null && !iColonyView.getPermissions().hasPermission(player, Action.ACCESS_HUTS)
+              : citizenData != null && !citizenData.getColony().getPermissions().hasPermission(player, Action.ACCESS_HUTS))
         {
             return InteractionResult.FAIL;
         }
@@ -498,7 +502,7 @@ VisitorCitizen extends AbstractEntityCitizen
         {
             if (player.isShiftKeyDown())
             {
-                Network.getNetwork().sendToServer(new OpenInventoryMessage(iColonyView, this.getName().getString(), this.getId()));
+                Network.getNetwork().sendToServer(new OpenInventoryMessage(level().dimension(), citizenColonyHandler.getColonyId(), this.getName().getString(), this.getId()));
             }
             else
             {
@@ -521,44 +525,17 @@ VisitorCitizen extends AbstractEntityCitizen
      */
     private InteractionResult directPlayerInteraction(final Player player, final InteractionHand hand)
     {
-        final ItemStack usedStack = player.getItemInHand(hand);
-        if (ISFOOD.test(usedStack))
-        {
-            final ItemStack remainingItem = usedStack.finishUsingItem(level(), this);
-            if (!remainingItem.isEmpty() && remainingItem.getItem() != usedStack.getItem())
-            {
-                if (!player.getInventory().add(remainingItem))
-                {
-                    InventoryUtils.spawnItemStack(
-                      player.level(),
-                      player.getX(),
-                      player.getY(),
-                      player.getZ(),
-                      remainingItem
-                    );
-                }
-            }
+        if (!ISFOOD.test(player.getItemInHand(hand))) return null;
+        if (level().isClientSide) return InteractionResult.CONSUME;
+        if (citizenData == null) return InteractionResult.FAIL;
 
-            if (!level().isClientSide())
-            {
-                getCitizenData().increaseSaturation(usedStack.getItem().getFoodProperties().getNutrition());
-
-                playSound(SoundEvents.GENERIC_EAT, 1.5f, (float) SoundUtils.getRandomPitch(getRandom()));
-                // Position needs to be centered on citizen, Eat AI wrong too?
-                Network.getNetwork()
-                  .sendToTrackingEntity(new ItemParticleEffectMessage(usedStack,
-                    getX(),
-                    getY(),
-                    getZ(),
-                    getXRot(),
-                    getYRot(),
-                    getEyeHeight()), this);
-
-                citizenChatHandler.sendLocalizedChat(MESSAGE_INTERACTION_VISITOR_FOOD);
-            }
-            return InteractionResult.CONSUME;
-        }
-        return null;
+        final ItemStack meal = eatOfferedFood(player, hand);
+        citizenData.increaseSaturation(meal.getItem().getFoodProperties().getNutrition());
+        playSound(SoundEvents.GENERIC_EAT, 1.5f, (float) SoundUtils.getRandomPitch(getRandom()));
+        Network.getNetwork().sendToTrackingEntity(new ItemParticleEffectMessage(meal,
+          getX(), getY(), getZ(), getXRot(), getYRot(), getEyeHeight()), this);
+        citizenChatHandler.sendLocalizedChat(MESSAGE_INTERACTION_VISITOR_FOOD);
+        return InteractionResult.CONSUME;
     }
 
     @Override

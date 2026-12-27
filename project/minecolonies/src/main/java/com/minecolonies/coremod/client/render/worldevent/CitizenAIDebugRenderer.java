@@ -10,7 +10,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -44,16 +43,17 @@ public final class CitizenAIDebugRenderer
         }
 
         refreshNearbyCitizens(ctx);
-        for (final EntityCitizen citizen : nearbyCitizens)
+        for (int i = 0; i < nearbyCitizens.size(); ++i)
         {
-            if (citizen.isRemoved() || citizen.getAIDebugSummary().isEmpty()
+            final EntityCitizen citizen = nearbyCitizens.get(i);
+            if (citizen.isRemoved() || citizen.getAIDebugLines().isEmpty()
                   || citizen.distanceToSqr(ctx.clientPlayer) > RENDER_RANGE * RENDER_RANGE)
             {
                 continue;
             }
             final BlockPos labelPosition = BlockPos.containing(citizen.getX(),
               citizen.getY() + citizen.getBbHeight() + 0.75D, citizen.getZ());
-            WorldRenderMacros.renderDebugText(labelPosition, Arrays.asList(citizen.getAIDebugSummary().split("\n")),
+            WorldRenderMacros.renderDebugText(labelPosition, citizen.getAIDebugLines(),
               ctx.poseStack, true, 1, ctx.bufferSource);
             renderNavigation(citizen, ctx);
         }

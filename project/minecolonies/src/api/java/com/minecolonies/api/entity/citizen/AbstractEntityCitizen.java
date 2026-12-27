@@ -233,6 +233,31 @@ public abstract class AbstractEntityCitizen extends AbstractCivilianEntity imple
     }
 
     /** Fabric's vanilla mob hook replaces Forge's important-interactions hook. */
+    /**
+     * Finish exactly one portion on the server. A food item may consume or replace
+     * its input stack. Keep an untouched copy for nutrition and particle data.
+     */
+    protected ItemStack eatOfferedFood(final Player player, final InteractionHand hand)
+    {
+        final ItemStack held = player.getItemInHand(hand);
+        final ItemStack portion = held.copyWithCount(1);
+        final boolean creative = player.getAbilities().instabuild;
+        if (!creative) held.shrink(1);
+        final ItemStack container = portion.copy().finishUsingItem(level(), this);
+        if (!creative && !container.isEmpty())
+        {
+            if (player.getItemInHand(hand).isEmpty())
+            {
+                player.setItemInHand(hand, container);
+            }
+            else if (!player.getInventory().add(container))
+            {
+                player.drop(container, false);
+            }
+        }
+        return portion;
+    }
+
     @Override
     protected InteractionResult mobInteract(final Player player, final InteractionHand hand)
     {

@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.entity.citizen;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate;
 import com.minecolonies.api.blocks.AbstractBlockHut;
 import com.minecolonies.api.colony.*;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -247,6 +249,9 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
      * Client-side copy of the server path used by the optional AI debug overlay.
      */
     private List<BlockPos> aiDebugPath = List.of();
+    private List<String> aiDebugLines = List.of();
+    private boolean debugPublished;
+    private boolean tasksInitialized;
 
     /**
      * Citizen data view.
@@ -301,6 +306,19 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
 
         entityStateController.addTransition(new TickingTransition<>(EntityState.INIT, () -> true, this::initialize, 40));
 
+        entityStateController.addTransition(new TickingTransition<>(EntityState.INACTIVE, this::isAlive, () -> EntityState.INIT, 100));
+        if (world.isClientSide)
+        {
+            registerClientUpdates();
+        }
+        else
+        {
+            registerServerUpdates();
+        }
+    }
+
+    private void registerClientUpdates()
+    {
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_CLIENT, () -> {
             citizenColonyHandler.updateColonyClient();
             return false;
@@ -308,7 +326,10 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
 
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_CLIENT, this::shouldBeInactive, () -> EntityState.INACTIVE, TICKS_20));
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_CLIENT, this::refreshCitizenDataView, () -> null, TICKS_20));
+    }
 
+    private void registerServerUpdates()
+    {
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_SERVER, this::updateSaturation, () -> null, HEAL_CITIZENS_AFTER));
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_SERVER, this::updateVisualData, () -> null, 200));
         entityStateController.addTransition(new TickingTransition<>(EntityState.ACTIVE_SERVER, this::onServerUpdateHandlers, () -> null, TICKS_20));
@@ -366,8 +387,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             }
             return false;
         }, () -> null, 1));
-
-        entityStateController.addTransition(new TickingTransition<>(EntityState.INACTIVE, this::isAlive, () -> EntityState.INIT, 100));
     }
 
     /**
@@ -402,19 +421,18 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
 
         if (!MineColonies.getConfig().getServer().citizenAiDebugOverlay.get())
         {
-            if (!entityData.get(DATA_AI_DEBUG_SUMMARY).isEmpty()
-                  || entityData.get(DATA_AI_DEBUG_HAS_TARGET)
-                  || !entityData.get(DATA_AI_DEBUG_PATH).isEmpty())
+            if (debugPublished)
             {
                 entityData.set(DATA_AI_DEBUG_SUMMARY, "");
                 entityData.set(DATA_AI_DEBUG_HAS_TARGET, false);
                 entityData.set(DATA_AI_DEBUG_TARGET, BlockPos.ZERO);
                 entityData.set(DATA_AI_DEBUG_PATH, "");
+                debugPublished = false;
             }
             return;
         }
 
-        if (tickCount % AI_DEBUG_SYNC_INTERVAL_TICKS != 0)
+        if (tickCount % AI_DEBUG_SYNC_INTERVAL_TICKS != Math.floorMod(getId(), AI_DEBUG_SYNC_INTERVAL_TICKS))
         {
             return;
         }
@@ -452,6 +470,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
                                 + "\nWorker: " + workerState
                                 + "\nNavigation: " + navigationState;
 
+        debugPublished = true;
         entityData.set(DATA_AI_DEBUG_SUMMARY, summary);
         entityData.set(DATA_AI_DEBUG_HAS_TARGET, hasTarget);
         entityData.set(DATA_AI_DEBUG_TARGET, target);
@@ -478,8 +497,8 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             {
                 encoded.append(';');
             }
-            final BlockPos pos = path.getNode(index).asBlockPos();
-            encoded.append(pos.getX()).append(',').append(pos.getY()).append(',').append(pos.getZ());
+            final var node = path.getNode(index);
+            encoded.append(node.x).append(',').append(node.y).append(',').append(node.z);
         }
         return encoded.toString();
     }
@@ -515,6 +534,16 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     public String getAIDebugSummary()
     {
         return entityData.get(DATA_AI_DEBUG_SUMMARY);
+    }
+
+    public List<String> getAIDebugLines()
+    {
+        if (aiDebugLines == null)
+        {
+            final String text = getAIDebugSummary();
+            aiDebugLines = text.isEmpty() ? List.of() : List.of(text.split("\n"));
+        }
+        return aiDebugLines;
     }
 
     public boolean hasAIDebugTarget()
@@ -562,7 +591,8 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
                     this.citizenDataView = colonyView.getCitizen(citizenId);
                     if (citizenDataView != null)
                     {
-                        initTasks();
+                        // The server sends movement, appearance and optional AI summaries.
+                        // Creating a second task graph here only retains unused goals and navigators.
                         return EntityState.ACTIVE_CLIENT;
                     }
                 }
@@ -573,7 +603,11 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             citizenColonyHandler.registerWithColony(citizenColonyHandler.getColonyId(), citizenId);
             if (citizenData != null && isAlive() && citizenColonyHandler.getColony() != null)
             {
-                initTasks();
+                if (!tasksInitialized)
+                {
+                    initTasks();
+                    tasksInitialized = true;
+                }
                 return EntityState.ACTIVE_SERVER;
             }
         }
@@ -615,8 +649,11 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     @Override
     public InteractionResult checkAndHandleImportantInteractions(final Player player, @NotNull final InteractionHand hand)
     {
-        final IColonyView iColonyView = IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), player.level().dimension());
-        if (iColonyView != null && !iColonyView.getPermissions().hasPermission(player, Action.ACCESS_HUTS))
+        final IColonyView iColonyView = level().isClientSide
+          ? IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), player.level().dimension()) : null;
+        if (level().isClientSide
+              ? iColonyView != null && !iColonyView.getPermissions().hasPermission(player, Action.ACCESS_HUTS)
+              : citizenData != null && !citizenData.getColony().getPermissions().hasPermission(player, Action.ACCESS_HUTS))
         {
             return InteractionResult.FAIL;
         }
@@ -658,9 +695,10 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             }
         }
 
-        if (citizenData != null && citizenData.getJob() != null)
+        if (citizenData != null && citizenData.getJob() != null
+              && citizenData.getJob().getWorkerAI() instanceof AbstractEntityAIBasic<?, ?> worker)
         {
-            ((AbstractEntityAIBasic) citizenData.getJob().getWorkerAI()).setDelay(TICKS_SECOND * 3);
+            worker.setDelay(TICKS_SECOND * 3);
             getNavigation().stop();
             getLookControl().setLookAt(player);
         }
@@ -696,100 +734,71 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             }
         }
 
-        if (isInteractionItem(usedStack) && interactionCooldown > 0)
+        if (!isInteractionItem(usedStack)) return null;
+        if (level().isClientSide) return InteractionResult.CONSUME;
+        if (citizenData == null) return InteractionResult.FAIL;
+        if (interactionCooldown > 0)
         {
-            if (!level().isClientSide())
-            {
-                playSound(SoundEvents.VILLAGER_NO, 0.5f, (float) SoundUtils.getRandomPitch(getRandom()));
-                MessageUtils.format(WARNING_INTERACTION_CANT_DO_NOW, this.getCitizenData().getName())
-                  .with(ChatFormatting.RED)
-                  .sendTo(player);
-            }
-            return null;
-        }
-
-        if (usedStack.getItem() == Items.GOLDEN_APPLE && getCitizenDiseaseHandler().isSick())
-        {
-            usedStack.shrink(1);
-            player.setItemInHand(hand, usedStack);
-
-            if (!level().isClientSide())
-            {
-                if (getRandom().nextInt(3) == 0)
-                {
-                    getCitizenDiseaseHandler().cure();
-                    playSound(SoundEvents.PLAYER_LEVELUP, 1.0f, (float) SoundUtils.getRandomPitch(getRandom()));
-                    Network.getNetwork().sendToTrackingEntity(new VanillaParticleMessage(getX(), getY(), getZ(), ParticleTypes.HAPPY_VILLAGER), this);
-                }
-            }
-
-            interactionCooldown = 20 * 60 * 5;
+            playSound(SoundEvents.VILLAGER_NO, 0.5f, (float) SoundUtils.getRandomPitch(getRandom()));
+            MessageUtils.format(WARNING_INTERACTION_CANT_DO_NOW, citizenData.getName()).with(ChatFormatting.RED).sendTo(player);
             return InteractionResult.CONSUME;
         }
 
-        if (getCitizenDiseaseHandler().isSick())
+        if (usedStack.is(Items.GOLDEN_APPLE) && getCitizenDiseaseHandler().isSick())
+        {
+            if (getRandom().nextInt(3) == 0)
+            {
+                getCitizenDiseaseHandler().cure();
+                playSound(SoundEvents.PLAYER_LEVELUP, 1.0f, (float) SoundUtils.getRandomPitch(getRandom()));
+                Network.getNetwork().sendToTrackingEntity(new VanillaParticleMessage(getX(), getY(), getZ(), ParticleTypes.HAPPY_VILLAGER), this);
+            }
+            interactionCooldown = 20 * 60 * 5;
+        }
+        else if (getCitizenDiseaseHandler().isSick())
         {
             return null;
         }
-
-        if (ISFOOD.test(usedStack) && usedStack.getItem() != Items.GOLDEN_APPLE)
+        else if (ISFOOD.test(usedStack) && !usedStack.is(Items.GOLDEN_APPLE))
         {
-            if (isBaby())
+            if (isBaby() && !BuiltInRegistries.ITEM.getKey(usedStack.getItem()).getPath().contains("cookie"))
             {
-                childFoodInteraction(usedStack, player, hand);
+                playSound(SoundEvents.VILLAGER_NO, 1.0f, (float) SoundUtils.getRandomPitch(getRandom()));
+                MessageUtils.format(MESSAGE_INTERACTION_COOKIE, citizenData.getName()).with(ChatFormatting.RED).sendTo(player);
+                return InteractionResult.CONSUME;
             }
-            else
-            {
-                eatFoodInteraction(usedStack, player, hand);
-            }
+            final ItemStack meal = eatOfferedFood(player, hand);
+            final double nutrition = meal.getItem().getFoodProperties().getNutrition();
+            final double bonus = citizenData.getColony().getResearchManager().getResearchEffects().getEffectStrength(SATURATION);
+            citizenData.increaseSaturation(nutrition * (1.0 + bonus) / 2.0);
+            if (isBaby()) addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SPEED, 300));
+            playSound(SoundEvents.GENERIC_EAT, 1.5f, (float) SoundUtils.getRandomPitch(getRandom()));
+            Network.getNetwork().sendToTrackingEntity(new ItemParticleEffectMessage(meal,
+              getX(), getY(), getZ(), getXRot(), getYRot(), getEyeHeight()), this);
+            interactionCooldown = 100;
             return InteractionResult.CONSUME;
         }
-
-        if (usedStack.getItem() == Items.BOOK && isBaby())
+        else if (usedStack.is(Items.BOOK) && isBaby())
         {
-            usedStack.shrink(1);
-            player.setItemInHand(hand, usedStack);
-
-            if (!level().isClientSide())
-            {
-                getCitizenData().getCitizenSkillHandler().addXpToSkill(Skill.Intelligence, 50, getCitizenData());
-            }
-
+            citizenData.getCitizenSkillHandler().addXpToSkill(Skill.Intelligence, 50, citizenData);
             interactionCooldown = 20 * 60 * 5;
-            return InteractionResult.CONSUME;
         }
-
-        if (usedStack.getItem() == Items.CACTUS)
+        else if (usedStack.is(Items.CACTUS))
         {
-            usedStack.shrink(1);
-            player.setItemInHand(hand, usedStack);
-
-            if (!level().isClientSide())
-            {
-                MessageUtils.format(MESSAGE_INTERACTION_OUCH, getCitizenData().getName()).sendTo(player);
-                getNavigation().moveAwayFromLivingEntity(player, 5, 1);
-                setJumping(true);
-            }
-
-            interactionCooldown = 20 * 60 * 5;
-            return InteractionResult.CONSUME;
+            MessageUtils.format(MESSAGE_INTERACTION_OUCH, citizenData.getName()).sendTo(player);
+            getNavigation().moveAwayFromLivingEntity(player, 5, 1);
+            setJumping(true);
         }
-
-        if (usedStack.getItem() == Items.GLOWSTONE_DUST)
+        else if (usedStack.is(Items.GLOWSTONE_DUST))
         {
-            usedStack.shrink(1);
-            player.setItemInHand(hand, usedStack);
-
-            if (!level().isClientSide())
-            {
-                addEffect(new MobEffectInstance(MobEffects.GLOWING, 20 * 60 * 3));
-            }
-
+            addEffect(new MobEffectInstance(MobEffects.GLOWING, 20 * 60 * 3));
             interactionCooldown = 20 * 60 * 3;
-            return InteractionResult.CONSUME;
         }
-
-        return null;
+        else
+        {
+            return null;
+        }
+        if (!player.getAbilities().instabuild) usedStack.shrink(1);
+        return InteractionResult.CONSUME;
     }
 
     /**
@@ -802,104 +811,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     {
         return ISFOOD.test(stack) || stack.getItem() == Items.BOOK || stack.getItem() == Items.GOLDEN_APPLE || stack.getItem() == Items.CACTUS
                  || stack.getItem() == Items.GLOWSTONE_DUST;
-    }
-
-    /**
-     * Interaction with children for offering food
-     *
-     * @param usedStack
-     * @param player
-     * @param hand
-     */
-    private void childFoodInteraction(final ItemStack usedStack, final Player player, final InteractionHand hand)
-    {
-        if (usedStack.getDisplayName().getString().toLowerCase(Locale.ENGLISH).contains("cookie"))
-        {
-            usedStack.shrink(1);
-            player.setItemInHand(hand, usedStack);
-            interactionCooldown = 100;
-
-            if (!level().isClientSide())
-            {
-                final double satIncrease = usedStack.getItem().getFoodProperties().getNutrition() * (1.0 + getCitizenColonyHandler().getColony()
-                  .getResearchManager()
-                  .getResearchEffects()
-                  .getEffectStrength(SATURATION));
-                citizenData.increaseSaturation(satIncrease / 2.0);
-
-                addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SPEED, 300));
-
-                playSound(SoundEvents.GENERIC_EAT, 1.5f, (float) SoundUtils.getRandomPitch(getRandom()));
-                Network.getNetwork()
-                  .sendToTrackingEntity(new ItemParticleEffectMessage(usedStack,
-                    getX(),
-                    getY(),
-                    getZ(),
-                    getXRot(),
-                    getYRot(),
-                    getEyeHeight()), this);
-            }
-        }
-        else
-        {
-            player.getInventory().removeItem(usedStack);
-            player.drop(usedStack, true, true);
-            if (!level().isClientSide())
-            {
-                playSound(SoundEvents.VILLAGER_NO, 1.0f, (float) SoundUtils.getRandomPitch(getRandom()));
-                MessageUtils.format(MESSAGE_INTERACTION_COOKIE, this.getCitizenData().getName())
-                  .with(ChatFormatting.RED)
-                  .sendTo(player);
-            }
-        }
-    }
-
-    /**
-     * Eats food on right click
-     *
-     * @param usedStack
-     * @param player
-     * @param hand
-     */
-    private void eatFoodInteraction(final ItemStack usedStack, final Player player, final InteractionHand hand)
-    {
-        if (!level().isClientSide())
-        {
-            final double satIncrease = usedStack.getItem().getFoodProperties().getNutrition() * (1.0 + getCitizenColonyHandler().getColony()
-              .getResearchManager()
-              .getResearchEffects()
-              .getEffectStrength(SATURATION));
-            citizenData.increaseSaturation(satIncrease / 2.0);
-
-
-            playSound(SoundEvents.GENERIC_EAT, 1.5f, (float) SoundUtils.getRandomPitch(getRandom()));
-            // Position needs to be centered on citizen, Eat AI wrong too?
-            Network.getNetwork()
-              .sendToTrackingEntity(new ItemParticleEffectMessage(usedStack,
-                getX(),
-                getY(),
-                getZ(),
-                getXRot(),
-                getYRot(),
-                getEyeHeight()), this);
-        }
-
-        final ItemStack remainingItem = usedStack.finishUsingItem(level(), this);
-        if (!remainingItem.isEmpty() && remainingItem.getItem() != usedStack.getItem())
-        {
-            if (!player.getInventory().add(remainingItem))
-            {
-                InventoryUtils.spawnItemStack(
-                  player.level(),
-                  player.getX(),
-                  player.getY(),
-                  player.getZ(),
-                  remainingItem
-                );
-            }
-        }
-
-        interactionCooldown = 100;
     }
 
     /**
@@ -988,8 +899,11 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             if (colonyView != null)
             {
                 this.citizenDataView = colonyView.getCitizen(citizenId);
-                this.getNavigation().getPathingOptions().setCanUseRails(canPathOnRails());
-                this.getNavigation().getPathingOptions().setCanClimbVines(canClimbVines());
+                if (navigation instanceof AbstractAdvancedPathNavigate navigator)
+                {
+                    navigator.getPathingOptions().setCanUseRails(canPathOnRails());
+                    navigator.getPathingOptions().setCanClimbVines(canClimbVines());
+                }
             }
         }
         return false;
@@ -1857,6 +1771,14 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
             {
                 citizenColonyHandler.getColony().getCitizenManager().updateCitizenMourn(citizenData, true);
             }
+            else
+            {
+                // Guards skip mourning, but their family links must be removed before the ID can be reused.
+                for (final ICitizenData relative : citizenData.getColony().getCitizenManager().getCitizenSnapshot())
+                {
+                    relative.onDeath(citizenData.getId());
+                }
+            }
             getCitizenColonyHandler().getColony().getStatisticsManager().increment(DEATH);
 
             if (!isInvisible())
@@ -2159,6 +2081,10 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     public void onSyncedDataUpdated(EntityDataAccessor<?> dataAccessor)
     {
         super.onSyncedDataUpdated(dataAccessor);
+        if (dataAccessor == DATA_AI_DEBUG_SUMMARY)
+        {
+            aiDebugLines = null;
+        }
         if (dataAccessor == DATA_AI_DEBUG_PATH)
         {
             aiDebugPath = decodeDebugPath(entityData.get(DATA_AI_DEBUG_PATH));
