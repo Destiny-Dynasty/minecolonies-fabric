@@ -20,7 +20,6 @@ import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.MinecoloniesAIMetrics;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.WorldUtil;
-import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.fabric.config.CitizenWorkSpeedConfig;
 import com.minecolonies.coremod.colony.buildings.modules.settings.BuilderModeSetting;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingBuilder;
@@ -37,7 +36,6 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Monster;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -47,8 +45,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
-import java.util.List;
 
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 import static com.minecolonies.api.util.constant.CitizenConstants.STANDARD_WORKING_RANGE;
@@ -74,9 +70,6 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
      */
     private static final int LEVEL_TO_PURGE_MOBS = 4;
 
-    /** Maximum future work operations retained by the local planner. */
-    private static final int WORK_LOOKAHEAD_TARGET_LIMIT = 32;
-
     /** Maximum raw blueprint positions inspected to fill the bounded work window. */
     private static final int WORK_LOOKAHEAD_SCAN_LIMIT = 512;
 
@@ -97,7 +90,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
     private PathResult<AbstractPathJob> workPositionPath;
 
     /** Cached world positions of upcoming operations in the current Structurize stage. */
-    private final List<BlockPos> plannedWorkTargets = new ArrayList<>();
+    private final BuilderWorkWindow plannedWorkTargets = new BuilderWorkWindow();
 
     /** Stage and progress cursor that produced the cached target window. */
     private BuildingStructureHandler.Stage plannedWorkStage;
@@ -209,6 +202,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
 
         final StructurePlacer placer = new StructurePlacer(structure, job.getWorkOrder().getIteratorType());
         placer.setTrackBlockChanges(MinecoloniesAIMetrics.isEnabled());
+        placer.setWorkPositionCheck(this::walkToConstructionSite);
         structurePlacer = new Tuple<>(placer, structure);
         resetWorkPlanner("structure_changed", true);
     }
@@ -278,36 +272,10 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
         final IWorkOrder workOrder = job.getWorkOrder();
         final BlockPos nearbyPosition = workOrder == null ? building.getPosition() : workOrder.getLocation();
 
-        final boolean miningObstruction = blockToMine != null;
-        if (miningObstruction)
-        {
-            if (workPlanValid || !plannedWorkTargets.isEmpty())
-            {
-                resetWorkPlanner("required_mining", true);
-            }
-        }
-        else
-        {
-            updateWorkPlan(nearbyPosition);
-        }
-
-        final BlockPos nextTarget = !miningObstruction && !plannedWorkTargets.isEmpty()
-                                      ? plannedWorkTargets.get(0)
-                                      : currentBlock;
-
-        if (!miningObstruction && plannedWorkTargets.isEmpty() && workPlanStageExhausted)
-        {
-            if (workPositionPath != null)
-            {
-                workPositionPath.cancel();
-                workPositionPath = null;
-            }
-            if (worker.getNavigation().isInProgress())
-            {
-                worker.getNavigation().stop();
-            }
-            return true;
-        }
+        // This is the next operation selected by the live iterator, even on the first
+        // action of a stage or after a long run of skipped cells.
+        final BlockPos nextTarget = currentBlock;
+        updateWorkPlan(nearbyPosition, nextTarget);
 
         if (workFrom != null
               && workFrom.getX() == nextTarget.getX()
@@ -337,7 +305,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
             }
             plannedRouteTarget = choosePlannerAnchor(worker.blockPosition(), nearbyPosition);
             blockedWorkTarget = null;
-            MinecoloniesAIMetrics.recordBuilderPlannerInPlace(countCoveredTargets(worker.blockPosition()));
+            recordWorkInPlace();
             return true;
         }
 
@@ -359,12 +327,18 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
             {
                 final Path path = workPositionPath.getPath();
                 final BlockPos endpoint = path == null || path.getEndNode() == null ? null : path.getEndNode().asBlockPos();
+                if (workPositionPath.isCancelled())
+                {
+                    // An interruption by another goal does not imply an unreachable job site.
+                    workPositionPath = null;
+                    return false;
+                }
                 if (endpoint != null && (plannedWorkTargets.isEmpty() || isWorkTargetReachableFrom(endpoint, nextTarget)))
                 {
                     updateWorkFrom(endpoint);
                     blockedWorkTarget = null;
                 }
-                else if (path != null && path.getNodeCount() > 1 && !workPositionPath.isCancelled()
+                else if (path != null && path.getNodeCount() > 1
                            && worker.getNavigation().isInProgress()
                            && !((MinecoloniesAdvancedPathNavigate) worker.getNavigation()).isPathingStuck())
                 {
@@ -462,7 +436,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
 
         if (!plannedWorkTargets.isEmpty())
         {
-            MinecoloniesAIMetrics.recordBuilderPlannerInPlace(countCoveredTargets(worker.blockPosition()));
+            recordWorkInPlace();
         }
         return true;
     }
@@ -470,80 +444,42 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
     /**
      * Rebuilds the bounded operation window only when the structure stage or progress cursor changes.
      */
-    private void updateWorkPlan(final BlockPos workOrderPosition)
+    private void updateWorkPlan(final BlockPos workOrderPosition, final BlockPos nextTarget)
     {
-        if (structurePlacer == null || !structurePlacer.getB().hasBluePrint())
-        {
-            return;
-        }
-
+        if (structurePlacer == null || !structurePlacer.getB().hasBluePrint()) return;
         final BuildingStructureHandler.Stage stage = structurePlacer.getB().getStage();
-        final Tuple<BlockPos, BuildingStructureHandler.Stage> progress = getProgressPos();
-        final BlockPos cursor = progress == null ? AbstractBlueprintIterator.NULL_POS : progress.getA();
-        final boolean siteChanged = plannedWorkOrderPosition != null && plannedWorkOrderPosition.distSqr(workOrderPosition) > 25;
-
-        if (!workPlanValid || plannedWorkStage != stage || siteChanged)
+        final boolean siteChanged = !workOrderPosition.equals(plannedWorkOrderPosition);
+        if (workPlanValid && stage == plannedWorkStage && !siteChanged)
         {
-            resetWorkPlanner(plannedWorkStage != stage ? "stage_changed" : siteChanged ? "work_area_changed" : "new_plan", siteChanged);
-            plannedWorkStage = stage;
-            plannedWorkOrderPosition = workOrderPosition;
-            plannedProgressCursor = cursor;
-            collectUpcomingWorkTargets(stage, cursor);
-            workPlanValid = true;
-            MinecoloniesAIMetrics.recordBuilderPlannerWindow(plannedWorkTargets.size());
-            logWorkPlan("new_plan", cursor);
-            return;
-        }
-
-        if (cursor.equals(plannedProgressCursor))
-        {
-            if (!plannedWorkTargets.isEmpty() && !isCurrentPlanTargetStillRelevant(stage))
+            final int index = plannedWorkTargets.indexOf(nextTarget);
+            if (index == 0) return;
+            if (index > 0)
             {
-                resetWorkPlanner("next_target_changed", true);
-                plannedWorkStage = stage;
-                plannedWorkOrderPosition = workOrderPosition;
-                plannedProgressCursor = cursor;
-                collectUpcomingWorkTargets(stage, cursor);
-                workPlanValid = true;
-                MinecoloniesAIMetrics.recordBuilderPlannerWindow(plannedWorkTargets.size());
-                logWorkPlan("target_changed", cursor);
+                // Intermediate operations may have been completed by another worker.
+                plannedWorkTargets.completeThrough(index - 1);
+                plannedProgressCursor = structurePlacer.getB().getStructurePosFromWorld(nextTarget);
+                if (workPositionPath != null)
+                {
+                    workPositionPath.cancel();
+                    workPositionPath = null;
+                }
+                blockedWorkTarget = null;
+                clearWorkAlignment();
+                return;
             }
-            return;
         }
 
-        final BlockPos worldCursor = structurePlacer.getB().getProgressPosInWorld(cursor);
-        final int completedTargetIndex = plannedWorkTargets.indexOf(worldCursor);
-        if (completedTargetIndex < 0)
-        {
-            resetWorkPlanner("cursor_outside_window", true);
-            plannedWorkStage = stage;
-            plannedWorkOrderPosition = workOrderPosition;
-            plannedProgressCursor = cursor;
-            collectUpcomingWorkTargets(stage, cursor);
-            workPlanValid = true;
-            MinecoloniesAIMetrics.recordBuilderPlannerWindow(plannedWorkTargets.size());
-            logWorkPlan("cursor_outside_window", cursor);
-            return;
-        }
-
-        if (com.minecolonies.api.util.CitizenAIDiagnostics.shouldLog(worker))
-        {
-            Log.getLogger().info("[AI-BUILDER] action-progress entity={} workOrder={} stage={} completed={} remainingBeforeTrim={} next={}",
-              worker.getCitizenData().getName(),
-              job.getWorkOrder().getID(),
-              stage,
-              worldCursor,
-              plannedWorkTargets.size(),
-              completedTargetIndex + 1 < plannedWorkTargets.size() ? plannedWorkTargets.get(completedTargetIndex + 1) : "window_end");
-        }
-        plannedWorkTargets.subList(0, completedTargetIndex + 1).clear();
-        plannedProgressCursor = cursor;
-        if (plannedWorkTargets.isEmpty())
-        {
-            collectUpcomingWorkTargets(stage, cursor);
-            MinecoloniesAIMetrics.recordBuilderPlannerWindow(plannedWorkTargets.size());
-            logWorkPlan("window_refilled", cursor);
-        }
+        final String reason = !workPlanValid ? "new_plan" : stage != plannedWorkStage ? "stage_changed"
+          : siteChanged ? "work_area_changed" : "window_refilled";
+        resetWorkPlanner(reason, plannedWorkOrderPosition != null && siteChanged);
+        plannedWorkStage = stage;
+        plannedWorkOrderPosition = workOrderPosition.immutable();
+        plannedProgressCursor = structurePlacer.getB().getStructurePosFromWorld(nextTarget);
+        plannedWorkTargets.add(nextTarget);
+        collectUpcomingWorkTargets(stage, plannedProgressCursor);
+        workPlanValid = true;
+        MinecoloniesAIMetrics.recordBuilderPlannerWindow(plannedWorkTargets.size());
+        logWorkPlan(reason, plannedProgressCursor);
     }
 
     private void logWorkPlan(final String reason, final BlockPos cursor)
@@ -552,7 +488,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
         {
             Log.getLogger().info("[AI-BUILDER] plan-window entity={} workOrder={} reason={} stage={} cursor={} targets={}",
               worker.getCitizenData().getName(),
-              job.getWorkOrder().getID(),
+              job.getWorkOrder() == null ? 0 : job.getWorkOrder().getID(),
               reason,
               plannedWorkStage,
               cursor,
@@ -565,7 +501,6 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
      */
     private void collectUpcomingWorkTargets(final BuildingStructureHandler.Stage stage, final BlockPos cursor)
     {
-        plannedWorkTargets.clear();
         workPlanStageExhausted = false;
         if (stage == null)
         {
@@ -573,14 +508,14 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
         }
 
         final boolean includeEntities = stage == BuildingStructureHandler.Stage.SPAWN || stage == BuildingStructureHandler.Stage.REMOVE;
-        final boolean removing = stage == BuildingStructureHandler.Stage.REMOVE;
+        final boolean removing = stage == BuildingStructureHandler.Stage.REMOVE || stage == BuildingStructureHandler.Stage.REMOVE_WATER;
         final AbstractBlueprintIterator preview = structurePlacer.getA().createIteratorPreview(cursor, includeEntities, removing);
         final boolean forward = stage == BuildingStructureHandler.Stage.BUILD_SOLID
                                   || stage == BuildingStructureHandler.Stage.WEAK_SOLID
                                   || stage == BuildingStructureHandler.Stage.DECORATE
                                   || stage == BuildingStructureHandler.Stage.SPAWN;
 
-        for (int scanned = 0; scanned < WORK_LOOKAHEAD_SCAN_LIMIT && plannedWorkTargets.size() < WORK_LOOKAHEAD_TARGET_LIMIT; scanned++)
+        for (int scanned = 0; scanned < WORK_LOOKAHEAD_SCAN_LIMIT && plannedWorkTargets.size() < BuilderWorkWindow.CAPACITY; scanned++)
         {
             final AbstractBlueprintIterator.Result result = forward ? preview.increment() : preview.decrement();
             if (result == AbstractBlueprintIterator.Result.AT_END)
@@ -601,7 +536,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
             }
 
             final BlockPos worldPos = structurePlacer.getB().getProgressPosInWorld(localPos);
-            if (world.isOutsideBuildHeight(worldPos))
+            if (world.isOutsideBuildHeight(worldPos) || !world.hasChunkAt(worldPos))
             {
                 continue;
             }
@@ -718,61 +653,25 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
      */
     private BlockPos choosePlannerAnchor(final BlockPos currentPosition, final BlockPos workOrderPosition)
     {
-        if (plannedWorkTargets.size() < 2)
-        {
-            return workOrderPosition;
-        }
-
-        BlockPos bestAnchor = plannedWorkTargets.get(0);
-        double bestScore = Double.NEGATIVE_INFINITY;
-        for (final BlockPos candidate : plannedWorkTargets)
-        {
-            final int covered = countCoveredTargets(candidate);
-            final double score = covered * 100.0D
-                                   - BlockPosUtil.getDistance2D(currentPosition, candidate) * 2.0D
-                                   - BlockPosUtil.getDistance2D(workOrderPosition, candidate) * 0.25D
-                                   + (candidate.equals(plannedRouteTarget) ? 1.0D : 0.0D);
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestAnchor = candidate;
-            }
-        }
-        return bestAnchor;
+        // Every target was collected from this active blueprint, inside build height.
+        return plannedWorkTargets.chooseAnchor(currentPosition, worker.position(), workOrderPosition, plannedRouteTarget,
+          worker.getEyeHeight(), CitizenWorkSpeedConfig.builderVerticalReachCompatibility());
     }
 
-    private int countCoveredTargets(final BlockPos workPosition)
+    private void recordWorkInPlace()
     {
-        int covered = 0;
-        for (final BlockPos target : plannedWorkTargets)
+        if (MinecoloniesAIMetrics.isEnabled())
         {
-            if (isWorkTargetReachableFrom(workPosition, target))
-            {
-                covered++;
-            }
+            MinecoloniesAIMetrics.recordBuilderPlannerInPlace(plannedWorkTargets.countFrom(worker.position(), worker.getEyeHeight(),
+              CitizenWorkSpeedConfig.builderVerticalReachCompatibility()));
         }
-        return covered;
-    }
-
-    private boolean isCurrentPlanTargetStillRelevant(final BuildingStructureHandler.Stage stage)
-    {
-        final BlockPos target = plannedWorkTargets.get(0);
-        final boolean includeEntities = stage == BuildingStructureHandler.Stage.SPAWN || stage == BuildingStructureHandler.Stage.REMOVE;
-        final boolean removing = stage == BuildingStructureHandler.Stage.REMOVE;
-        final BlockPos localPos = structurePlacer.getB().getStructurePosFromWorld(target);
-        final BlueprintPositionInfo info = structurePlacer.getB().getBluePrint().getBluePrintPositionInfo(localPos, includeEntities);
-        return info != null
-                 && info.getBlockInfo() != null
-                 && !world.isOutsideBuildHeight(target)
-                 && isUpcomingWorkOperation(stage, info, target, includeEntities, removing);
     }
 
     private boolean isWorkTargetReachableFrom(final BlockPos workPosition, final BlockPos target)
     {
         if (canUseVerticalConstructionReach(target))
         {
-            final Vec3 feet = workPosition.equals(worker.blockPosition()) ? worker.position() : Vec3.atBottomCenterOf(workPosition);
-            return PathJobMoveCloseToXNearY.isWithinHorizontalWorkRange(feet, target, STANDARD_WORKING_RANGE);
+            return PathJobMoveCloseToXNearY.isWithinHorizontalWorkRange(workPosition, target, STANDARD_WORKING_RANGE);
         }
         if (workPosition.equals(worker.blockPosition()))
         {
@@ -873,7 +772,7 @@ public class EntityAIStructureBuilder extends AbstractEntityAIStructureWithWorkO
 
     private boolean isWorkPositionSafe(final BlockPos workPosition)
     {
-        if (workPosition == null || !world.getFluidState(workPosition).isEmpty())
+        if (workPosition == null || !world.hasChunkAt(workPosition) || !world.getFluidState(workPosition).isEmpty())
         {
             return false;
         }

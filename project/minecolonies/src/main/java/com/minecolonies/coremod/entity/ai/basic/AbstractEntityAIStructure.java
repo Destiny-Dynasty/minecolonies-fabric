@@ -440,10 +440,10 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
         //also ensure we are at that position.
         final var savedProgress = getProgressPos();
         final BlockPos progress = savedProgress == null ? NULL_POS : savedProgress.getA();
-        final BlockPos worldPos = structurePlacer.getB().getProgressPosInWorld(progress);
         if (savedProgress != null) structurePlacer.getB().setStage(savedProgress.getB());
 
-        if ((!progress.equals(NULL_POS) || blockToMine != null) && !limitReached && (blockToMine == null ? !walkToConstructionSite(worldPos) : !walkToConstructionSite(blockToMine)))
+        if (!structurePlacer.getA().checksWorkPosition() && (!progress.equals(NULL_POS) || blockToMine != null) && !limitReached
+          && !walkToConstructionSite(blockToMine == null ? structurePlacer.getB().getProgressPosInWorld(progress) : blockToMine))
         {
             return getState();
         }
@@ -519,8 +519,6 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                                                                                                               == com.ldtteam.structurize.blocks.ModBlocks.blockSolidSubstitution.get()
                                                                                                          || info.getBlockInfo().getState().getBlock()
                                                                                                               == com.ldtteam.structurize.blocks.ModBlocks.blockSubstitution.get()
-                                                                                                         || info.getBlockInfo().getState().getBlock()
-                                                                                                              == com.ldtteam.structurize.blocks.ModBlocks.blockSubstitution.get()
                                                                                                          || handler.getWorld().getBlockState(pos).getBlock() instanceof IBuilderUndestroyable),
                   true);
                 break;
@@ -539,6 +537,15 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
                     building.checkOrRequestBucket(building.getRequiredResources(), worker.getCitizenData(), true);
                 }
                 break;
+        }
+
+        if (result.getBlockResult().getResult() == BlockPlacementResult.Result.WAITING_FOR_WORKER)
+        {
+            if (savedProgress == null || !progress.equals(result.getIteratorPos()))
+            {
+                storeProgressPos(result.getIteratorPos(), structurePlacer.getB().getStage());
+            }
+            return getState();
         }
 
         if (job instanceof JobBuilder)
@@ -578,7 +585,8 @@ public abstract class AbstractEntityAIStructure<J extends AbstractJobStructure<?
 
         if (result.getBlockResult().getResult() == BlockPlacementResult.Result.MISSING_ITEMS)
         {
-            if (hasListOfResInInvOrRequest(this, result.getBlockResult().getRequiredItems(), result.getBlockResult().getRequiredItems().size() > 1) == RECALC)
+            final List<ItemStack> missing = result.getBlockResult().getRequiredItems();
+            if (hasListOfResInInvOrRequest(this, missing, missing.size() > 1) == RECALC)
             {
                 job.getWorkOrder().setRequested(false);
                 return LOAD_STRUCTURE;

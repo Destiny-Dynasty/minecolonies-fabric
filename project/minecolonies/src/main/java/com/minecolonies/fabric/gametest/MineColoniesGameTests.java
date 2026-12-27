@@ -2457,7 +2457,25 @@ public final class MineColoniesGameTests implements FabricGameTest
             BuildingStructureHandler.Stage.BUILD_SOLID,
             BuildingStructureHandler.Stage.DECORATE});
         placementAI.attach(structure);
+
+        // A new stage has no saved cursor. It still has to route to its first real operation.
+        builderCitizen.setPos(buildTarget.getX() - 9.5D, buildTarget.getY(), buildTarget.getZ() + 0.5D);
         placementAI.setWorkFrom(builderCitizen.blockPosition());
+        placementAI.step();
+        helper.assertTrue(level.getBlockState(buildTarget).isAir() && countItem(builderCitizen, Items.STONE) == 1,
+          "First operation built or charged the worker outside working range");
+        helper.assertTrue(structure.getStage() == BuildingStructureHandler.Stage.BUILD_SOLID,
+          "Moving to a target advanced the structure stage");
+        builderCitizen.setPos(buildTarget.getX() - 1.5D, buildTarget.getY(), buildTarget.getZ() + 0.5D);
+        placementAI.step();
+        helper.assertTrue(level.getBlockState(buildTarget).is(Blocks.STONE) && countItem(builderCitizen, Items.STONE) == 0,
+          "The first real operation did not resume after arrival");
+        builderCitizen.setPos(buildTarget.getX() - 9.5D, buildTarget.getY(), buildTarget.getZ() + 0.5D);
+        placementAI.step();
+        placementAI.step();
+        helper.assertTrue(level.getBlockState(buildTarget.above()).isAir() && countItem(builderCitizen, Items.TORCH) == 1,
+          "The first decoration bypassed movement after a stage change");
+        builderCitizen.setPos(buildTarget.getX() - 1.5D, buildTarget.getY(), buildTarget.getZ() + 0.5D);
         for (int i = 0; i < 12 && structure.getStage() != null; i++)
         {
             placementAI.step();

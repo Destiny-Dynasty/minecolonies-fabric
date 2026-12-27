@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.pathfinding.pathjobs;
 
+import net.minecraft.util.Mth;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.entity.pathfinding.SurfaceType;
 import com.minecolonies.coremod.entity.pathfinding.MNode;
@@ -59,43 +60,46 @@ public class PathJobMoveCloseToXNearY extends AbstractPathJob
     @Override
     protected boolean isAtDestination(@NotNull final MNode node)
     {
+        final boolean inReach;
+        if (node.parent == null)
+        {
+            inReach = verticalConstructionReach
+              ? isWithinHorizontalWorkRange(initialFeetPosition, desiredPosition, distanceToDesired)
+              : isWithinWorkRange(initialFeetPosition, desiredPosition, eyeHeight, distanceToDesired);
+        }
+        else
+        {
+            inReach = verticalConstructionReach
+              ? isWithinHorizontalWorkRange(node.pos, desiredPosition, distanceToDesired)
+              : isWithinWorkRange(node.pos, desiredPosition, eyeHeight, distanceToDesired);
+        }
+        if (!inReach) return false;
         final BlockPos below = node.pos.below();
-        // Reaching the start cell does not move the entity to that cell's center.
-        // Use the captured real position for a zero-movement route, too.
-        final Vec3 feet = node.parent == null ? initialFeetPosition : Vec3.atBottomCenterOf(node.pos);
-        final boolean inReach = verticalConstructionReach
-          ? isWithinHorizontalWorkRange(feet, desiredPosition, distanceToDesired)
-          : isWithinWorkRange(feet, desiredPosition, eyeHeight, distanceToDesired);
-        return inReach
-                 && SurfaceType.getSurfaceType(world, cachedBlockLookup.getBlockState(below), below, getPathingOptions()) == SurfaceType.WALKABLE;
+        return SurfaceType.getSurfaceType(world, cachedBlockLookup.getBlockState(below), below, getPathingOptions()) == SurfaceType.WALKABLE;
     }
 
     /** Shared by route selection and the Builder so a reachable endpoint stays usable. */
     public static boolean isWithinWorkRange(final BlockPos standingPosition, final BlockPos target,
                                              final double eyeHeight, final int range)
     {
-        return isWithinWorkRange(Vec3.atBottomCenterOf(standingPosition), target, eyeHeight, range);
+        return isWithinHorizontalWorkRange(standingPosition, target, range)
+                 && withinEyeRange(standingPosition.getX() + 0.5D, standingPosition.getY() + eyeHeight,
+                   standingPosition.getZ() + 0.5D, target, range);
     }
 
     /** Use real feet coordinates for the live worker, and node centers for planned positions. */
     public static boolean isWithinWorkRange(final Vec3 standingPosition, final BlockPos target,
                                              final double eyeHeight, final int range)
     {
-        final BlockPos standingBlock = BlockPos.containing(standingPosition);
-        final int blockDx = standingBlock.getX() - target.getX();
-        final int blockDz = standingBlock.getZ() - target.getZ();
-        if (Math.abs(blockDx) + Math.abs(blockDz) > range
-              || (blockDx == 0 && blockDz == 0 && standingPosition.y >= target.getY()))
-        {
-            return false;
-        }
+        return isWithinHorizontalWorkRange(standingPosition, target, range)
+                 && withinEyeRange(standingPosition.x, standingPosition.y + eyeHeight, standingPosition.z, target, range);
+    }
 
-        // A block is worked on at its nearest face, not only at its center.
-        // In particular, the lower face of a roof can be inside five blocks
-        // while its center is outside. Keep the same bounded interaction range.
-        final double dx = distanceToBlockAxis(standingPosition.x, target.getX());
-        final double dy = distanceToBlockAxis(standingPosition.y + eyeHeight, target.getY());
-        final double dz = distanceToBlockAxis(standingPosition.z, target.getZ());
+    private static boolean withinEyeRange(final double x, final double y, final double z, final BlockPos target, final int range)
+    {
+        final double dx = distanceToBlockAxis(x, target.getX());
+        final double dy = distanceToBlockAxis(y, target.getY());
+        final double dz = distanceToBlockAxis(z, target.getZ());
         return dx * dx + dy * dy + dz * dz <= (double) range * range;
     }
 
@@ -107,11 +111,20 @@ public class PathJobMoveCloseToXNearY extends AbstractPathJob
     /** Legacy Builder reach: vertical blueprint work is allowed from nearby safe ground. */
     public static boolean isWithinHorizontalWorkRange(final Vec3 feet, final BlockPos target, final int range)
     {
-        final BlockPos standing = BlockPos.containing(feet);
-        final int dx = standing.getX() - target.getX();
-        final int dz = standing.getZ() - target.getZ();
+        return inColumnRange(Mth.floor(feet.x), feet.y, Mth.floor(feet.z), target, range);
+    }
+
+    public static boolean isWithinHorizontalWorkRange(final BlockPos feet, final BlockPos target, final int range)
+    {
+        return inColumnRange(feet.getX(), feet.getY(), feet.getZ(), target, range);
+    }
+
+    private static boolean inColumnRange(final int x, final double y, final int z, final BlockPos target, final int range)
+    {
+        final int dx = x - target.getX();
+        final int dz = z - target.getZ();
         return Math.abs(dx) + Math.abs(dz) <= range
-                 && !(dx == 0 && dz == 0 && feet.y >= target.getY());
+                 && !(dx == 0 && dz == 0 && y >= target.getY());
     }
 
     private int workDistance(final BlockPos first, final BlockPos second)
