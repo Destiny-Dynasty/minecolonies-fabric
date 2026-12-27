@@ -12,6 +12,7 @@
     "EntityDimensionTravelMixin",
     "ExplosionMixin",
     "ItemEntityMixin",
+    "NameTagItemMixin",
     "NaturalSpawnerMixin",
     "PlayerDropMixin",
     "RandomizableContainerBlockEntityMixin",

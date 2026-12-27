@@ -1908,41 +1908,32 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         super.remove(reason);
     }
 
-    @Override
-    public void setCustomName(@Nullable final Component name)
+    /** Vanilla processes name tags before mobInteract. Validate the actual player before it spends the tag. */
+    public boolean applyNameTag(final Player player, final Component name)
     {
-        if (citizenData != null && citizenColonyHandler.getColony() != null && name != null)
+        if (citizenData == null) return true;
+        final var config = MineColonies.getConfig().getServer();
+        final int policy = config.allowGlobalNameChanges.get();
+        final var colony = citizenData.getColony();
+        if (policy < 0 || !colony.getPermissions().hasPermission(player, Action.ACCESS_HUTS)
+              || (policy == 0 && config.specialPermGroup.get().stream().noneMatch(player.getGameProfile().getName()::equalsIgnoreCase)))
         {
-            if (!name.getString().contains(citizenData.getName()) && MineColonies.getConfig().getServer().allowGlobalNameChanges.get() >= 0)
-            {
-                if (MineColonies.getConfig().getServer().allowGlobalNameChanges.get() == 0 &&
-                      MineColonies.getConfig().getServer().specialPermGroup.get()
-                        .stream()
-                        .noneMatch(owner -> owner.equals(citizenColonyHandler.getColony().getPermissions().getOwnerName())))
-                {
-                    MessageUtils.format(CITIZEN_RENAME_NOT_ALLOWED).sendTo(citizenColonyHandler.getColony()).forAllPlayers();
-                    return;
-                }
-
-
-                if (citizenColonyHandler.getColony() != null)
-                {
-                    for (final ICitizenData citizen : citizenColonyHandler.getColony().getCitizenManager().getCitizenSnapshot())
-                    {
-                        if (citizen.getName().equals(name.getString()))
-                        {
-                            MessageUtils.format(CITIZEN_RENAME_SAME).sendTo(citizenColonyHandler.getColony()).forAllPlayers();
-                            return;
-                        }
-                    }
-                    this.citizenData.setName(name.getString());
-                    this.citizenData.markDirty(0);
-                    super.setCustomName(name);
-                }
-                return;
-            }
-            super.setCustomName(name);
+            MessageUtils.format(CITIZEN_RENAME_NOT_ALLOWED).sendTo(player);
+            return false;
         }
+        final String value = name.getString();
+        if (value.isBlank()) return false;
+        for (final ICitizenData other : colony.getCitizenManager().getCitizenSnapshot())
+        {
+            if (other.getName().equals(value))
+            {
+                MessageUtils.format(CITIZEN_RENAME_SAME).sendTo(player);
+                return false;
+            }
+        }
+        citizenData.setName(value);
+        citizenData.markDirty(0);
+        return true;
     }
 
     @Override

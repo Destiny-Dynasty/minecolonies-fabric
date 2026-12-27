@@ -1909,6 +1909,52 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.succeed();
     }
 
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_rename", setupTicks = 4, timeoutTicks = 160)
+    public void citizenNameTagsCheckThePlayerBeforeConsumption(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var level = helper.getLevel();
+        final var player = helper.makeMockServerPlayerInLevel();
+        final var colony = setup.colony();
+        colony.getPermissions().setOwner(player);
+        final var data = setup.citizen();
+        final var worker = data.getEntity().orElseThrow();
+        final String original = data.getName();
+        final String renamed = original + " Jr";
+        final var another = colony.getCitizenManager().createAndRegisterCivilianData();
+        final var config = MineColonies.getConfig().getServer();
+        final int previous = config.allowGlobalNameChanges.get();
+        final var group = config.specialPermGroup.get();
+        final var tag = new ItemStack(Items.NAME_TAG, 2);
+        tag.setHoverName(Component.literal(renamed));
+        player.setItemInHand(InteractionHand.MAIN_HAND, tag);
+        try
+        {
+            config.allowGlobalNameChanges.set(-1);
+            worker.interact(player, InteractionHand.MAIN_HAND);
+            helper.assertTrue(tag.getCount() == 2 && original.equals(data.getName()) && worker.getName().getString().equals(original),
+              "Disabled rename consumed a tag or changed a name");
+            config.allowGlobalNameChanges.set(0);
+            config.specialPermGroup.set(List.of("NotPermitted"));
+            worker.interact(player, InteractionHand.MAIN_HAND);
+            helper.assertTrue(tag.getCount() == 2 && original.equals(data.getName()), "Unauthorized rename consumed a tag");
+            config.specialPermGroup.set(List.of(player.getGameProfile().getName()));
+            tag.setHoverName(Component.literal(another.getName()));
+            worker.interact(player, InteractionHand.MAIN_HAND);
+            helper.assertTrue(tag.getCount() == 2 && original.equals(data.getName()), "Duplicate rename consumed a tag");
+            tag.setHoverName(Component.literal(renamed));
+            worker.interact(player, InteractionHand.MAIN_HAND);
+            helper.assertTrue(tag.getCount() == 1 && renamed.equals(data.getName()) && worker.getName().getString().equals(renamed),
+              "Allowed name containing the old name was not saved exactly once");
+        }
+        finally
+        {
+            config.allowGlobalNameChanges.set(previous);
+            config.specialPermGroup.set(group);
+        }
+        helper.succeed();
+    }
+
     private record Ward(BuildingHospital hospital, EntityCitizen doctor, EntityCitizen patient, BlockPos bed) {}
 
     private Ward setupWard(final GameTestHelper helper)
