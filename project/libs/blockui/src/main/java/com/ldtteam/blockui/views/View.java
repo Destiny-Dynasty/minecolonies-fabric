@@ -17,7 +17,9 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class View extends Pane
 {
-        protected List<Pane> children = new ArrayList<>();
+    protected List<Pane> children = new ArrayList<>();
+    private static final Pane[] NO_CHILDREN = new Pane[0];
+    private Pane[] updateSnapshot = NO_CHILDREN;
     protected int padding = 0;
 
     /**
@@ -254,10 +256,42 @@ public class View extends Pane
     }
 
     @Override
+    public void releaseListRow()
+    {
+        super.releaseListRow();
+        for (final Pane child : children)
+        {
+            child.releaseListRow();
+        }
+    }
+
+    // Child callbacks can add/remove panes. Reuse the previous tick's snapshot if
+    // even callers mutating the public children list kept the exact same order.
+    private Pane[] childrenForUpdate()
+    {
+        if (children.isEmpty())
+        {
+            return updateSnapshot = NO_CHILDREN;
+        }
+        if (updateSnapshot.length == children.size())
+        {
+            int i = 0;
+            while (i < updateSnapshot.length && children.get(i) == updateSnapshot[i])
+            {
+                ++i;
+            }
+            if (i == updateSnapshot.length)
+            {
+                return updateSnapshot;
+            }
+        }
+        return updateSnapshot = children.toArray(Pane[]::new);
+    }
+
+    @Override
     public void onUpdate()
     {
-        // copy to prevent CME during scrolling list updates, ctor uses fast array copy so it's cheap
-        for (final Pane child : new ArrayList<>(children))
+        for (final Pane child : childrenForUpdate())
         {
             if (child.shouldDraw())
             {
@@ -368,6 +402,7 @@ public class View extends Pane
     public void removeChild(final Pane child)
     {
         children.remove(child);
+        updateSnapshot = NO_CHILDREN;
         child.setParentView(null);
     }
 

@@ -860,6 +860,31 @@ public class Pane extends UiRenderMacros
     }
 
     /**
+     * Release a row permanently removed from a scrolling list. XML hover targets are
+     * shared by ID, while generated tooltips were mounted separately in the window.
+     */
+    public void releaseListRow()
+    {
+        if (focus == this)
+        {
+            clearFocus();
+        }
+        if (onHover != null)
+        {
+            if (onHover.hoverSource == this)
+            {
+                onHover.hoverSource = null;
+            }
+            if (onHoverId.isEmpty())
+            {
+                onHover.putInside(null);
+            }
+            onHover = null;
+        }
+        window = null;
+    }
+
+    /**
      * Overrides current hover pane with given pane.
      * Old hover is removed from window of this pane.
      * New hover is added (as last child) to window of this pane.

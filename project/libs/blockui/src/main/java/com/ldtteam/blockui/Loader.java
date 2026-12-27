@@ -147,15 +147,24 @@ public final class Loader extends SimplePreparableReloadListener<Map<ResourceLoc
         }
         else
         {
+            // The XML tree is shared for the whole resource reload. Never pin a
+            // window (and its colony and world) to the template after construction.
+            final View previous = params.getParentView();
             params.setParentView(parent);
-            final Pane pane = INSTANCE.createFromPaneParams(params);
-
-            if (pane != null)
+            try
             {
-                pane.putInside(parent);
-                pane.parseChildren(params);
+                final Pane pane = INSTANCE.createFromPaneParams(params);
+                if (pane != null)
+                {
+                    pane.putInside(parent);
+                    pane.parseChildren(params);
+                }
+                return pane;
             }
-            return pane;
+            finally
+            {
+                params.setParentView(previous);
+            }
         }
     }
 

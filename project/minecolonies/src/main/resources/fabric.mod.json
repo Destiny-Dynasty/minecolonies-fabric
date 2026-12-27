@@ -34,7 +34,7 @@
     "fabric-api": "*",
     "minecraft": "1.20.1",
     "java": ">=17",
-    "blockui": "*",
+    "blockui": "0.0.3-port",
     "domum_ornamentum": "*",
     "structurize": "1.0.5-port",
     "multipiston": "0.0.6-port"

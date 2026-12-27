@@ -352,7 +352,10 @@ public class PaneParams
      */
     public int getScaledInteger(String name, final int scale, final int def)
     {
-        return getProperty(name, Parsers.SCALED(scale), def);
+        // A cached XML node can be used for different parent dimensions.
+        final String value = getString(name);
+        final Integer result = value == null ? null : Parsers.SCALED(scale).apply(value);
+        return result == null ? def : result;
     }
 
     /**
