@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.level.GameType;
 import com.minecolonies.api.colony.requestsystem.requestable.StackList;
 import com.minecolonies.coremod.colony.requestsystem.requests.StandardRequests;
 import com.minecolonies.coremod.colony.requestsystem.resolvers.WarehouseConcreteRequestResolver;
@@ -12515,10 +12516,21 @@ public final class MineColoniesGameTests implements FabricGameTest
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 240)
     public void clientToServerDirectPlaceMessagePlacesTownHall(final GameTestHelper helper)
     {
+        placeTownHall(helper, GameType.SURVIVAL, 32768);
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 240)
+    public void directPlacementKeepsTheItemInCreative(final GameTestHelper helper)
+    {
+        placeTownHall(helper, GameType.CREATIVE, 65536);
+    }
+
+    private static void placeTownHall(final GameTestHelper helper, final GameType mode, final int start)
+    {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack discovery was interrupted");
         final ServerLevel level = helper.getLevel();
         BlockPos relativeTownHall = null;
-        for (int offset = 32768; offset <= 49152 && relativeTownHall == null; offset += 256)
+        for (int offset = start; offset <= start + 16384 && relativeTownHall == null; offset += 256)
         {
             final BlockPos candidate = new BlockPos(offset, 1, offset);
             if (IColonyManager.getInstance().isFarEnoughFromColonies(level, helper.absolutePos(candidate)))
@@ -12529,10 +12541,14 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(relativeTownHall != null,
           "C2S direct-place fixture could not find an unclaimed Town Hall position");
         final BlockPos townHall = helper.absolutePos(relativeTownHall);
-        final ServerPlayer owner = makeNonCreativeServerPlayer(level);
+        final ServerPlayer owner = new ServerPlayer(level.getServer(), level, new GameProfile(UUID.randomUUID(), "direct-" + mode.getName()));
+        level.getServer().getPlayerList().placeNewPlayer(new Connection(PacketFlow.SERVERBOUND), owner);
+        owner.setGameMode(mode);
+        helper.assertTrue(owner.getAbilities().instabuild == (mode == GameType.CREATIVE), "Invalid direct placement game mode");
         final ItemStack townHallStack = new ItemStack(ModBlocks.blockHutTownHall.asItem());
         owner.getInventory().add(townHallStack.copy());
-        StructurePacks.selectedPack = StructurePacks.getStructurePack(Constants.DEFAULT_STYLE);
+        owner.setPos(townHall.getX() + 2.5, townHall.getY(), townHall.getZ() + 0.5);
+        owner.setNoGravity(true);
         // Keep this no-colony fixture isolated from concurrent colony-creation tests and resident for the async callback.
         final int townHallChunkX = townHall.getX() >> 4;
         final int townHallChunkZ = townHall.getZ() >> 4;
@@ -12548,9 +12564,18 @@ public final class MineColoniesGameTests implements FabricGameTest
         final NetworkChannel channel = Network.getNetwork();
         final int messageId = findMessageId(channel, DirectPlaceMessage.class);
         helper.assertTrue(messageId > 0, "DirectPlace message was not registered");
-        final DirectPlaceMessage original = new DirectPlaceMessage(
-          ModBlocks.blockHutTownHall.defaultBlockState(), townHall, townHallStack);
+        final BlockPos blocked = townHall.north();
+        level.setBlockAndUpdate(blocked, Blocks.STONE.defaultBlockState());
         final int communicationId = 0x44504C43;
+        final BlockState state = ModBlocks.blockHutTownHall.defaultBlockState();
+        dispatchServerMessage(channel, level.getServer(), owner, messageId, communicationId + 1,
+          new DirectPlaceMessage(state, blocked, townHallStack, Constants.DEFAULT_STYLE));
+        dispatchServerMessage(channel, level.getServer(), owner, messageId, communicationId + 2,
+          new DirectPlaceMessage(state, townHall.south(), new ItemStack(Items.COBBLESTONE)));
+        dispatchServerMessage(channel, level.getServer(), owner, messageId, communicationId + 3,
+          new DirectPlaceMessage(state, townHall.above(), townHallStack, Constants.DEFAULT_STYLE));
+        level.setBlockAndUpdate(townHall.above(), Blocks.GLASS.defaultBlockState());
+        final DirectPlaceMessage original = new DirectPlaceMessage(state, townHall, townHallStack);
         final SplitPacketMessage envelope = new SplitPacketMessage(
           communicationId, 0, true, messageId, encode(original));
         final FriendlyByteBuf packet = new FriendlyByteBuf(Unpooled.wrappedBuffer(encode(envelope)));
@@ -12567,6 +12592,9 @@ public final class MineColoniesGameTests implements FabricGameTest
 
         helper.runAfterDelay(160, () ->
         {
+            helper.assertTrue(level.getBlockState(blocked).is(Blocks.STONE) && level.getBlockState(townHall.above()).is(Blocks.GLASS)
+                && !level.getBlockState(townHall.south()).is(ModBlocks.blockHutTownHall),
+              "Direct placement overwrote an occupied position, a newer change or used the wrong item");
             helper.assertTrue(level.getBlockState(townHall).getBlock() == ModBlocks.blockHutTownHall,
               "DirectPlace message did not place the Town Hall block");
             final BlockEntity blockEntity = level.getBlockEntity(townHall);
@@ -12577,8 +12605,8 @@ public final class MineColoniesGameTests implements FabricGameTest
               "DirectPlace message did not preserve the selected structure pack");
             helper.assertTrue("fundamentals/townhall1.blueprint".equals(hut.getBlueprintPath()),
               "DirectPlace message did not resolve the Town Hall blueprint path: " + hut.getBlueprintPath());
-            helper.assertTrue(owner.getInventory().countItem(ModBlocks.blockHutTownHall.asItem()) == 0,
-              "DirectPlace message did not consume the Town Hall item");
+            helper.assertTrue(owner.getInventory().countItem(ModBlocks.blockHutTownHall.asItem()) == (mode == GameType.CREATIVE ? 1 : 0),
+              "Wrong Town Hall item count in " + mode.getName());
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "DirectPlace envelope remained in the split-packet cache");
             helper.succeed();

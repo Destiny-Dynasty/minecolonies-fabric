@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.client.gui;
 
+import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.client.gui.WindowExtendedBuildTool;
 import com.ldtteam.structurize.items.ModItems;
 import com.minecolonies.api.util.InventoryUtils;
@@ -65,7 +66,8 @@ public class WindowSuggestBuildTool extends AbstractWindowSkeleton
      */
     private void directClicked()
     {
-        Network.getNetwork().sendToServer(new DirectPlaceMessage(building, pos, stack));
+        final var selected = StructurePacks.selectedPack;
+        Network.getNetwork().sendToServer(new DirectPlaceMessage(building, pos, stack, selected == null ? "" : selected.getName()));
         close();
     }
 

@@ -1,4 +1,5 @@
 {
+  "com.minecolonies.hut.direct.missing": "No se encontró un plano de nivel 1 para %s. Elige otro estilo con la herramienta de construcción.",
   "itemGroup.minecolonies": "MineColonies",
   "com.minecolonies.configgui.title": "Configuración de MineColonies",
   "minecolonies.config.gameplay": "Ajustes de juego",
