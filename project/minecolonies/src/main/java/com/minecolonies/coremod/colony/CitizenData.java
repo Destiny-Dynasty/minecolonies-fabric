@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import net.minecraft.world.entity.Pose;
 import com.minecolonies.coremod.colony.buildings.modules.BedHandlingModule;
 import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSleepHandler;
 import com.minecolonies.api.MinecoloniesAPIProxy;
@@ -178,6 +179,21 @@ public class CitizenData implements ICitizenData
      */
     @NotNull
     private WeakReference<AbstractEntityCitizen> entity = new WeakReference<>(null);
+
+    // A recalled citizen can have an older entity in a chunk which has not loaded again yet.
+    private static final String ENTITY_UUID = "residentEntity";
+    @Nullable private UUID residentEntity;
+
+    public boolean acceptsEntity(final UUID uuid)
+    {
+        return residentEntity == null || residentEntity.equals(uuid);
+    }
+
+    /** Only the manager may authorize a new incarnation after successfully adding it to the level. */
+    public void authorizeSpawn(final UUID uuid)
+    {
+        residentEntity = uuid;
+    }
 
     /**
      * The citizens saturation at the current moment.
@@ -360,6 +376,7 @@ public class CitizenData implements ICitizenData
 
         if (citizen != null)
         {
+            residentEntity = citizen.getUUID();
             entity = new WeakReference<>((AbstractEntityCitizen) citizen);
             citizen.setCivilianData(this);
         }
@@ -494,7 +511,12 @@ public class CitizenData implements ICitizenData
         citizen.getEntityData().set(DATA_JOB, getJob() == null ? "" : getJob().getJobRegistryEntry().getKey().toString());
         citizen.getEntityData().set(DATA_STYLE, colony.getTextureStyleId());
 
-        if (getBedPos().equals(BlockPos.ZERO))
+        if (isAsleep() && !BlockPos.ZERO.equals(bedPos) && bedPos.distSqr(citizen.blockPosition()) <= 9)
+        {
+            citizen.setSleepingPos(bedPos);
+            citizen.setPose(Pose.SLEEPING);
+        }
+        else if (isAsleep() || citizen.getSleepingPos().isPresent() || citizen.getPose() == Pose.SLEEPING)
         {
             citizen.getCitizenSleepHandler().onWakeUp();
         }
@@ -761,7 +783,7 @@ public class CitizenData implements ICitizenData
         final var world = colony.getWorld();
         if (world == null) return;
         final Entity current = entity.get();
-        if (current != null && current.isAlive() && WorldUtil.isEntityBlockLoaded(current.level(), current.blockPosition())) return;
+        if (current != null && current.isAlive()) return;
 
         colony.getCitizenManager().spawnOrCreateCivilian(this, world, nextRespawnPos != null ? nextRespawnPos : lastPosition, true);
         final Entity spawned = entity.get();
@@ -1068,6 +1090,7 @@ public class CitizenData implements ICitizenData
 
         nbtTagCompound.putInt(TAG_ID, id);
         if (familyId != null) nbtTagCompound.putUUID(FAMILY_ID, familyId);
+        if (residentEntity != null) nbtTagCompound.putUUID(ENTITY_UUID, residentEntity);
         nbtTagCompound.putString(TAG_NAME, name);
         nbtTagCompound.putString(TAG_SUFFIX, textureSuffix);
         nbtTagCompound.putInt(TAG_SOUND_PROFILE, soundProfile);
@@ -1170,6 +1193,7 @@ public class CitizenData implements ICitizenData
     {
         name = nbtTagCompound.getString(TAG_NAME);
         familyId = nbtTagCompound.hasUUID(FAMILY_ID) ? nbtTagCompound.getUUID(FAMILY_ID) : null;
+        residentEntity = nbtTagCompound.hasUUID(ENTITY_UUID) ? nbtTagCompound.getUUID(ENTITY_UUID) : null;
         female = nbtTagCompound.getBoolean(TAG_FEMALE);
         paused = nbtTagCompound.getBoolean(TAG_PAUSED);
         isChild = nbtTagCompound.getBoolean(TAG_CHILD);
@@ -1718,6 +1742,9 @@ public class CitizenData implements ICitizenData
     @Override
     public void onResurrect()
     {
+        residentEntity = null;
+        isAsleep = false;
+        bedPos = BlockPos.ZERO;
         this.homeBuilding = null;
         setJob(null);
     }

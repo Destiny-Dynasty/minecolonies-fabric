@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.CitizenData;
 import com.minecolonies.coremod.entity.ai.citizen.healer.Patient;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -1857,6 +1858,55 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Deleted patient left a reservation or a file for a reused ID");
             helper.succeed();
         });
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_stale_entity", setupTicks = 4, timeoutTicks = 240)
+    public void recalledCitizensRejectTheirPreviousChunkEntity(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var data = (CitizenData) setup.citizen();
+        final var level = helper.getLevel();
+        final var roster = setup.colony().getCitizenManager();
+        final var original = (EntityCitizen) data.getEntity().orElseThrow();
+        final var saved = original.saveWithoutId(new CompoundTag());
+        final var duplicate = (EntityCitizen) ModEntities.CITIZEN.create(level);
+        final int before = duplicate.hashCode();
+        duplicate.getCitizenColonyHandler().registerWithColony(setup.colony().getID(), data.getId());
+        helper.assertTrue(duplicate.isRemoved() && !duplicate.equals(original) && duplicate.hashCode() == before
+              && data.getEntity().orElseThrow() == original && original.isAlive(), "Duplicate displaced a live worker or changed its hash");
+        roster.spawnOrCreateCivilian(data, level, original.blockPosition(), true);
+        helper.assertTrue(data.getEntity().orElseThrow() == original, "Spawning twice replaced a live worker");
+
+        original.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        final var reloaded = (EntityCitizen) ModEntities.CITIZEN.create(level);
+        reloaded.load(saved.copy());
+        helper.assertTrue(!reloaded.isRemoved() && data.getEntity().orElse(null) == reloaded
+              && reloaded.getUUID().equals(original.getUUID()) && level.addFreshEntity(reloaded), "Ordinary chunk reload was refused");
+        reloaded.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        data.setNextRespawnPosition(setup.builder().getID().south());
+        data.updateEntityIfNecessary();
+        final var recalled = data.getEntity().orElseThrow();
+        final var position = data.getLastPosition();
+        helper.assertTrue(recalled.isAlive() && !recalled.getUUID().equals(original.getUUID()) && setup.job().getWorkerAI() != null,
+          "Recall did not rebind the builder");
+        final var stale = (EntityCitizen) ModEntities.CITIZEN.create(level);
+        stale.load(saved.copy());
+        helper.assertTrue(stale.isRemoved() && recalled.isAlive() && data.getEntity().orElse(null) == recalled && position.equals(data.getLastPosition()),
+          "Loading an old chunk replaced the recalled citizen");
+        final var snapshot = data.serializeNBT();
+        final var persistent = new CitizenData(data.getId(), setup.colony());
+        persistent.deserializeNBT(snapshot);
+        helper.assertTrue(persistent.acceptsEntity(recalled.getUUID()) && !persistent.acceptsEntity(original.getUUID()),
+          "Saving did not preserve the most recent entity identity");
+        snapshot.remove("residentEntity");
+        persistent.deserializeNBT(snapshot);
+        helper.assertTrue(persistent.acceptsEntity(original.getUUID()), "Legacy save could not adopt an entity UUID");
+
+        recalled.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        final var staleFirst = (EntityCitizen) ModEntities.CITIZEN.create(level);
+        staleFirst.load(saved.copy());
+        helper.assertTrue(staleFirst.isRemoved() && data.getEntity().isEmpty(), "Old chunk claimed the slot while the current entity was unloaded");
+        helper.succeed();
     }
 
     private record Ward(BuildingHospital hospital, EntityCitizen doctor, EntityCitizen patient, BlockPos bed) {}

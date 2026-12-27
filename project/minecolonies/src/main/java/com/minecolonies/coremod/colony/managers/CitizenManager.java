@@ -147,26 +147,16 @@ public class CitizenManager implements ICitizenManager
     public void registerCivilian(final AbstractCivilianEntity entity)
     {
         final ICitizenData data = citizens.get(entity.getCivilianID());
-        if (entity.getCivilianID() == 0 || data == null)
+        final AbstractEntityCitizen existing = data == null ? null : data.getEntity().orElse(null);
+        if (entity.getCivilianID() == 0 || data == null || !entity.isAlive() || entity.level() != colony.getWorld()
+              || (existing != null && existing != entity && existing.isAlive())
+              || (data instanceof CitizenData resident && !resident.acceptsEntity(entity.getUUID())))
         {
             entity.remove(Entity.RemovalReason.DISCARDED);
             return;
         }
+        if (existing != entity) data.setEntity(entity);
 
-        final AbstractEntityCitizen existing = data.getEntity().orElse(null);
-        if (existing != entity)
-        {
-            if (!entity.isAlive())
-            {
-                entity.remove(Entity.RemovalReason.DISCARDED);
-                return;
-            }
-            if (existing != null) existing.remove(Entity.RemovalReason.DISCARDED);
-            data.setEntity(entity);
-        }
-
-        // Scoreboard membership uses vanilla UUIDs. Names and local IDs can collide
-        // in two colonies and a citizen can be renamed without leaving its team.
         final var board = entity.level().getScoreboard();
         final var team = colony.getTeam();
         final String key = entity.getScoreboardName();
@@ -250,7 +240,11 @@ public class CitizenManager implements ICitizenManager
     @Override
     public ICitizenData spawnOrCreateCivilian(@Nullable final ICivilianData data, final Level world, final BlockPos spawnPos, final boolean force)
     {
-        if (!colony.getBuildingManager().hasTownHall() || (!colony.canMoveIn() && !force))
+        if (data != null && (citizens.get(data.getId()) != data || data.getEntity().filter(Entity::isAlive).isPresent()))
+        {
+            return (ICitizenData) data;
+        }
+        if (world != colony.getWorld() || !colony.getBuildingManager().hasTownHall() || (!colony.canMoveIn() && !force))
         {
             return (ICitizenData) data;
         }
@@ -321,6 +315,7 @@ public class CitizenManager implements ICitizenManager
             markDirty();
             return citizenData;
         }
+        if (citizenData instanceof CitizenData resident) resident.authorizeSpawn(entity.getUUID());
         entity.getCitizenColonyHandler().registerWithColony(citizenData.getColony().getID(), citizenData.getId());
 
         colony.getProgressManager().progressCitizenSpawn(citizens.size(), getEmployedCount());

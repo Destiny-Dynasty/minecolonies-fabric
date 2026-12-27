@@ -862,6 +862,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     {
         super.readAdditionalSaveData(compound);
 
+        citizenDiseaseHandler.read(compound);
         if (compound.contains(TAG_COLONY_ID))
         {
             citizenColonyHandler.setColonyId(compound.getInt(TAG_COLONY_ID));
@@ -871,8 +872,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
                 citizenColonyHandler.registerWithColony(citizenColonyHandler.getColonyId(), citizenId);
             }
         }
-        citizenDiseaseHandler.read(compound);
-        setPose(Pose.STANDING);
     }
 
     /**
@@ -1900,27 +1899,8 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         return super.getCapability(capability, facing);
     }
 
-    @Override
-    public boolean equals(final Object obj)
-    {
-        if (obj instanceof EntityCitizen)
-        {
-            final EntityCitizen citizen = (EntityCitizen) obj;
-            return citizen.citizenColonyHandler.getColonyId() == this.citizenColonyHandler.getColonyId() && citizen.citizenId == this.citizenId;
-        }
-        return false;
-    }
-
-    @Override
-    public int hashCode()
-    {
-        if (citizenColonyHandler == null)
-        {
-            return super.hashCode();
-        }
-        return Objects.hash(citizenId, citizenColonyHandler.getColonyId());
-    }
-
+    // Keep vanilla entity identity. The colony and roster slot change after insertion
+    // into level collections and can also be reused by later residents.
     @Override
     public void remove(final RemovalReason reason)
     {

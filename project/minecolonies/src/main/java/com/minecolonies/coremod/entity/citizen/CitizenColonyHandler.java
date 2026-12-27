@@ -203,10 +203,11 @@ public class CitizenColonyHandler implements ICitizenColonyHandler
     @Override
     public void onCitizenRemoved()
     {
-        if (citizen.getCitizenData() != null && registered && colony != null)
+        final var data = citizen.getCitizenData();
+        if (data != null && registered && colony != null && data.getEntity().orElse(null) == citizen)
         {
+            data.setLastPosition(citizen.blockPosition());
             colony.getCitizenManager().unregisterCivilian(citizen);
-            citizen.getCitizenData().setLastPosition(citizen.blockPosition());
         }
     }
 }
