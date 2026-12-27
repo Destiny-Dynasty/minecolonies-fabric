@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.client.gui.questlog;
 
+import com.minecolonies.coremod.quests.objectives.DialogueObjectiveTemplateTemplate;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.PaneBuilders;
 import com.ldtteam.blockui.controls.Text;
@@ -57,8 +58,11 @@ public class WindowQuestLogInProgressQuestQuestModule implements WindowQuestLogQ
     @Override
     public void trackQuest(final IQuestInstance quest)
     {
+        final var objective = IQuestManager.getObjective(quest.getId(), quest.getObjectiveIndex());
+        final int citizen = objective instanceof DialogueObjectiveTemplateTemplate dialogue
+          ? dialogue.getTargetCitizenId(quest) : quest.getQuestGiverId();
         HighlightManager.addHighlight(HIGHLIGHT_QUEST_LOG_TRACKER_KEY,
-              new CitizenRenderData(quest.getColony().getID(), quest.getQuestGiverId(), HIGHLIGHT_QUEST_LOG_TRACKER_DURATION));
+          new CitizenRenderData(quest.getColony().getID(), citizen, HIGHLIGHT_QUEST_LOG_TRACKER_DURATION));
     }
 
     /**

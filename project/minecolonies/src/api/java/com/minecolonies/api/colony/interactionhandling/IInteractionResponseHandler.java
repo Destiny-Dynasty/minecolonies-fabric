@@ -145,6 +145,12 @@ public interface IInteractionResponseHandler extends INBTSerializable<CompoundTa
      */
     default void onClosed() {}
 
+    /** Server-side close for the player that left a conversation. */
+    default void onClosed(final Player player)
+    {
+        onClosed();
+    }
+
     /**
      * Trigger on opening the interaction.
      */

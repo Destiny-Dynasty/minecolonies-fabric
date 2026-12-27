@@ -67,13 +67,13 @@ public class WindowInteraction extends AbstractWindowSkeleton
     {
         super.onOpened();
         interactions.removeIf(interaction -> !interaction.isVisible(Minecraft.getInstance().level));
-        setupInteraction();
+        setupInteraction(true);
     }
 
     /**
      * Setup the current interaction.
      */
-    private void setupInteraction()
+    private void setupInteraction(final boolean opening)
     {
         if (currentInteraction >= interactions.size())
         {
@@ -82,9 +82,13 @@ public class WindowInteraction extends AbstractWindowSkeleton
         }
 
         final IInteractionResponseHandler handler = interactions.get(currentInteraction);
-        handler.onOpened(Minecraft.getInstance().player);
+        // Refreshing the choices after an intermediate answer must not restart the dialogue.
+        if (opening) handler.onOpened(Minecraft.getInstance().player);
         final Box group = findPaneOfTypeByID(RESPONSE_BOX_ID, Box.class);
-        group.getChildren().clear();
+        for (int i = group.getChildren().size() - 1; i >= 0; i--)
+        {
+            group.removeChild(group.getChildren().get(i));
+        }
         int y = 0;
         int x = 0;
         final Text chatText = findPaneOfTypeByID(CHAT_LABEL_ID, Text.class);
@@ -104,7 +108,7 @@ public class WindowInteraction extends AbstractWindowSkeleton
             button.setTextAlignment(Alignment.MIDDLE);
             button.setText(component);
             group.addChild(button);
-            button.setTextScale(Math.min(1, 20.0 / component.getString().length()));
+            button.setTextScale(Math.min(1, 20.0 / Math.max(1, component.getString().length())));
 
             y += button.getHeight();
             if (y + button.getHeight() >= group.getHeight())
@@ -124,8 +128,13 @@ public class WindowInteraction extends AbstractWindowSkeleton
         super.onClosed();
         if (currentInteraction < interactions.size())
         {
-            interactions.get(currentInteraction).onClosed();
-            Network.getNetwork().sendToServer(new InteractionClose(citizen.getColonyId(), citizen.getId(), mc.level.dimension(), interactions.get(currentInteraction).getInquiry()));
+            final IInteractionResponseHandler handler = interactions.get(currentInteraction);
+            final Component key = handler.getId();
+            handler.onClosed();
+            if (mc.level != null && mc.getConnection() != null)
+            {
+                Network.getNetwork().sendToServer(new InteractionClose(citizen.getColonyId(), citizen.getId(), mc.level.dimension(), key));
+            }
         }
     }
 
@@ -137,23 +146,18 @@ public class WindowInteraction extends AbstractWindowSkeleton
     @Override
     public void onButtonClicked(@NotNull final Button button)
     {
-        if (!interactions.isEmpty())
+        if (currentInteraction >= interactions.size() || !button.getID().startsWith(BUTTON_RESPONSE_ID)) return;
+        final IInteractionResponseHandler handler = interactions.get(currentInteraction);
+        try
         {
-            final IInteractionResponseHandler handler = interactions.get(currentInteraction);
-            try
-            {
-                if (handler.onClientResponseTriggered(Integer.parseInt(button.getID().replace("response_", "")) - 1, Minecraft.getInstance().player, citizen, this))
-                {
-                    currentInteraction++;
-                    setupInteraction();
-                    return;
-                }
-                setupInteraction();
-            }
-            catch (final Exception ex)
-            {
-                Log.getLogger().warn("Wrong button id of interaction.", ex);
-            }
+            final int index = Integer.parseInt(button.getID().substring(BUTTON_RESPONSE_ID.length())) - 1;
+            final boolean finished = handler.onClientResponseTriggered(index, mc.player, citizen, this);
+            if (finished) currentInteraction++;
+            setupInteraction(finished);
+        }
+        catch (final Exception ex)
+        {
+            Log.getLogger().warn("Could not apply citizen response " + button.getID(), ex);
         }
     }
 }

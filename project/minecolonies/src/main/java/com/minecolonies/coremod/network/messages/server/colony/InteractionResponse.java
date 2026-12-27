@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.network.messages.server.colony;
 
+import net.minecraft.resources.ResourceLocation;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.coremod.network.messages.server.AbstractColonyServerMessage;
@@ -29,6 +30,7 @@ public class InteractionResponse extends AbstractColonyServerMessage
      * The chosen response.
      */
     private int responseId;
+    private int questObjective = -1;
 
     /**
      * Empty public constructor.
@@ -60,6 +62,14 @@ public class InteractionResponse extends AbstractColonyServerMessage
         this.responseId = responseId;
     }
 
+    /** Quest keys are reused across objectives. Do not apply an old choice to a new task. */
+    public InteractionResponse(final int colonyId, final int citizenId, final ResourceKey<Level> dimension,
+      final ResourceLocation quest, final int objective, final int responseId)
+    {
+        this(colonyId, citizenId, dimension, Component.literal(quest.toString()), responseId);
+        this.questObjective = objective;
+    }
+
     /**
      * Transformation from a byteStream to the variables.
      *
@@ -71,6 +81,7 @@ public class InteractionResponse extends AbstractColonyServerMessage
         this.citizenId = buf.readInt();
         this.key = buf.readComponent();
         this.responseId = buf.readInt();
+        this.questObjective = buf.isReadable() ? buf.readVarInt() : -1;
     }
 
     /**
@@ -84,11 +95,19 @@ public class InteractionResponse extends AbstractColonyServerMessage
         buf.writeInt(this.citizenId);
         buf.writeComponent(key);
         buf.writeInt(responseId);
+        if (questObjective >= 0) buf.writeVarInt(questObjective);
     }
 
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony)
     {
+        if (questObjective >= 0)
+        {
+            final ResourceLocation id = ResourceLocation.tryParse(key.getString());
+            if (id == null) return;
+            final var quest = colony.getQuestManager().getAvailableOrInProgressQuest(id);
+            if (quest == null || quest.getObjectiveIndex() != questObjective) return;
+        }
         ICitizenData citizenData = colony.getCitizenManager().getCivilian(citizenId);
         if (citizenData == null)
         {

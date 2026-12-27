@@ -115,10 +115,17 @@ public class DialogueObjectiveTemplateTemplate implements IDialogueObjectiveTemp
         return null;
     }
 
+    /** Targets are one-based participant slots, not colony citizen ids. */
+    public int getTargetCitizenId(final IQuestInstance quest)
+    {
+        final List<Integer> participants = quest.getParticipants();
+        return target > 0 && target <= participants.size() ? participants.get(target - 1) : quest.getQuestGiverId();
+    }
+
     @Override
     public Component getProgressText(final IQuestInstance quest, final Style style)
     {
-        final ICitizen citizen = quest.getColony().getCitizen(target == 0 ? quest.getQuestGiverId() : target - 1);
+        final ICitizen citizen = quest.getColony().getCitizen(getTargetCitizenId(quest));
         if (citizen != null)
         {
             return Component.translatable("com.minecolonies.coremod.questobjectives.answer.progress", citizen.getName()).setStyle(style);

@@ -1,5 +1,17 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.FriendlyByteBuf;
+import io.netty.buffer.Unpooled;
+import com.minecolonies.fabric.LogicalSide;
+import com.minecolonies.fabric.network.NetworkEvent;
+import com.minecolonies.coremod.network.messages.server.colony.InteractionResponse;
+import com.minecolonies.coremod.colony.CitizenData;
+import com.minecolonies.api.quests.IQuestDialogueAnswer;
+import com.minecolonies.api.quests.IDialogueObjectiveTemplate.AnswerElement;
+import com.minecolonies.api.quests.IDialogueObjectiveTemplate.DialogueElement;
+import com.minecolonies.coremod.quests.objectives.DeliveryObjectiveTemplateTemplate;
+import com.minecolonies.coremod.quests.objectives.DialogueObjectiveTemplateTemplate;
 import com.minecolonies.coremod.quests.objectives.BuildBuildingObjectiveTemplate;
 import java.util.List;
 import net.minecraft.network.chat.Component;
@@ -209,6 +221,88 @@ public final class MineColoniesQuestGameTests implements FabricGameTest
             final var second = kind.produceBuilding(at.north(7), colony);
             colony.getBuildingManager().onBuildingUpgradeComplete(second, 1);
             helper.assertTrue(quest.getObjectiveIndex() == 2, "The second builder did not complete the objective");
+        }
+        finally
+        {
+            manager.onWorldUnload();
+            IQuestManager.GLOBAL_SERVER_QUESTS.remove(id, template);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_quest_conversations")
+    public void questChoicesBelongToOnePlayerAndOneObjective(final GameTestHelper helper)
+    {
+        final var owner = helper.makeMockServerPlayerInLevel();
+        final var other = helper.makeMockServerPlayerInLevel();
+        final var colony = create(helper, owner, 2);
+        final var participant = colony.getCitizenManager().getCitizenSnapshot().get(1);
+        final var manager = colony.getQuestManager();
+        final var id = new ResourceLocation(Constants.MOD_ID, "test_shared_conversation");
+        final var key = Component.literal(id.toString());
+        final var next = new DialogueElement(Component.literal("Confirm?"),
+          List.of(new AnswerElement(Component.literal("Yes"), new IQuestDialogueAnswer.NextObjectiveDialogueAnswer(1))));
+        final var start = new DialogueElement(Component.literal("Welcome"),
+          List.of(new AnswerElement(Component.literal("Continue"), next)));
+        final var talk = new DialogueObjectiveTemplateTemplate(1, start, List.of());
+        final var delivery = new DeliveryObjectiveTemplateTemplate(1, new ItemStack(Items.DIRT), 2, 2, List.of(), "");
+        final var template = new QuestTemplate(id, key, List.of(), 1, ignored -> List.of(), List.of(talk, delivery, talk), 40, List.of());
+        helper.assertTrue(IQuestManager.GLOBAL_SERVER_QUESTS.putIfAbsent(id, template) == null, "Conflicting test quest");
+        try
+        {
+            final var unassigned = task(colony, owner, id, 0);
+            unassigned.remove(TAG_PLAYER);
+            final var list = new ListTag();
+            list.add(unassigned);
+            final var state = new CompoundTag();
+            state.put(TAG_AVAILABLE, list);
+            manager.deserializeNBT(state);
+            manager.onWorldLoad();
+            final var quest = manager.getAvailableOrInProgressQuest(id);
+            participant.addQuestParticipation(quest);
+            participant.openDialogue(quest, 0);
+            helper.assertTrue(talk.getTargetCitizenId(quest) == participant.getId()
+              && !talk.getProgressText(quest, Style.EMPTY).getString().isEmpty(), "Wrong journal participant");
+
+            final var saved = participant.serializeNBT();
+            final var restored = new CitizenData(participant.getId(), colony);
+            restored.deserializeNBT(saved);
+            restored.deserializeNBT(saved);
+            restored.onQuestDeletion(id);
+            helper.assertTrue(!restored.isParticipantOfQuest(id) && !restored.hasInteraction(key), "Reload duplicated the conversation");
+
+            participant.onResponseTriggered(key, 0, owner);
+            participant.onResponseTriggered(key, 0, other);
+            helper.assertTrue(quest.getObjectiveIndex() == 0 && quest.getAssignedPlayer() == null, "Second player advanced the first player's branch");
+            participant.onInteractionClosed(key, other);
+            participant.onResponseTriggered(key, 0, other);
+            helper.assertTrue(quest.getObjectiveIndex() == 0, "Close did not reset this player");
+            participant.onResponseTriggered(key, 0, owner);
+            helper.assertTrue(quest.getObjectiveIndex() == 1 && owner.getUUID().equals(quest.getAssignedPlayer()), "Close reset a different player");
+
+            owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DIRT, 3));
+            other.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DIRT, 3));
+            participant.onResponseTriggered(key, 0, other);
+            helper.assertTrue(other.getMainHandItem().getCount() == 3 && quest.getObjectiveIndex() == 1, "Wrong player paid for a quest");
+            for (int step : new int[] {0, 1, 1})
+            {
+                final var wire = new FriendlyByteBuf(Unpooled.buffer());
+                try
+                {
+                    new InteractionResponse(colony.getID(), participant.getId(), colony.getDimension(), id, step, 0).toBytes(wire);
+                    final var received = new InteractionResponse();
+                    received.fromBytes(wire);
+                    helper.assertTrue(!wire.isReadable(), "Quest packet left unread bytes");
+                    received.onExecute(new NetworkEvent.Context(owner, LogicalSide.CLIENT), true);
+                    final int expected = step == 0 ? 1 : 2;
+                    helper.assertTrue(quest.getObjectiveIndex() == expected && owner.getMainHandItem().getCount() == (step == 0 ? 3 : 1),
+                      "Stale or repeated choice paid for the wrong objective, step=" + step + " objective=" + quest.getObjectiveIndex());
+                }
+                finally
+                {
+                    wire.release();
+                }
+            }
         }
         finally
         {

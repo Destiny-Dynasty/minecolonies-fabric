@@ -1,9 +1,9 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.ICitizenDataView;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
 import com.minecolonies.api.colony.interactionhandling.IInteractionResponseHandler;
@@ -18,15 +18,12 @@ import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.api.util.constant.Suppression;
 import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenHappinessHandler;
 import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSkillHandler;
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.LivingEntity;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -273,30 +270,32 @@ public class CitizenDataView implements ICitizenDataView
         return saturation;
     }
 
+    @Nullable
+    private AbstractEntityCitizen getTrackedResident()
+    {
+        // Numeric entity ids can be reused after leaving the dimension or reconnecting.
+        final var level = colonyView.getWorld();
+        if (level == null || entityId < 0) return null;
+        if (level.getEntity(entityId) instanceof AbstractEntityCitizen resident && resident.getCivilianID() == id
+              && resident.getCitizenColonyHandler().getColonyId() == colonyId)
+        {
+            return resident;
+        }
+        return null;
+    }
+
     @Override
     public double getHealth()
     {
-        final Entity entity = colonyView.getWorld().getEntity(entityId);
-
-        if (entity instanceof LivingEntity)
-        {
-            return ((LivingEntity) entity).getHealth();
-        }
-
-        return CitizenData.MAX_HEALTH;
+        final AbstractEntityCitizen resident = getTrackedResident();
+        return resident == null ? CitizenData.MAX_HEALTH : resident.getHealth();
     }
 
     @Override
     public double getMaxHealth()
     {
-        final Entity entity = colonyView.getWorld().getEntity(entityId);
-
-        if (entity instanceof LivingEntity)
-        {
-            return ((LivingEntity) entity).getMaxHealth();
-        }
-
-        return CitizenData.MAX_HEALTH;
+        final AbstractEntityCitizen resident = getTrackedResident();
+        return resident == null ? CitizenData.MAX_HEALTH : resident.getMaxHealth();
     }
 
     @Override
@@ -347,7 +346,7 @@ public class CitizenDataView implements ICitizenDataView
         sortedInteractions = citizenChatOptions.isEmpty() ? List.of() : new ArrayList<>(citizenChatOptions.values());
         if (sortedInteractions.size() > 1)
         {
-            sortedInteractions.sort(Comparator.comparingInt(e -> e.getPriority().getPriority()));
+            sortedInteractions.sort(Comparator.comparingInt((IInteractionResponseHandler e) -> e.getPriority().getPriority()).reversed());
         }
 
         citizenHappinessHandler.read(buf.readNbt());
@@ -357,7 +356,6 @@ public class CitizenDataView implements ICitizenDataView
 
         if (buf.readBoolean())
         {
-            final IColonyView colonyView = IColonyManager.getInstance().getColonyView(colonyId, Minecraft.getInstance().level.dimension());
             jobView = IJobDataManager.getInstance().createViewFrom(colonyView, this, buf);
         }
         else
@@ -435,15 +433,13 @@ public class CitizenDataView implements ICitizenDataView
     @Override
     public boolean hasBlockingInteractions()
     {
-        final int count = sortedInteractions.size();
-        return count > 0 && sortedInteractions.get(count - 1).getPriority().getPriority() >= ChatPriority.IMPORTANT.getPriority();
+        return !sortedInteractions.isEmpty() && sortedInteractions.get(0).getPriority().getPriority() >= ChatPriority.IMPORTANT.getPriority();
     }
 
     @Override
     public boolean hasVisibleInteractions()
     {
-        final int count = sortedInteractions.size();
-        return count > 0 && sortedInteractions.get(count - 1).getPriority().getPriority() >= ChatPriority.CHITCHAT.getPriority();
+        return !sortedInteractions.isEmpty() && sortedInteractions.get(0).getPriority().getPriority() >= ChatPriority.CHITCHAT.getPriority();
     }
 
     @Override
@@ -480,7 +476,7 @@ public class CitizenDataView implements ICitizenDataView
     @Override
     public ResourceLocation getInteractionIcon()
     {
-        if (sortedInteractions == null || sortedInteractions.isEmpty())
+        if (sortedInteractions.isEmpty())
         {
             return null;
         }

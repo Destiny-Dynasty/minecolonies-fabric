@@ -1,24 +1,16 @@
 package com.minecolonies.coremod.colony.interactionhandling;
 
-import com.ldtteam.blockui.views.BOWindow;
+import com.minecolonies.api.quests.IDialogueObjectiveTemplate.DialogueElement;
 import com.minecolonies.api.colony.ICitizen;
 import com.minecolonies.api.colony.ICitizenData;
-import com.minecolonies.api.colony.ICitizenDataView;
 import com.minecolonies.api.colony.interactionhandling.IChatPriority;
 import com.minecolonies.api.quests.*;
 import com.minecolonies.api.util.constant.Constants;
-import com.minecolonies.coremod.Network;
-import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIBasic;
-import com.minecolonies.coremod.network.messages.server.colony.InteractionResponse;
-import com.minecolonies.coremod.quests.objectives.DialogueObjectiveTemplateTemplate;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Player;
-import com.minecolonies.fabric.dist.Dist;
-import com.minecolonies.fabric.dist.OnlyIn;
 
 import static com.minecolonies.api.colony.interactionhandling.ModInteractionResponseHandlers.QUEST_ACTION;
-import static com.minecolonies.api.util.constant.Constants.TICKS_SECOND;
 
 /**
  * More specific quest dialogue interaction that also tries to fulfill a deliver request.
@@ -42,84 +34,20 @@ public class QuestDeliveryInteraction extends QuestDialogueInteraction
     }
 
     @Override
-    public void onServerResponseTriggered(final int responseId, final Player player, final ICitizenData data)
+    protected DialogueElement getRootFor(final Player player)
     {
-        if (!resolveCurrentQuest(player, data)) return;
-        final var objective = IQuestManager.getObjective(questId, index);
-        if (!(objective instanceof IQuestDeliveryObjective delivery)) return;
-        triggerResponseState(player, objective);
-        if (currentElement == null) return;
-        final IQuestDialogueAnswer result = currentElement.getOptionResult(responseId);
-        if (result instanceof IFinalQuestDialogueAnswer answer)
+        if (colonyQuest == null || !(IQuestManager.getObjective(questId, index) instanceof IQuestDeliveryObjective delivery))
         {
-            if (answer instanceof IQuestPositiveDialogueAnswer && !delivery.tryDiscountItem(player, colonyQuest)) return;
-            answer.applyToQuest(player, colonyQuest);
-            finished = !(answer instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer);
-            currentElement = finished ? null : startElement;
-            data.getColony().markDirty();
+            return null;
         }
-        else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement element)
-        {
-            currentElement = element;
-            if (data.getJob() != null && data.getJob().getWorkerAI() instanceof AbstractEntityAIBasic worker) worker.setDelay(TICKS_SECOND * 3);
-        }
+        return delivery.hasItem(player, colonyQuest) ? delivery.getReadyDialogueTree() : delivery.getDialogueTree();
     }
 
     @Override
-    @OnlyIn(Dist.CLIENT)
-    public boolean onClientResponseTriggered(final int responseId, final Player player, final ICitizenDataView data, final BOWindow window)
+    protected boolean prepareAnswer(final Player player, final IFinalQuestDialogueAnswer answer)
     {
-        if (colonyQuest == null)
-        {
-            colonyQuest = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
-        }
-        if (currentElement != null && colonyQuest != null)
-        {
-            final IQuestDialogueAnswer result = this.currentElement.getOptionResult(responseId);
-            if (result instanceof IFinalQuestDialogueAnswer)
-            {
-                Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), Component.literal(colonyQuest.getId().toString()), responseId));
-                this.currentElement = this.startElement;
-                return true;
-            }
-            else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement)
-            {
-                Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), Component.literal(colonyQuest.getId().toString()), responseId));
-                this.currentElement = (DialogueObjectiveTemplateTemplate.DialogueElement) result;
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    @Override
-    @OnlyIn(Dist.CLIENT)
-    public void onOpened(final Player player)
-    {
-        super.onOpened(player);
-        triggerResponseState(player, IQuestManager.getObjective(questId, index));
-    }
-
-    /**
-     * Trigger response state.
-     *
-     * @param player    the player for.
-     * @param objective the objective to check.
-     */
-    private void triggerResponseState(final Player player, final IQuestObjectiveTemplate objective)
-    {
-        if (objective instanceof final IQuestDeliveryObjective delivery)
-        {
-            if (delivery.hasItem(player, colonyQuest))
-            {
-                currentElement = delivery.getReadyDialogueTree();
-            }
-            else
-            {
-                currentElement = delivery.getDialogueTree();
-            }
-        }
+        return !(answer instanceof IQuestPositiveDialogueAnswer)
+          || IQuestManager.getObjective(questId, index) instanceof IQuestDeliveryObjective delivery && delivery.tryDiscountItem(player, colonyQuest);
     }
 
     @Override

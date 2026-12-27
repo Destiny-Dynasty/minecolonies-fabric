@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.colony.interactionhandling;
 
+import com.minecolonies.api.quests.IDialogueObjectiveTemplate.DialogueElement;
+import com.minecolonies.coremod.network.messages.server.colony.InteractionClose;
+import java.util.WeakHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.minecolonies.api.quests.IDialogueObjectiveTemplate;
@@ -16,7 +19,6 @@ import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.Network;
 import com.minecolonies.coremod.entity.ai.basic.AbstractEntityAIBasic;
 import com.minecolonies.coremod.network.messages.server.colony.InteractionResponse;
-import com.minecolonies.coremod.quests.objectives.DialogueObjectiveTemplateTemplate;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -70,17 +72,22 @@ public class QuestDialogueInteraction extends StandardInteraction
     /**
      * The current dialogue element.
      */
-    protected DialogueObjectiveTemplateTemplate.DialogueElement startElement = null;
+    protected DialogueElement startElement = null;
 
     /**
      * The current dialogue element.
      */
-    protected DialogueObjectiveTemplateTemplate.DialogueElement currentElement = null;
+    protected DialogueElement currentElement = null;
 
     /**
      * Some finished flag to make it disappear more quickly on the client side.
      */
     protected boolean finished = false;
+
+    // The serialized citizen is shared by all players. A branch belongs to one open UI only.
+    // Keep no player alive on disconnect, and allocate nothing for single-answer conversations.
+    private record Branch(DialogueElement root, DialogueElement step) {}
+    private WeakHashMap<Player, Branch> branches;
 
     public QuestDialogueInteraction(final Component inquiry, final IChatPriority priority, final ResourceLocation location, final int index, final ICitizenData citizenData)
     {
@@ -104,29 +111,53 @@ public class QuestDialogueInteraction extends StandardInteraction
     public void onServerResponseTriggered(final int responseId, final Player player, final ICitizenData data)
     {
         if (!resolveCurrentQuest(player, data)) return;
-        if (currentElement != null && colonyQuest != null)
+        final DialogueElement root = getRootFor(player);
+        final Branch branch = branches == null ? null : branches.get(player);
+        if (root == null || branch != null && branch.root() != root)
         {
-            final IQuestDialogueAnswer result = this.currentElement.getOptionResult(responseId);
-            if (result instanceof IFinalQuestDialogueAnswer)
+            onClosed(player);
+            return;
+        }
+
+        final IQuestDialogueAnswer result = (branch == null ? root : branch.step()).getOptionResult(responseId);
+        if (result instanceof IFinalQuestDialogueAnswer answer)
+        {
+            onClosed(player);
+            if (answer instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer || !prepareAnswer(player, answer)) return;
+            answer.applyToQuest(player, colonyQuest);
+            finished = true;
+            currentElement = null;
+            branches = null;
+            data.getColony().markDirty();
+        }
+        else if (result instanceof DialogueElement next)
+        {
+            if (branches == null) branches = new WeakHashMap<>();
+            branches.put(player, new Branch(root, next));
+            if (data.getJob() != null && data.getJob().getWorkerAI() instanceof AbstractEntityAIBasic worker)
             {
-                ((IFinalQuestDialogueAnswer) result).applyToQuest(player, colonyQuest);
-                if (!(result instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer))
-                {
-                    finished = true;
-                    currentElement = null;
-                    data.getColony().markDirty();
-                    return;
-                }
-                currentElement = startElement;
+                worker.setDelay(TICKS_SECOND * 3);
             }
-            else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement)
-            {
-                this.currentElement = (DialogueObjectiveTemplateTemplate.DialogueElement) result;
-                if (data.getJob() != null && data.getJob().getWorkerAI() instanceof AbstractEntityAIBasic worker)
-                {
-                    worker.setDelay(TICKS_SECOND * 3);
-                }
-            }
+        }
+    }
+
+    protected DialogueElement getRootFor(final Player player)
+    {
+        return startElement;
+    }
+
+    protected boolean prepareAnswer(final Player player, final IFinalQuestDialogueAnswer answer)
+    {
+        return true;
+    }
+
+    @Override
+    public void onClosed(final Player player)
+    {
+        if (branches != null)
+        {
+            branches.remove(player);
+            if (branches.isEmpty()) branches = null;
         }
     }
 
@@ -134,28 +165,27 @@ public class QuestDialogueInteraction extends StandardInteraction
     @OnlyIn(Dist.CLIENT)
     public boolean onClientResponseTriggered(final int responseId, final Player player, final ICitizenDataView data, final BOWindow window)
     {
-        if (colonyQuest == null)
+        if (currentElement == null || colonyQuest == null) return true;
+
+        final IQuestDialogueAnswer result = currentElement.getOptionResult(responseId);
+        if (result == null) return false;
+        if (result instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer)
         {
-            colonyQuest = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
-        }
-        if (currentElement != null && colonyQuest != null)
-        {
-            final IQuestDialogueAnswer result = this.currentElement.getOptionResult(responseId);
-            if (result instanceof IFinalQuestDialogueAnswer)
-            {
-                Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), Component.literal(questId.toString()), responseId));
-                this.currentElement = this.startElement;
-                finished = !(result instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer);
-                return true;
-            }
-            else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement)
-            {
-                Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), Component.literal(questId.toString()), responseId));
-                this.currentElement = (DialogueObjectiveTemplateTemplate.DialogueElement) result;
-                return false;
-            }
+            // Delivery option 0 means "later" without the item but "give" with it.
+            // Closing must never turn into a payment or cancellation if inventory changed.
+            Network.getNetwork().sendToServer(new InteractionClose(data.getColonyId(), data.getId(), player.level().dimension(), getId()));
+            onClosed();
+            return true;
         }
 
+        Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), questId, index, responseId));
+        if (result instanceof DialogueElement next)
+        {
+            currentElement = next;
+            return false;
+        }
+        currentElement = startElement;
+        finished = true;
         return true;
     }
 
@@ -167,7 +197,7 @@ public class QuestDialogueInteraction extends StandardInteraction
         {
             colonyQuest = citizen.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
             startElement = findDialogue();
-            currentElement = startElement;
+            currentElement = getRootFor(player);
         }
     }
 
@@ -259,13 +289,14 @@ public class QuestDialogueInteraction extends StandardInteraction
         this.currentElement = findDialogue();
         this.startElement = currentElement;
         this.finished = compoundNBT.getBoolean(TAG_FINISHED);
+        branches = null;
     }
 
     protected boolean resolveCurrentQuest(final Player player, final ICitizenData data)
     {
         if (finished || data == null || player == null) return false;
         final var current = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
-        if (current == null || current.getObjectiveIndex() != index || colonyQuest != null && colonyQuest != current
+        if (current == null || current.getObjectiveIndex() != index || !current.isValid(data.getColony()) || colonyQuest != null && colonyQuest != current
               || current.getAssignedPlayer() != null && !player.getUUID().equals(current.getAssignedPlayer())) return false;
         final var dialogue = findDialogue();
         if (dialogue == null) return false;
@@ -273,6 +304,7 @@ public class QuestDialogueInteraction extends StandardInteraction
         {
             startElement = dialogue;
             currentElement = dialogue;
+            branches = null;
         }
         colonyQuest = current;
         return true;
@@ -307,6 +339,8 @@ public class QuestDialogueInteraction extends StandardInteraction
     @Override
     public boolean isValid(final ICitizenData citizen)
     {
-        return currentElement != null && citizen.isParticipantOfQuest(questId) && citizen.getColony().getQuestManager().getAvailableOrInProgressQuest(questId) != null && citizen.getColony().getQuestManager().getAvailableOrInProgressQuest(questId).getObjectiveIndex() == index;
+        if (finished || currentElement == null || !citizen.isParticipantOfQuest(questId)) return false;
+        final IQuestInstance current = citizen.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
+        return current != null && current.getObjectiveIndex() == index;
     }
 }

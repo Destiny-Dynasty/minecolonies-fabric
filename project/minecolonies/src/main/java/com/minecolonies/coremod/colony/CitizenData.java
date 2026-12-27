@@ -321,9 +321,10 @@ public class CitizenData implements ICitizenData
     @Override
     public void onResponseTriggered(@NotNull final Component key, final int responseId, final Player player)
     {
-        if (citizenChatOptions.containsKey(key))
+        final IInteractionResponseHandler option = citizenChatOptions.get(key);
+        if (option != null)
         {
-            citizenChatOptions.get(key).onServerResponseTriggered(responseId, player, this);
+            option.onServerResponseTriggered(responseId, player, this);
             markDirty(0);
         }
     }
@@ -797,7 +798,8 @@ public class CitizenData implements ICitizenData
         buf.writeUtf(name);
         buf.writeBoolean(female);
 
-        buf.writeInt(getEntity().map(AbstractEntityCitizen::getId).orElse(-1));
+        final AbstractEntityCitizen resident = entity.get();
+        buf.writeInt(resident == null ? -1 : resident.getId());
 
         buf.writeBoolean(paused);
 
@@ -809,10 +811,11 @@ public class CitizenData implements ICitizenData
             buf.writeBlockPos(homeBuilding.getID());
         }
 
-        buf.writeBoolean(getWorkBuilding() != null);
-        if (getWorkBuilding() != null)
+        final IBuilding workplace = getWorkBuilding();
+        buf.writeBoolean(workplace != null);
+        if (workplace != null)
         {
-            buf.writeBlockPos(getWorkBuilding().getID());
+            buf.writeBlockPos(workplace.getID());
         }
 
         buf.writeDouble(getSaturation());
@@ -829,19 +832,25 @@ public class CitizenData implements ICitizenData
         buf.writeNbt(compound);
         buf.writeBlockPos(lastPosition);
 
-        if (colony.getWorld() != null)
+        // Keep the fixed-width count on the wire. Evaluate visibility only once per option.
+        final int countAt = buf.writerIndex();
+        buf.writeInt(0);
+        if (!citizenChatOptions.isEmpty())
         {
-            final List<IInteractionResponseHandler> subInteractions = citizenChatOptions.values().stream().filter(e -> e.isVisible(colony.getWorld())).toList();
-
-            buf.writeInt(subInteractions.size());
-            for (final IInteractionResponseHandler interactionHandler : subInteractions)
+            final var world = colony.getWorld();
+            if (world != null)
             {
-                buf.writeNbt(interactionHandler.serializeNBT());
+                int count = 0;
+                for (final IInteractionResponseHandler option : citizenChatOptions.values())
+                {
+                    if (option.isVisible(world))
+                    {
+                        buf.writeNbt(option.serializeNBT());
+                        count++;
+                    }
+                }
+                buf.setInt(countAt, count);
             }
-        }
-        else
-        {
-            buf.writeInt(0);
         }
 
         final CompoundTag happinessCompound = new CompoundTag();
@@ -1209,7 +1218,8 @@ public class CitizenData implements ICitizenData
             justAte = nbtTagCompound.getBoolean(TAG_JUST_ATE);
         }
 
-        //  Citizen chat options.
+        // A reload replaces the snapshot, including closed interactions and completed quests.
+        citizenChatOptions.clear();
         if (nbtTagCompound.contains(TAG_CHAT_OPTIONS))
         {
             final ListTag handlerTagList = nbtTagCompound.getList(TAG_CHAT_OPTIONS, Tag.TAG_COMPOUND);
@@ -1279,16 +1289,22 @@ public class CitizenData implements ICitizenData
         partner = nbtTagCompound.getInt(TAG_PARTNER);
         this.isWorking = nbtTagCompound.getBoolean(TAG_ACTIVE);
 
+        availableQuests.clear();
+        participatingQuests.clear();
+        finishedQuests.clear();
+        finishedQuestParticipation.clear();
         @NotNull final ListTag availQuestNbt = nbtTagCompound.getList(TAG_AV_QUESTS, TAG_STRING);
         for (int i = 0; i < availQuestNbt.size(); i++)
         {
-            availableQuests.add(new ResourceLocation(availQuestNbt.getString(i)));
+            final ResourceLocation questId = new ResourceLocation(availQuestNbt.getString(i));
+            if (!availableQuests.contains(questId)) availableQuests.add(questId);
         }
 
         @NotNull final ListTag partQuestsNbt = nbtTagCompound.getList(TAG_PART_QUESTS, TAG_STRING);
         for (int i = 0; i < partQuestsNbt.size(); i++)
         {
-            participatingQuests.add(new ResourceLocation(partQuestsNbt.getString(i)));
+            final ResourceLocation questId = new ResourceLocation(partQuestsNbt.getString(i));
+            if (!participatingQuests.contains(questId)) participatingQuests.add(questId);
         }
 
         @NotNull final ListTag finQuestNbt = nbtTagCompound.getList(TAG_FINISHED_AV_QUESTS, TAG_STRING);
@@ -1343,7 +1359,8 @@ public class CitizenData implements ICitizenData
     @Override
     public void update()
     {
-        if (!getEntity().isPresent() || !getEntity().get().isAlive())
+        final AbstractEntityCitizen resident = entity.get();
+        if (resident == null || !resident.isAlive())
         {
             return;
         }
@@ -1354,38 +1371,32 @@ public class CitizenData implements ICitizenData
             inactivityTimer = DISABLED;
         }
 
-        final List<IInteractionResponseHandler> toRemove = new ArrayList<>();
+        if (citizenChatOptions.isEmpty()) return;
+
+        List<IInteractionResponseHandler> toRemove = null;
         for (final IInteractionResponseHandler handler : citizenChatOptions.values())
         {
             try
             {
-                if (!handler.isValid(this))
-                {
-                    toRemove.add(handler);
-                }
+                if (handler.isValid(this)) continue;
             }
             catch (final Exception e)
             {
                 Log.getLogger().warn("Error during validation of handler: " + handler.getInquiry(), e);
-                // If anything goes wrong in checking validity, remove handler.
-                toRemove.add(handler);
             }
+            if (toRemove == null) toRemove = new ArrayList<>();
+            toRemove.add(handler);
         }
 
-        if (!toRemove.isEmpty())
-        {
-            markDirty(20 * 10);
-        }
-
+        if (toRemove == null) return;
+        markDirty(20 * 10);
         for (final IInteractionResponseHandler handler : toRemove)
         {
             citizenChatOptions.remove(handler.getId());
             for (final Component comp : handler.getPossibleResponses())
             {
-                if (citizenChatOptions.containsKey(handler.getResponseResult(comp)))
-                {
-                    citizenChatOptions.get(handler.getResponseResult(comp)).removeParent(handler.getId());
-                }
+                final IInteractionResponseHandler child = citizenChatOptions.get(handler.getResponseResult(comp));
+                if (child != null) child.removeParent(handler.getId());
             }
         }
     }
@@ -1787,7 +1798,7 @@ public class CitizenData implements ICitizenData
     @Override
     public void assignQuest(final IQuestInstance quest)
     {
-        this.availableQuests.add(quest.getId());
+        if (!availableQuests.contains(quest.getId())) availableQuests.add(quest.getId());
     }
 
     @Override
@@ -1808,7 +1819,7 @@ public class CitizenData implements ICitizenData
     @Override
     public void addQuestParticipation(final IQuestInstance quest)
     {
-        this.participatingQuests.add(quest.getId());
+        if (!participatingQuests.contains(quest.getId())) participatingQuests.add(quest.getId());
     }
 
     @Override
@@ -1849,7 +1860,7 @@ public class CitizenData implements ICitizenData
         final IInteractionResponseHandler chatOption = citizenChatOptions.get(key);
         if (chatOption != null)
         {
-            chatOption.onClosed();
+            chatOption.onClosed(sender);
         }
     }
 }
