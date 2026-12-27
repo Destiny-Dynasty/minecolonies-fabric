@@ -1,4 +1,4 @@
-package com.minecolonies.coremod.network;
+package com.ldtteam.structurize.network;
 
 import com.google.common.base.Ticker;
 import com.google.common.cache.Cache;
@@ -19,19 +19,19 @@ public final class PacketFragments
 {
     // ServerboundCustomPayloadPacket allows 32767 bytes including the envelope.
     // Five varints and a flag fit in the 31 bytes of headroom.
-    static final int TO_SERVER = 32 * 1024 - 32;
-    static final int TO_CLIENT = 943718;
+    public static final int TO_SERVER = 32 * 1024 - 32;
+    public static final int TO_CLIENT = 943718;
     private static final int MAX_PARTS = 4096;
-    private static final int MAX_BYTES = 64 * 1024 * 1024;
+    public static final int MAX_BYTES = 64 * 1024 * 1024;
     private final Inbox<Integer> clientbound;
     private final Inbox<Request> serverbound;
 
-    PacketFragments()
+    public PacketFragments()
     {
         this(Ticker.systemTicker(), MAX_BYTES);
     }
 
-    PacketFragments(final Ticker clock, final int budget)
+    public PacketFragments(final Ticker clock, final int budget)
     {
         clientbound = new Inbox<>(clock, budget);
         serverbound = new Inbox<>(clock, budget);
@@ -40,7 +40,7 @@ public final class PacketFragments
     private record Request(UUID sender, int id) { }
 
     /** The legacy cache inspector is used by the client packet integration tests. */
-    Cache<Integer, Map<Integer, byte[]>> clientCache()
+    public Cache<Integer, Map<Integer, byte[]>> clientCache()
     {
         return clientbound.open;
     }
@@ -64,7 +64,7 @@ public final class PacketFragments
     }
 
     /** Used for diagnostics only, outside the packet path. */
-    boolean pending(final int id)
+    public boolean pending(final int id)
     {
         return clientbound.open.getIfPresent(id) != null || serverbound.open.asMap().keySet().stream().anyMatch(key -> key.id == id);
     }
@@ -80,7 +80,7 @@ public final class PacketFragments
         // Normal messages, including empty ones, need no key, monitor or copy.
         if (last && index == 0 && (toServer ? serverbound : clientbound).open.size() == 0)
         {
-            return payload;
+            return payload.length <= (toServer ? serverbound : clientbound).budget ? payload : null;
         }
         return toServer
                  ? serverbound.accept(new Request(sender, id), type, index, last, payload)

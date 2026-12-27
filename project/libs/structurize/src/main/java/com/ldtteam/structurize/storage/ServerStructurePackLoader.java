@@ -1,13 +1,14 @@
 package com.ldtteam.structurize.storage;
 
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import com.ldtteam.structurize.Network;
 import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.network.messages.NotifyClientAboutStructurePacksMessage;
 import com.ldtteam.structurize.network.messages.TransferStructurePackToClient;
 import com.ldtteam.structurize.util.IOPool;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufOutputStream;
-import io.netty.buffer.Unpooled;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -17,12 +18,8 @@ import net.minecraft.server.level.ServerLevel;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Stream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import static com.ldtteam.structurize.api.util.constant.Constants.*;
 
@@ -42,15 +39,17 @@ public class ServerStructurePackLoader
         FINISHED_SYNCING
     }
 
-    /**
-     * Bytebuffers that have to be synced to the client. Each buffer represents one structurepack.
-     */
-    private static ConcurrentLinkedQueue<PackagedPack> messageSendTasks = new ConcurrentLinkedQueue<>();
+    // Accessed only on the logical server. A pack awaiting several clients
+    // is compressed once. Never queue a full ZIP per player and per pack.
+    private static final Map<StructurePackMeta, Set<UUID>> pending = new LinkedHashMap<>();
+    private static final Map<UUID, Integer> remaining = new HashMap<>();
+    private static Future<byte[]> encoding;
+    private static StructurePackMeta current;
 
     /**
      * Map of the client sync requests that have to be handled yet.
      */
-    private static Map<UUID, Map<String, Integer>> clientSyncRequests = new HashMap<>();
+    private static final Map<UUID, Map<String, Integer>> clientSyncRequests = new HashMap<>();
 
     /**
      * Set after the client finished loading the schematics.
@@ -69,6 +68,16 @@ public class ServerStructurePackLoader
         registered = true;
         ServerLifecycleEvents.SERVER_STARTING.register(server -> onServerStarting());
         ServerTickEvents.END_WORLD_TICK.register(ServerStructurePackLoader::onWorldTick);
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> forget(handler.player.getUUID()));
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            if (encoding != null) encoding.cancel(false);
+            current = null;
+            encoding = null;
+            pending.clear();
+            remaining.clear();
+            clientSyncRequests.clear();
+            loadingState = ServerLoadingState.UNINITIALIZED;
+        });
     }
 
     /**
@@ -116,6 +125,7 @@ public class ServerStructurePackLoader
                 // Now we load from the main folder.
                 try
                 {
+                    if (Files.isDirectory(gameFolder.resolve(BLUEPRINT_FOLDER)))
                     try (final Stream<Path> paths = Files.list(gameFolder.resolve(BLUEPRINT_FOLDER)))
                     {
                         paths.forEach(element -> StructurePacks.discoverPackAtPath(element, false, modList, false, LOCAL));
@@ -129,6 +139,7 @@ public class ServerStructurePackLoader
                 // Now we load from the client caches.
                 try
                 {
+                    if (Files.isDirectory(gameFolder.resolve(BLUEPRINT_FOLDER).resolve(CLIENT_FOLDER)))
                     try (final Stream<Path> paths = Files.list(gameFolder.resolve(BLUEPRINT_FOLDER).resolve(CLIENT_FOLDER)))
                     {
                         paths.forEach(element ->
@@ -152,23 +163,15 @@ public class ServerStructurePackLoader
                     Log.getLogger().warn("Failed loading client packs from main folder path: " + gameFolder);
                 }
 
-                Log.getLogger().warn("Finished discovering Server Structure packs");
-
-                for (final StructurePackMeta pack : StructurePacks.getPackMetas())
-                {
-                    if (!pack.isImmutable())
-                    {
-                        // Request to remote schematic server for update if necessary.
-                    }
-                }
-                loadingState = ServerLoadingState.FINISHED_LOADING;
+                Log.getLogger().info("Finished discovering server structure packs");
             }
-            catch (Throwable t)
+            catch (final Exception e)
             {
-                Log.getLogger().error("schematic loading from disk failed, please report this on the mods issue tracker!", t);
+                Log.getLogger().error("Schematic discovery failed", e);
             }
             finally
             {
+                loadingState = ServerLoadingState.FINISHED_LOADING;
                 StructurePacks.setFinishedLoading();
             }
         });
@@ -187,7 +190,7 @@ public class ServerStructurePackLoader
             return;
         }
 
-        if (loadingState == ServerLoadingState.FINISHED_LOADING)
+        if (loadingState == ServerLoadingState.FINISHED_LOADING || loadingState == ServerLoadingState.FINISHED_SYNCING)
         {
             handleClientUpdate(clientStructurePacks, player);
         }
@@ -199,158 +202,100 @@ public class ServerStructurePackLoader
 
     public static void onWorldTick(final ServerLevel level)
     {
-        if (level.getGameTime() % 20 == 0)
+        if (level != level.getServer().overworld()) return;
+        if (loadingState == ServerLoadingState.FINISHED_LOADING && !clientSyncRequests.isEmpty())
         {
-            if (loadingState == ServerLoadingState.FINISHED_LOADING && !clientSyncRequests.isEmpty())
-            {
-                loadingState = ServerLoadingState.FINISHED_SYNCING;
-                for (final Map.Entry<UUID, Map<String, Integer>> entry : clientSyncRequests.entrySet())
-                {
-                    final ServerPlayer player = level.getServer().getPlayerList().getPlayer(entry.getKey());
-                    if (player != null)
-                    {
-                        handleClientUpdate(entry.getValue(), player);
-                    }
-                }
-                clientSyncRequests.clear();
-            }
-
-            if (!messageSendTasks.isEmpty())
-            {
-                final PackagedPack packData = messageSendTasks.poll();
-                final ServerPlayer player = level.getServer().getPlayerList().getPlayer(packData.player);
-                // If the player logged off, we can just skip.
-                if (player != null)
-                {
-                    Network.getNetwork().sendToPlayer(new TransferStructurePackToClient(packData.structurePack, packData.buf, packData.eol), player);
-                }
-            }
-        }
-    }
-
-    /**
-     * Handle the client update for a given player and their packs.
-     * @param clientStructurePacks the client structure packs.
-     * @param player the player.
-     */
-    private static void handleClientUpdate(final Map<String, Integer> clientStructurePacks, final ServerPlayer player)
-    {
-        final UUID uuid = player.getUUID();
-        final Map<String, StructurePackMeta> missingPacks = new HashMap<>();
-        final Map<String, StructurePackMeta> packsToSync = new HashMap<>();
-
-        for (final StructurePackMeta pack : StructurePacks.getPackMetas())
-        {
-            if (!pack.isImmutable())
-            {
-                if (clientStructurePacks.getOrDefault(pack.getName(), -1) != pack.getVersion())
-                {
-                    missingPacks.put(pack.getName(), pack);
-                }
-                else
-                {
-                    packsToSync.put(pack.getName(), pack);
-                }
-            }
-        }
-
-        packsToSync.putAll(missingPacks);
-        Network.getNetwork().sendToPlayer(new NotifyClientAboutStructurePacksMessage(packsToSync), player);
-
-        IOPool.execute(() -> {
-            int index = 1;
-            for (final StructurePackMeta pack : new ArrayList<>(missingPacks.values()))
-            {
-                final ByteBuf outputBuf = zipPack(pack.getPath());
-                if (outputBuf != null)
-                {
-                    messageSendTasks.add(new PackagedPack(pack.getName(), uuid, outputBuf, index == missingPacks.size()));
-                }
-                index++;
-            }
-        });
-    }
-
-    /**
-     * ZIP up the data from the pack path and put it into a bytebuffer.
-     * @param sourcePath the source path.
-     * @return the bytebuffer to serialize it on the network.
-     */
-    private static ByteBuf zipPack(final Path sourcePath)
-    {
-        final ByteBuf buffer = Unpooled.buffer();
-        try (ByteBufOutputStream stream = new ByteBufOutputStream(buffer))
-        {
-            ZipOutputStream zos = new ZipOutputStream(stream);
-            Files.walkFileTree(sourcePath, new SimpleFileVisitor<>()
-            {
-                @Override
-                public FileVisitResult preVisitDirectory(final Path dir, final BasicFileAttributes attrs) throws IOException
-                {
-                    if (!sourcePath.equals(dir))
-                    {
-                        zos.putNextEntry(new ZipEntry(sourcePath.relativize(dir) + File.separator));
-                        zos.closeEntry();
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(final Path file, final BasicFileAttributes attrs) throws IOException
-                {
-                    zos.putNextEntry(new ZipEntry(sourcePath.relativize(file).toString()));
-                    Files.copy(file, zos);
-                    zos.closeEntry();
-                    return FileVisitResult.CONTINUE;
-                }
+            loadingState = ServerLoadingState.FINISHED_SYNCING;
+            final var queued = new HashMap<>(clientSyncRequests);
+            clientSyncRequests.clear();
+            queued.forEach((id, packs) -> {
+                final ServerPlayer player = level.getServer().getPlayerList().getPlayer(id);
+                if (player != null) handleClientUpdate(packs, player);
             });
         }
-        catch (IOException e)
+        if (encoding == null || !encoding.isDone()) return;
+
+        final StructurePackMeta pack = current;
+        final var clients = pending.remove(pack);
+        byte[] data;
+        try
         {
-            Log.getLogger().warn("Unable to ZIP up: " + sourcePath.toString());
-            return null;
+            data = encoding.get();
         }
-        return buffer;
+        catch (final InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            data = new byte[0];
+        }
+        catch (final ExecutionException | CancellationException e)
+        {
+            Log.getLogger().warn("Could not transfer structure pack {}", pack.getName(), e);
+            // Still terminate this transfer so other packs and the UI are not blocked.
+            data = new byte[0];
+        }
+        current = null;
+        encoding = null;
+        startNext();
+        if (clients == null || clients.isEmpty()) return;
+
+        final List<ServerPlayer> more = new ArrayList<>();
+        final List<ServerPlayer> done = new ArrayList<>();
+        for (final UUID id : clients)
+        {
+            final Integer count = remaining.get(id);
+            if (count == null) continue;
+            if (count == 1) remaining.remove(id);
+            else remaining.put(id, count - 1);
+            final ServerPlayer player = level.getServer().getPlayerList().getPlayer(id);
+            if (player != null) (count == 1 ? done : more).add(player);
+        }
+        if (!more.isEmpty()) Network.getNetwork().sendToPlayers(new TransferStructurePackToClient(pack.getName(), data, false), more);
+        if (!done.isEmpty()) Network.getNetwork().sendToPlayers(new TransferStructurePackToClient(pack.getName(), data, true), done);
     }
 
-    /**
-     * Data required to send a structure pack to a client.
-     */
-    private static class PackagedPack
+    private static void forget(final UUID id)
     {
-        /**
-         * The unique name of the structure pack.
-         */
-        private final String structurePack;
-
-        /**
-         * The player UUID to send it to.
-         */
-        private final UUID player;
-
-        /**
-         * The zipped data.
-         */
-        private final ByteBuf buf;
-
-        /**
-         * Is this the EOL package? (true if so).
-         */
-        private final boolean eol;
-
-        /**
-         * Create a new pack.
-         * @param structurePack the name of the pack.
-         * @param player the player to send it to.
-         * @param buf the zipped data.
-         * @param eol last message.
-         */
-        public PackagedPack(final String structurePack, final UUID player, final ByteBuf buf, final boolean eol)
+        clientSyncRequests.remove(id);
+        if (remaining.remove(id) != null)
         {
-            this.structurePack = structurePack;
-            this.player = player;
-            this.buf = buf;
-            this.eol = eol;
+            pending.entrySet().removeIf(entry -> {
+                entry.getValue().remove(id);
+                return entry.getValue().isEmpty() && entry.getKey() != current;
+            });
+        }
+    }
+
+    private static void startNext()
+    {
+        if (encoding == null && !pending.isEmpty())
+        {
+            current = pending.keySet().iterator().next();
+            final Path root = current.getPath();
+            encoding = IOPool.submit(() -> StructurePackArchive.encode(root));
+        }
+    }
+
+    private static void handleClientUpdate(final Map<String, Integer> clientStructurePacks, final ServerPlayer player)
+    {
+        final UUID id = player.getUUID();
+        forget(id);
+        final var offered = new HashMap<String, StructurePackMeta>();
+        int count = 0;
+        for (final StructurePackMeta pack : StructurePacks.getPackMetas())
+        {
+            if (pack.isImmutable()) continue;
+            offered.put(pack.getName(), pack);
+            if (clientStructurePacks.getOrDefault(pack.getName(), -1) != pack.getVersion())
+            {
+                pending.computeIfAbsent(pack, ignored -> new HashSet<>()).add(id);
+                count++;
+            }
+        }
+        Network.getNetwork().sendToPlayer(new NotifyClientAboutStructurePacksMessage(offered), player);
+        if (count > 0)
+        {
+            remaining.put(id, count);
+            startNext();
         }
     }
 }

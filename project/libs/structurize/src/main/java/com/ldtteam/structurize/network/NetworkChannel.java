@@ -1,7 +1,10 @@
 package com.ldtteam.structurize.network;
 
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Collection;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
 import com.google.common.collect.Maps;
 import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.api.util.constant.Constants;
@@ -24,9 +27,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 
-import java.util.Arrays;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -42,13 +43,10 @@ import java.util.function.Function;
  */
 public class NetworkChannel
 {
-    private final String channelName;
     private final Map<Integer, NetworkingMessageEntry<?>> messagesTypes = Maps.newHashMap();
     private final Map<Class<? extends IMessage>, Integer> messageTypeToIdMap = Maps.newHashMap();
-    private final Cache<Integer, Map<Integer, byte[]>> messageCache = CacheBuilder.newBuilder()
-      .expireAfterAccess(1, TimeUnit.MINUTES)
-      .concurrencyLevel(8)
-      .build();
+    private final PacketFragments fragments = new PacketFragments();
+    private final ResourceLocation splitId;
     private final AtomicInteger messageCounter = new AtomicInteger();
     private volatile MinecraftServer server;
     private boolean commonRegistered;
@@ -57,12 +55,14 @@ public class NetworkChannel
 
     public NetworkChannel(final String channelName)
     {
-        this.channelName = channelName;
+        this.splitId = new ResourceLocation(Constants.MOD_ID, channelName + "_split");
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> fragments.disconnect(handler.player.getUUID()));
         ServerLifecycleEvents.SERVER_STARTED.register(startedServer -> this.server = startedServer);
         ServerLifecycleEvents.SERVER_STOPPING.register(stoppingServer -> {
             if (this.server == stoppingServer)
             {
                 this.server = null;
+                fragments.clearServer();
             }
         });
     }
@@ -127,9 +127,12 @@ public class NetworkChannel
         }
         clientReceiverRegistered = true;
 
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> fragments.clearClient());
         ClientPlayNetworking.registerGlobalReceiver(splitChannelId(), (client, handler, buf, responseSender) -> {
             final SplitPacketMessage message = new SplitPacketMessage(buf);
-            client.execute(() -> message.onExecute(new NetworkEvent.Context(null, LogicalSide.SERVER), false));
+            client.execute(() -> {
+                if (client.getConnection() == handler) message.onExecute(new NetworkEvent.Context(null, LogicalSide.SERVER), false);
+            });
         });
     }
 
@@ -143,13 +146,18 @@ public class NetworkChannel
 
         ServerPlayNetworking.registerGlobalReceiver(splitChannelId(), (server, player, handler, buf, responseSender) -> {
             final SplitPacketMessage message = new SplitPacketMessage(buf);
-            server.execute(() -> message.onExecute(new NetworkEvent.Context(player, LogicalSide.CLIENT), true));
+            server.execute(() -> {
+                if (player.connection == handler && !player.isRemoved() && server.getPlayerList().getPlayer(player.getUUID()) == player)
+                {
+                    message.onExecute(new NetworkEvent.Context(player, LogicalSide.CLIENT), true);
+                }
+            });
         });
     }
 
     private ResourceLocation splitChannelId()
     {
-        return new ResourceLocation(Constants.MOD_ID, channelName + "_split");
+        return splitId;
     }
 
     private <MSG extends IMessage> void registerMessage(final int id,
@@ -162,7 +170,7 @@ public class NetworkChannel
 
     public void sendToServer(final IMessage msg)
     {
-        handleSplitting(msg, packet -> {
+        handleSplitting(msg, PacketFragments.TO_SERVER, packet -> {
             final FriendlyByteBuf buffer = PacketByteBufs.create();
             packet.toBytes(buffer);
             ClientPlayNetworking.send(splitChannelId(), buffer);
@@ -171,10 +179,29 @@ public class NetworkChannel
 
     public void sendToPlayer(final IMessage msg, final ServerPlayer player)
     {
-        handleSplitting(msg, packet -> {
-            final FriendlyByteBuf buffer = PacketByteBufs.create();
-            packet.toBytes(buffer);
-            ServerPlayNetworking.send(player, splitChannelId(), buffer);
+        sendToPlayers(msg, List.of(player));
+    }
+
+    /** Split and encode once. Each connection gets a separate reader index. */
+    public void sendToPlayers(final IMessage msg, final Collection<ServerPlayer> players)
+    {
+        if (players.isEmpty()) return;
+        handleSplitting(msg, PacketFragments.TO_CLIENT, packet -> {
+            final FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+            try
+            {
+                packet.toBytes(buf);
+                final byte[] bytes = buf.array();
+                for (final ServerPlayer player : players)
+                {
+                    ServerPlayNetworking.send(player, splitChannelId(),
+                      new FriendlyByteBuf(Unpooled.wrappedBuffer(bytes, buf.arrayOffset() + buf.readerIndex(), buf.readableBytes())));
+                }
+            }
+            finally
+            {
+                buf.release();
+            }
         });
     }
 
@@ -201,7 +228,7 @@ public class NetworkChannel
         final ServerLevel level = currentServer.getLevel(dimension);
         if (level != null)
         {
-            PlayerLookup.world(level).forEach(player -> sendToPlayer(msg, player));
+            sendToPlayers(msg, PlayerLookup.world(level));
         }
     }
 
@@ -210,33 +237,31 @@ public class NetworkChannel
         final MinecraftServer currentServer = this.server;
         if (currentServer != null)
         {
-            PlayerLookup.all(currentServer).forEach(player -> sendToPlayer(msg, player));
+            sendToPlayers(msg, PlayerLookup.all(currentServer));
         }
     }
 
     public void sendToTrackingEntity(final IMessage msg, final Entity entity)
     {
-        PlayerLookup.tracking(entity).forEach(player -> sendToPlayer(msg, player));
+        sendToPlayers(msg, PlayerLookup.tracking(entity));
     }
 
     public void sendToTrackingEntityAndSelf(final IMessage msg, final Entity entity)
     {
-        PlayerLookup.tracking(entity).forEach(player -> sendToPlayer(msg, player));
-        if (entity instanceof ServerPlayer player)
-        {
-            sendToPlayer(msg, player);
-        }
+        final var players = new LinkedHashSet<>(PlayerLookup.tracking(entity));
+        if (entity instanceof ServerPlayer player) players.add(player);
+        sendToPlayers(msg, players);
     }
 
     public void sendToTrackingChunk(final IMessage msg, final LevelChunk chunk)
     {
         if (chunk.getLevel() instanceof ServerLevel level)
         {
-            PlayerLookup.tracking(level, chunk.getPos()).forEach(player -> sendToPlayer(msg, player));
+            sendToPlayers(msg, PlayerLookup.tracking(level, chunk.getPos()));
         }
     }
 
-    private void handleSplitting(final IMessage msg, final Consumer<IMessage> splitMessageConsumer)
+    private void handleSplitting(final IMessage msg, final int limit, final Consumer<IMessage> splitMessageConsumer)
     {
         final int messageId = this.messageTypeToIdMap.getOrDefault(msg.getClass(), -1);
         if (messageId == -1)
@@ -245,39 +270,34 @@ public class NetworkChannel
         }
 
         final ByteBuf buffer = Unpooled.buffer();
-        final FriendlyByteBuf innerFriendlyByteBuf = new FriendlyByteBuf(buffer);
-        msg.toBytes(innerFriendlyByteBuf);
-        final byte[] data = new byte[buffer.readableBytes()];
-        buffer.getBytes(buffer.readerIndex(), data);
-        buffer.release();
-
-        final int maxPacketSize = msg.getExecutionSide() == LogicalSide.SERVER ? 30000 : 943718;
-        int currentIndex = 0;
-        int packetIndex = 0;
-        final int communicationId = messageCounter.getAndIncrement();
-
-        // Empty payloads still need a terminator packet so the receiver can
-        // reconstruct and invoke the message constructor.
-        do
+        try
         {
-            this.getMessagesTypes().get(messageId).onSplitting(packetIndex);
-            final int extra = Math.min(maxPacketSize, data.length - currentIndex);
-            final byte[] subPacketData = Arrays.copyOfRange(data, currentIndex, currentIndex + extra);
-            final SplitPacketMessage splitPacketMessage = new SplitPacketMessage(
-              communicationId,
-              packetIndex++,
-              currentIndex + extra >= data.length,
-              messageId,
-              subPacketData);
-            splitMessageConsumer.accept(splitPacketMessage);
-            currentIndex += extra;
+            msg.toBytes(new FriendlyByteBuf(buffer));
+            final int communicationId = messageCounter.getAndIncrement();
+            int index = 0;
+            do
+            {
+                getMessagesTypes().get(messageId).onSplitting(index);
+                final byte[] bytes = new byte[Math.min(limit, buffer.readableBytes())];
+                buffer.readBytes(bytes);
+                splitMessageConsumer.accept(new SplitPacketMessage(communicationId, index++, !buffer.isReadable(), messageId, bytes));
+            }
+            while (buffer.isReadable());
         }
-        while (currentIndex < data.length);
+        finally
+        {
+            buffer.release();
+        }
+    }
+
+    public PacketFragments fragments()
+    {
+        return fragments;
     }
 
     public Cache<Integer, Map<Integer, byte[]>> getMessageCache()
     {
-        return messageCache;
+        return fragments.clientCache();
     }
 
     public Map<Integer, NetworkingMessageEntry<?>> getMessagesTypes()

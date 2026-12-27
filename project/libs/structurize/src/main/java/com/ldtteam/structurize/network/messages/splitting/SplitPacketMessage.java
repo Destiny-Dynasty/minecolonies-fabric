@@ -1,7 +1,5 @@
 package com.ldtteam.structurize.network.messages.splitting;
 
-import com.google.common.collect.Maps;
-import com.google.common.primitives.Bytes;
 import com.ldtteam.structurize.Network;
 import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.network.NetworkChannel;
@@ -13,8 +11,6 @@ import com.ldtteam.structurize.network.LogicalSide;
 import com.ldtteam.structurize.network.NetworkEvent;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Map;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Represents a class that wrappers other messages in byte form and is used to split the wrapped messages data into several chunks.
@@ -87,50 +83,32 @@ public class SplitPacketMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
+        final NetworkChannel channel = Network.getNetwork();
+        final var entry = channel.getMessagesTypes().get(innerMessageId);
+        if (entry == null) return;
+        final LogicalSide origin = ctxIn.getDirection().getOriginationSide();
+        final boolean toServer = origin == LogicalSide.CLIENT;
+        if (isLogicalServer != toServer || toServer && ctxIn.getSender() == null) return;
+        final byte[] packetData = channel.fragments().accept(toServer, toServer ? ctxIn.getSender().getUUID() : null,
+          communicationId, innerMessageId, packetIndex, terminator, payload);
+        if (packetData == null) return;
+
+        final ByteBuf buffer = Unpooled.wrappedBuffer(packetData);
+        final IMessage message;
         try
         {
-            //Sync on the message cache since this is still on the Netty thread.
-            synchronized (Network.getNetwork().getMessageCache())
-            {
-                Network.getNetwork().getMessageCache().get(this.communicationId, Maps::newConcurrentMap).put(this.packetIndex, this.payload);
-            }
-
-            if (!this.terminator)
-            {
-                //We are not the last message stop executing.
-                return;
-            }
-
-            //No need to sync again, since we are now the last packet to arrive.
-            //All data gets sorted and appended.
-            final byte[] packetData = Network.getNetwork().getMessageCache().get(this.communicationId, Maps::newConcurrentMap).entrySet()
-                                        .stream()
-                                        .sorted(Map.Entry.comparingByKey())
-                                        .map(Map.Entry::getValue)
-                                        .reduce(new byte[0], Bytes::concat);
-
-            //Grab the entry from the inner message id.
-            final NetworkChannel.NetworkingMessageEntry<?> messageEntry = Network.getNetwork().getMessagesTypes().get(this.innerMessageId);
-
-            //Create a new buffer that reads from the packet data and then deserialize the inner message.
-            final ByteBuf buffer = Unpooled.wrappedBuffer(packetData);
-            //Create a message.
-            final IMessage message = messageEntry.getCreator().apply(new FriendlyByteBuf(buffer));
-            buffer.release();
-
-            //Execute the message.
-            final LogicalSide packetOrigin = ctxIn.getDirection().getOriginationSide();
-            if (message.getExecutionSide() != null && packetOrigin.equals(message.getExecutionSide()))
-            {
-                Log.getLogger().warn("Receving {} at wrong side!", message.getClass().getName());
-                return;
-            }
-            // boolean param MUST equals true if packet arrived at logical server
-            ctxIn.enqueueWork(() -> message.onExecute(ctxIn, packetOrigin.equals(LogicalSide.CLIENT)));
+            message = entry.getCreator().apply(new FriendlyByteBuf(buffer));
         }
-        catch (ExecutionException e)
+        catch (final RuntimeException e)
         {
-            Log.getLogger().error("Failed to handle split packet.", e);
+            Log.getLogger().warn("Could not decode structure message {}", innerMessageId, e);
+            return;
         }
+        finally
+        {
+            buffer.release();
+        }
+        if (origin == message.getExecutionSide()) return;
+        ctxIn.enqueueWork(() -> message.onExecute(ctxIn, toServer));
     }
 }

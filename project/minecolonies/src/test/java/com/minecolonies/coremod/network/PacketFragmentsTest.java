@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.network;
 
+import com.ldtteam.structurize.network.PacketFragments;
 import com.google.common.base.Ticker;
 import org.junit.jupiter.api.Test;
 
@@ -75,6 +76,7 @@ class PacketFragmentsTest
         {
             @Override public long read() { return time[0]; }
         }, 16 * 1024);
+        assertNull(limited.accept(true, ALICE, 2, 3, 0, true, new byte[16 * 1024 + 1]));
         limited.accept(true, ALICE, 1, 3, 0, false, new byte[20]);
         assertTrue(limited.pending(1));
         time[0] = TimeUnit.SECONDS.toNanos(61);

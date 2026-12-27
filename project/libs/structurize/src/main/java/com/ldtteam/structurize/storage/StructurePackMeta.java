@@ -199,14 +199,11 @@ public class StructurePackMeta
      */
     public String getSubPath(final Path subPath)
     {
-        if (rootPath.toString().contains("\\"))
+        if (subPath.getFileSystem() == rootPath.getFileSystem() && subPath.startsWith(rootPath))
         {
-            return subPath.toString().replace(rootPath + "\\", "");
+            return rootPath.relativize(subPath).toString();
         }
-        else
-        {
-            return subPath.toString().replace(rootPath + "/", "");
-        }
+        return subPath.toString();
     }
 
     /**

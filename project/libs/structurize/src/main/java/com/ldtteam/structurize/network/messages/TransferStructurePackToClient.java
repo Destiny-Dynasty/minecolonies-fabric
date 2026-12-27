@@ -2,7 +2,6 @@ package com.ldtteam.structurize.network.messages;
 
 import com.ldtteam.structurize.storage.ClientStructurePackLoader;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
 import com.ldtteam.structurize.network.LogicalSide;
 import com.ldtteam.structurize.network.NetworkEvent;
@@ -16,7 +15,7 @@ public class TransferStructurePackToClient implements IMessage
     /**
      * Payload of the message (to transfer to client).
      */
-    private final ByteBuf payload;
+    private final byte[] payload;
 
     /**
      * The name of the structure pack.
@@ -35,7 +34,7 @@ public class TransferStructurePackToClient implements IMessage
     {
         this.packname = buf.readUtf(32767);
         this.eol = buf.readBoolean();
-        this.payload = Unpooled.wrappedBuffer(buf.readByteArray());
+        this.payload = buf.readByteArray();
     }
 
     /**
@@ -47,6 +46,20 @@ public class TransferStructurePackToClient implements IMessage
     public TransferStructurePackToClient(final String packName, final ByteBuf payload, final boolean eol)
     {
         this.packname = packName;
+        this.eol = eol;
+        try
+        {
+            this.payload = io.netty.buffer.ByteBufUtil.getBytes(payload);
+        }
+        finally
+        {
+            payload.release();
+        }
+    }
+
+    public TransferStructurePackToClient(final String packName, final byte[] payload, final boolean eol)
+    {
+        this.packname = packName;
         this.payload = payload;
         this.eol = eol;
     }
@@ -56,8 +69,7 @@ public class TransferStructurePackToClient implements IMessage
     {
         buf.writeUtf(this.packname);
         buf.writeBoolean(this.eol);
-        buf.writeByteArray(this.payload.array());
-        this.payload.release();
+        buf.writeByteArray(payload);
     }
 
     @Nullable

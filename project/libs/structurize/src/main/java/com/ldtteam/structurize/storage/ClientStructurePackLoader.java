@@ -1,5 +1,8 @@
 package com.ldtteam.structurize.storage;
 
+import io.netty.buffer.ByteBufUtil;
+import java.util.HashMap;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.ldtteam.structurize.Network;
@@ -10,9 +13,7 @@ import com.ldtteam.structurize.network.messages.NotifyServerAboutStructurePacksM
 import com.ldtteam.structurize.network.messages.SyncSettingsToServer;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
 import com.ldtteam.structurize.util.IOPool;
-import com.ldtteam.structurize.util.JavaUtils;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufInputStream;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -22,14 +23,12 @@ import net.minecraft.network.chat.Component;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 import static com.ldtteam.structurize.api.util.constant.Constants.*;
 
@@ -55,6 +54,10 @@ public class ClientStructurePackLoader
     public static volatile ClientLoadingState loadingState = ClientLoadingState.LOADING;
 
     private static boolean registered;
+    private static final Map<String, Integer> expected = new HashMap<>();
+    private static final List<StructurePackArchive> mounted = new ArrayList<>();
+    private static volatile long session;
+    private static volatile List<String> installedMods = List.of();
 
     /** Registers the client tick hook used for pack synchronization. */
     public static synchronized void register()
@@ -65,6 +68,7 @@ public class ClientStructurePackLoader
         }
         registered = true;
         ClientTickEvents.END_CLIENT_TICK.register(client -> onWorldTick());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> releasePacks());
     }
 
     /**
@@ -91,6 +95,9 @@ public class ClientStructurePackLoader
         }
 
         final Path gameFolder = Minecraft.getInstance().gameDirectory.toPath();
+        final String playerName = Minecraft.getInstance().getUser().getName();
+        final long request = session;
+        installedMods = List.copyOf(modList);
 
         IOPool.execute(() ->
         {
@@ -121,7 +128,7 @@ public class ClientStructurePackLoader
                     Files.createDirectory(outputPath);
                 }
 
-                final Path clientPackPath = outputPath.resolve(Minecraft.getInstance().getUser().getName().toLowerCase(Locale.US));
+                final Path clientPackPath = outputPath.resolve(playerName.toLowerCase(Locale.US));
                 if (!Files.exists(clientPackPath))
                 {
                     Files.createDirectory(clientPackPath);
@@ -131,12 +138,12 @@ public class ClientStructurePackLoader
                     jsonObject.addProperty("pack-format", 1);
                     jsonObject.addProperty("desc", "This is your local Structurepack. This is where all your scans go.");
                     final JsonArray authorArray = new JsonArray();
-                    authorArray.add(Minecraft.getInstance().getUser().getName());
+                    authorArray.add(playerName);
                     jsonObject.add("authors", authorArray);
                     final JsonArray modsArray = new JsonArray();
                     modsArray.add(Constants.MOD_ID);
                     jsonObject.add("mods", modsArray);
-                    jsonObject.addProperty("name", Minecraft.getInstance().getUser().getName());
+                    jsonObject.addProperty("name", playerName);
                     jsonObject.addProperty("icon",  "");
 
                     Files.write(clientPackPath.resolve("pack.json"), jsonObject.toString().getBytes());
@@ -152,24 +159,28 @@ public class ClientStructurePackLoader
                 Log.getLogger().warn("Failed loading packs from main folder path: " + gameFolder.toString());
             }
 
-            Log.getLogger().warn("Finished discovering Client Structure packs");
+            Log.getLogger().info("Finished discovering client structure packs");
 
-            loadingState = ClientLoadingState.FINISHED_LOADING;
+            if (request == session)
+            {
+                loadingState = ClientLoadingState.FINISHED_LOADING;
+                StructurePacks.setFinishedLoading();
+            }
         });
     }
 
     public static void onWorldTick()
     {
-        if (Minecraft.getInstance().level != null && Minecraft.getInstance().level.getGameTime() % 20 == 0 && loadingState == ClientLoadingState.FINISHED_LOADING)
+        final var client = Minecraft.getInstance();
+        if (loadingState == ClientLoadingState.FINISHED_LOADING && client.level != null && client.getConnection() != null)
         {
             loadingState = ClientLoadingState.SYNCING;
             Network.getNetwork().sendToServer(new NotifyServerAboutStructurePacksMessage(StructurePacks.getPackMetas()));
         }
-        else if (Minecraft.getInstance().level == null && (loadingState == ClientLoadingState.SYNCING || loadingState == ClientLoadingState.FINISHED_SYNCING))
+        else if (client.level == null && client.getConnection() == null
+            && (loadingState == ClientLoadingState.SYNCING || loadingState == ClientLoadingState.FINISHED_SYNCING))
         {
-            Log.getLogger().warn("Client logged off. Resetting Pack Meta and Reloading State");
-            loadingState = ClientLoadingState.LOADING;
-            StructurePacks.clearPacks();
+            releasePacks();
             RenderingCache.clear();
             onClientLoading();
         }
@@ -180,139 +191,115 @@ public class ClientStructurePackLoader
      *
      * @param serverStructurePacks the server structure packs.
      */
-    public static void onServerSyncAttempt(final Map<String, Integer> serverStructurePacks)
+    public static synchronized void onServerSyncAttempt(final Map<String, Integer> serverStructurePacks)
     {
         Network.getNetwork().sendToServer(new SyncSettingsToServer());
-
-        if (serverStructurePacks.isEmpty())
+        final var player = Minecraft.getInstance().player;
+        if (player != null && serverStructurePacks.containsKey(player.getGameProfile().getName()))
         {
-            // Most likely single player. Skip.
-            loadingState = ClientLoadingState.FINISHED_SYNCING;
-            StructurePacks.setFinishedLoading();
-            if (StructurePacks.selectedPack == null && !StructurePacks.getPackMetas().isEmpty())
-            {
-                StructurePacks.selectedPack = StructurePacks.getPackMetas().iterator().next();
-            }
-            return;
-        }
-        
-        if (serverStructurePacks.containsKey(Minecraft.getInstance().player.getGameProfile().getName()))
-        {
-            Minecraft.getInstance().player.sendSystemMessage(Component.translatable("structurize.pack.equaluser.error"));
+            player.sendSystemMessage(Component.translatable("structurize.pack.equaluser.error"));
         }
 
-        boolean needsChanges = false;
-        for (final StructurePackMeta pack : StructurePacks.getPackMetas())
+        expected.clear();
+        for (final StructurePackMeta local : StructurePacks.getPackMetas())
         {
-            if (!pack.isImmutable())
+            if (!local.isImmutable() && !serverStructurePacks.containsKey(local.getName())
+                && !Structurize.getConfig().getServer().allowPlayerSchematics.get())
             {
-                final int version = serverStructurePacks.getOrDefault(pack.getName(), -1);
-                if (version == -1)
-                {
-                    if (!Structurize.getConfig().getServer().allowPlayerSchematics.get())
-                    {
-                        // Don't have this pack on the server, disable.
-                        StructurePacks.disablePack(pack.getName());
-                    }
-                }
-                else if (version != pack.getVersion())
-                {
-                    // Version on the client is outdated. Set that we got pending changes.
-                    StructurePacks.disablePack(pack.getName());
-                    needsChanges = true;
-                }
+                StructurePacks.disablePack(local.getName());
             }
         }
-
-        for (final String packKey : serverStructurePacks.keySet())
-        {
-            if (!StructurePacks.hasPack(packKey))
+        serverStructurePacks.forEach((name, version) -> {
+            final StructurePackMeta local = StructurePacks.getStructurePack(name);
+            if (local == null || local.isImmutable() || local.getVersion() != version)
             {
-                needsChanges = true;
-                break;
+                expected.put(name, version);
             }
+        });
+        if (expected.isEmpty()) finishSync();
+    }
+
+    private static void finishSync()
+    {
+        expected.clear();
+        if (StructurePacks.selectedPack == null)
+        {
+            StructurePacks.selectedPack = StructurePacks.getPackMetas().stream().findFirst().orElse(null);
         }
+        loadingState = ClientLoadingState.FINISHED_SYNCING;
+        StructurePacks.setFinishedLoading();
+    }
 
-        if (!needsChanges)
+    private static synchronized void releasePacks()
+    {
+        ++session;
+        expected.clear();
+        loadingState = ClientLoadingState.LOADING;
+        StructurePacks.clearPacks();
+        for (final var archive : mounted) close(archive);
+        mounted.clear();
+    }
+
+    private static void close(final StructurePackArchive archive)
+    {
+        try
         {
-            // No new packs have be synced and no updated packs have to be synced.
-            loadingState = ClientLoadingState.FINISHED_SYNCING;
-            if (StructurePacks.selectedPack == null && !StructurePacks.getPackMetas().isEmpty())
-            {
-                StructurePacks.selectedPack = StructurePacks.getPackMetas().iterator().next();
-            }
-            StructurePacks.setFinishedLoading();
+            archive.close();
+        }
+        catch (final IOException e)
+        {
+            Log.getLogger().warn("Cannot close temporary server structure pack", e);
         }
     }
 
-    /**
-     * On reception of a new structure pack.
-     *
-     * @param packName the name of the structure pack.
-     * @param payload the payload of the pack.
-     * @param eol if last sync.
-     */
-    public static void onStructurePackTransfer(final String packName, final ByteBuf payload, final boolean eol)
+    public static void onStructurePackTransfer(final String name, final ByteBuf payload, final boolean last)
     {
-        Log.getLogger().warn("Received Structure pack from the Server: " + packName);
-        IOPool.execute(() ->
+        try
         {
-            final StructurePackMeta pack = StructurePacks.disablePack(packName);
-            if (pack != null && !pack.isImmutable() && !JavaUtils.deleteDirectory(pack.getPath()))
-            {
-                Log.getLogger().warn("Error trying to delete pack: ");
-            }
-
-            try (ZipInputStream zis = new ZipInputStream(new ByteBufInputStream(payload)))
-            {
-                ZipEntry zipEntry = zis.getNextEntry();
-                final Path structureFolder = Minecraft.getInstance().gameDirectory.toPath().resolve(BLUEPRINT_FOLDER);
-                JavaUtils.deleteDirectory(structureFolder.resolve(packName));
-                final Path rootPath = Files.createDirectory(structureFolder.resolve(packName));
-
-                while (zipEntry != null)
-                {
-                    boolean isDirectory = zipEntry.isDirectory();
-                    Path newPath = zipSlipProtect(zipEntry, rootPath);
-
-                    if (isDirectory)
-                    {
-                        Files.createDirectories(newPath);
-                    }
-                    else
-                    {
-                        if (newPath.getParent() != null)
-                        {
-                            if (Files.notExists(newPath.getParent()))
-                            {
-                                Files.createDirectories(newPath.getParent());
-                            }
-                        }
-
-                        Files.copy(zis, newPath, StandardCopyOption.REPLACE_EXISTING);
-                    }
-
-                    zipEntry = zis.getNextEntry();
-                }
-                zis.closeEntry();
-
-                final List<String> modList = new ArrayList<>();
-                FabricLoader.getInstance().getAllMods().forEach(mod -> modList.add(mod.getMetadata().getId()));
-
-                // now load what we unzipped.
-                StructurePacks.discoverPackAtPath(rootPath, true, modList, false, LOCAL);
-            }
-            catch (final IOException ex)
-            {
-                Log.getLogger().error("Unable to read datapack from zip", ex);
-            }
-
+            onStructurePackTransfer(name, ByteBufUtil.getBytes(payload), last);
+        }
+        finally
+        {
             payload.release();
-            if (eol)
+        }
+    }
+
+    public static synchronized void onStructurePackTransfer(final String name, final byte[] payload, final boolean last)
+    {
+        final Integer version = expected.remove(name);
+        if (version == null) return;
+        final long request = session;
+        IOPool.execute(() -> {
+            if (request != session) return;
+            StructurePackArchive archive = null;
+            try
             {
-                loadingState = ClientLoadingState.FINISHED_SYNCING;
-                StructurePacks.setFinishedLoading();
-                StructurePacks.selectedPack = StructurePacks.getPackMetas().iterator().next();
+                archive = StructurePackArchive.open(payload);
+                final StructurePackMeta pack = StructurePacks.readPack(archive.root(), true, installedMods, LOCAL);
+                if (pack == null || !name.equals(pack.getName()) || version != pack.getVersion())
+                {
+                    throw new IOException("The structure pack does not match the server manifest");
+                }
+                synchronized (ClientStructurePackLoader.class)
+                {
+                    if (request != session) return;
+                    StructurePacks.registerPack(pack);
+                    mounted.add(archive);
+                    archive = null;
+                }
+            }
+            catch (final IOException | RuntimeException e)
+            {
+                Log.getLogger().warn("Cannot load server structure pack {}", name, e);
+            }
+            finally
+            {
+                if (archive != null) close(archive);
+                // Transfers and local discovery share a single ordered IO queue.
+                synchronized (ClientStructurePackLoader.class)
+                {
+                    if (request == session && last) finishSync();
+                }
             }
         });
     }

@@ -20,7 +20,7 @@ public class BlueprintSyncMessage implements IMessage
      */
     public final BuildToolPlacementMessage.HandlerType type;
     public final String handlerId;
-    public       String structurePackId;
+    public final String structurePackId;
     public final String blueprintPath;
     public final BlockPos pos;
     public final Rotation rotation;
@@ -94,6 +94,6 @@ public class BlueprintSyncMessage implements IMessage
     @Override
     public void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer)
     {
-        BlueprintPlacementHandling.handlePlacement(this, ctxIn.getSender());
+        if (isLogicalServer) BlueprintPlacementHandling.handlePlacement(this, ctxIn.getSender());
     }
 }

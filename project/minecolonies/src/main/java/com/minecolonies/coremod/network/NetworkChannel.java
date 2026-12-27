@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.network;
 
+import com.ldtteam.structurize.network.PacketFragments;
 import com.google.common.cache.Cache;
 import com.google.common.collect.Maps;
 import com.minecolonies.api.network.IMessage;

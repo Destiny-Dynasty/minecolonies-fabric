@@ -59,7 +59,7 @@ public class StructurePacks
     /**
      * Selected pack on the client.
      */
-    public static StructurePackMeta selectedPack;
+    public static volatile StructurePackMeta selectedPack;
 
     /**
      * Blocks the current thread until loading has finished
@@ -103,12 +103,9 @@ public class StructurePacks
     @Nullable
     public static StructurePackMeta getStructurePack(final String key)
     {
-        if (packMetas.containsKey(key))
-        {
-            return packMetas.get(key);
-        }
-
-        return clientPackMetas.get(key);
+        if (key == null || key.isEmpty()) return null;
+        final var pack = packMetas.get(key);
+        return pack == null ? clientPackMetas.get(key) : pack;
     }
 
     /**
@@ -116,6 +113,7 @@ public class StructurePacks
      */
     public static void clearPacks()
     {
+        selectedPack = null;
         packMetas.clear();
         clientPackMetas.clear();
     }
@@ -126,7 +124,9 @@ public class StructurePacks
      */
     public static StructurePackMeta disablePack(final String name)
     {
-        return packMetas.remove(name);
+        final var pack = packMetas.remove(name);
+        if (pack != null && selectedPack == pack) selectedPack = null;
+        return pack;
     }
 
     /**
@@ -652,49 +652,47 @@ public class StructurePacks
      */
     public static void discoverPackAtPath(final Path element, final boolean immutable, final List<String> modList, final boolean clientPack, final String owner)
     {
-        final Path packJsonPath = element.resolve("pack.json");
-        if (Files.exists(packJsonPath))
+        final StructurePackMeta pack = readPack(element, immutable, modList, owner);
+        if (pack == null) return;
+        if (clientPack) clientPackMetas.put(pack.getName(), pack);
+        else registerPack(pack);
+        Log.getLogger().info("Registered structure pack: {}", pack.getName());
+    }
+
+    static void registerPack(final StructurePackMeta pack)
+    {
+        final var previous = packMetas.put(pack.getName(), pack);
+        if (previous != null && selectedPack == previous) selectedPack = pack;
+    }
+
+    @Nullable
+    static StructurePackMeta readPack(final Path element, final boolean immutable, final List<String> modList, final String owner)
+    {
+        final Path metadata = element.resolve("pack.json");
+        if (!Files.isRegularFile(metadata)) return null;
+        try (final JsonReader reader = new JsonReader(Files.newBufferedReader(metadata)))
         {
-            try
+            final var pack = new StructurePackMeta(Streams.parse(reader).getAsJsonObject(), element, owner);
+            if (pack.getPackFormat() != PACK_FORMAT)
             {
-                try (final JsonReader reader = new JsonReader(Files.newBufferedReader(packJsonPath));)
+                Log.getLogger().warn("Unsupported structure pack format for {}", pack.getName());
+                return null;
+            }
+            for (final String mod : pack.getModList())
+            {
+                if (!modList.contains(mod))
                 {
-                    final StructurePackMeta pack = new StructurePackMeta(Streams.parse(reader).getAsJsonObject(), element, owner);
-                    if (pack.getPackFormat() == PACK_FORMAT)
-                    {
-                        pack.setImmutable(immutable);
-                        for (final String modId : pack.getModList())
-                        {
-                            if (!modList.contains(modId))
-                            {
-                                Log.getLogger().warn("Missing Mod: " + modId + " for Pack: " + pack.getName());
-                                return;
-                            }
-                        }
-                        if (clientPack)
-                        {
-                            clientPackMetas.put(pack.getName(), pack);
-                        }
-                        else
-                        {
-                            packMetas.put(pack.getName(), pack);
-                        }
-                        Log.getLogger().info("Registered structure pack: " + pack.getName());
-                    }
-                    else
-                    {
-                        Log.getLogger().warn("Wrong Pack Format: " + pack.getName());
-                    }
-                }
-                catch (final IOException ex)
-                {
-                    Log.getLogger().warn("Error Reading pack: ", ex);
+                    Log.getLogger().warn("Missing mod {} for structure pack {}", mod, pack.getName());
+                    return null;
                 }
             }
-            catch (final Exception ex)
-            {
-                Log.getLogger().warn("Error Reading Json: " + element, ex);
-            }
+            pack.setImmutable(immutable);
+            return pack;
+        }
+        catch (final IOException | RuntimeException e)
+        {
+            Log.getLogger().warn("Error reading structure pack {}", metadata, e);
+            return null;
         }
     }
 
