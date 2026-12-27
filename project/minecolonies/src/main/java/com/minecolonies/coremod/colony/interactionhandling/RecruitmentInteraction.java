@@ -125,7 +125,8 @@ public class RecruitmentInteraction extends ServerCitizenInteraction
     @OnlyIn(Dist.CLIENT)
     public boolean onClientResponseTriggered(final int responseId, final Player player, final ICitizenDataView data, final BOWindow window)
     {
-        final Component response = getPossibleResponses().get(responseId);
+        final Component response = responseAt(responseId);
+        if (response == null) return false;
         // Validate recruitment before returning true
         if (response.equals(recruitAnswer.getA()) && data instanceof IVisitorViewData)
         {
@@ -145,7 +146,8 @@ public class RecruitmentInteraction extends ServerCitizenInteraction
     @Override
     public void onServerResponseTriggered(final int responseId, final Player player, final ICitizenData data)
     {
-        final Component response = getPossibleResponses().get(responseId);
+        final Component response = responseAt(responseId);
+        if (response == null) return;
         if (response.equals(recruitAnswer.getA()) && data instanceof IVisitorData)
         {
             IColony colony = data.getColony();

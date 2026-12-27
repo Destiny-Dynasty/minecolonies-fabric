@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.interactionhandling;
 
+import java.util.List;
+import org.jetbrains.annotations.Nullable;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.ICitizen;
 import com.minecolonies.api.colony.ICitizenData;
@@ -44,7 +46,7 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
     /**
      * At which world tick this should be displayed again.
      */
-    private int displayAtWorldTick = 0;
+    private long displayAtWorldTick;
 
     /**
      * Validator to test for this.
@@ -98,7 +100,7 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
     @Override
     public boolean isVisible(final Level world)
     {
-        return displayAtWorldTick == 0 || displayAtWorldTick < world.getGameTime();
+        return displayAtWorldTick == 0 || world != null && displayAtWorldTick < world.getGameTime();
     }
 
     @Override
@@ -127,11 +129,18 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
         this.parents.remove(oldParent);
     }
 
+    @Nullable
+    protected final Component responseAt(final int index)
+    {
+        final List<Component> options = getPossibleResponses();
+        return index >= 0 && index < options.size() ? options.get(index) : null;
+    }
+
     @Override
     public void onServerResponseTriggered(final int responseId, final Player player, final ICitizenData data)
     {
-        final Component response = getPossibleResponses().get(responseId);
-        tryHandleIgnoreResponse(response, player);
+        final Component response = responseAt(responseId);
+        if (response != null) tryHandleIgnoreResponse(response, player);
     }
 
     /**
@@ -145,11 +154,11 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
         {
             if (((TranslatableContents) response.getContents()).getKey().equals(INTERACTION_R_REMIND))
             {
-                displayAtWorldTick = (int) (player.level().getGameTime() + (TICKS_SECOND * 60 * 10));
+                displayAtWorldTick = player.level().getGameTime() + TICKS_SECOND * 60L * 10;
             }
             else if (((TranslatableContents) response.getContents()).getKey().equals(INTERACTION_R_IGNORE))
             {
-                displayAtWorldTick = (int) (player.level().getGameTime() + (TICKS_SECOND * 60 * 20));
+                displayAtWorldTick = player.level().getGameTime() + TICKS_SECOND * 60L * 20;
             }
         }
     }
@@ -158,15 +167,16 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
     @OnlyIn(Dist.CLIENT)
     public boolean onClientResponseTriggered(final int responseId, final Player player, final ICitizenDataView data, final BOWindow window)
     {
-        final Component response = getPossibleResponses().get(responseId);
+        final Component response = responseAt(responseId);
+        if (response == null) return false;
         tryHandleIgnoreResponse(response, player);
-        if (((TranslatableContents) getPossibleResponses().get(responseId).getContents()).getKey().equals("com.minecolonies.coremod.gui.chat.skipchitchat"))
+        if (response.getContents() instanceof TranslatableContents translated && translated.getKey().equals(StandardInteraction.INTERACTION_R_SKIP))
         {
             final MainWindowCitizen windowCitizen = new MainWindowCitizen(data);
             windowCitizen.open();
         }
 
-        Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), this.getInquiry(), responseId));
+        Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), getId(), responseId));
         return true;
     }
 
@@ -174,7 +184,7 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
     public CompoundTag serializeNBT()
     {
         final CompoundTag compoundNBT = super.serializeNBT();
-        compoundNBT.putInt(TAG_DELAY, displayAtWorldTick);
+        compoundNBT.putLong(TAG_DELAY, displayAtWorldTick);
         final ListTag list = new ListTag();
         for (final Component element : parents)
         {
@@ -191,12 +201,13 @@ public abstract class ServerCitizenInteraction extends AbstractInteractionRespon
     public void deserializeNBT(@NotNull final CompoundTag compoundNBT)
     {
         super.deserializeNBT(compoundNBT);
-        this.displayAtWorldTick = compoundNBT.getInt(TAG_DELAY);
+        this.displayAtWorldTick = compoundNBT.getLong(TAG_DELAY);
         this.parents.clear();
         final ListTag list = compoundNBT.getList(TAG_PARENTS, Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++)
         {
-            this.parents.add(Component.Serializer.fromJson(compoundNBT.getString(TAG_PARENT)));
+            final Component parent = Component.Serializer.fromJson(list.getCompound(i).getString(TAG_PARENT));
+            if (parent != null) parents.add(parent);
         }
         this.validatorId = Component.Serializer.fromJson(compoundNBT.getString(TAG_VALIDATOR_ID));
         loadValidator();

@@ -31,7 +31,9 @@ public abstract class AbstractInteractionResponseHandler implements IInteraction
     /**
      * The map of response options of the player, to new inquires of the interacting entity.
      */
-    private Map<Component, Component> responses = new LinkedHashMap<>();
+    private final Map<Component, Component> responses = new LinkedHashMap<>();
+    private List<Component> responseOrder;
+    private static final ChatPriority[] PRIORITIES = ChatPriority.values();
 
     /**
      * If the interaction is a primary (true) or secondary (false) interaction.
@@ -91,7 +93,8 @@ public abstract class AbstractInteractionResponseHandler implements IInteraction
     @Override
     public List<Component> getPossibleResponses()
     {
-        return ImmutableList.copyOf(responses.keySet());
+        if (responseOrder == null) responseOrder = ImmutableList.copyOf(responses.keySet());
+        return responseOrder;
     }
 
     /**
@@ -125,14 +128,18 @@ public abstract class AbstractInteractionResponseHandler implements IInteraction
     public void deserializeNBT(@NotNull final CompoundTag compoundNBT)
     {
         this.inquiry = Component.Serializer.fromJson(compoundNBT.getString(TAG_INQUIRY));
+        responses.clear();
+        responseOrder = null;
         final ListTag list = compoundNBT.getList(TAG_RESPONSES, Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++)
         {
             final CompoundTag nbt = list.getCompound(i);
-            this.responses.put(Component.Serializer.fromJson(nbt.getString(TAG_RESPONSE)), Component.Serializer.fromJson(nbt.getString(TAG_NEXT_INQUIRY)));
+            final Component option = Component.Serializer.fromJson(nbt.getString(TAG_RESPONSE));
+            if (option != null) responses.put(option, Component.Serializer.fromJson(nbt.getString(TAG_NEXT_INQUIRY)));
         }
         this.primary = compoundNBT.getBoolean(TAG_PRIMARY);
-        this.priority = ChatPriority.values()[compoundNBT.getInt(TAG_PRIORITY)];
+        final int rank = compoundNBT.getInt(TAG_PRIORITY);
+        this.priority = rank >= 0 && rank < PRIORITIES.length ? PRIORITIES[rank] : ChatPriority.HIDDEN;
     }
 
     @Override

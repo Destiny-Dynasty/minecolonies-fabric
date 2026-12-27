@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.api.util.constant.NbtTagConstants;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.ICitizenDataView;
@@ -326,8 +327,17 @@ public class CitizenDataView implements ICitizenDataView
         colonyId = buf.readInt();
 
         final CompoundTag compound = buf.readNbt();
-        inventory = new InventoryCitizen(this.name, true);
-        this.inventory.read(compound);
+        final int slots = Math.max(InventoryCitizen.DEFAULT_INV_SIZE, compound.getInt(NbtTagConstants.TAG_INV_SIZE));
+        // A view can outlive the menu. Reuse the backing lists while the inventory size remains compatible.
+        if (inventory == null || inventory.getSlots() > slots)
+        {
+            inventory = new InventoryCitizen(name, true);
+        }
+        else
+        {
+            inventory.setCustomName(name);
+        }
+        inventory.read(compound);
 
         position = buf.readBlockPos();
 
@@ -543,7 +553,7 @@ public class CitizenDataView implements ICitizenDataView
     @Override
     public int hashCode()
     {
-        return id;
+        return 31 * System.identityHashCode(colonyView) + id;
     }
 
     @SuppressWarnings(Suppression.TOO_MANY_RETURNS)
@@ -561,6 +571,6 @@ public class CitizenDataView implements ICitizenDataView
 
         final ICitizenDataView data = (ICitizenDataView) o;
 
-        return id == data.getId();
+        return id == data.getId() && colonyView == data.getColony();
     }
 }

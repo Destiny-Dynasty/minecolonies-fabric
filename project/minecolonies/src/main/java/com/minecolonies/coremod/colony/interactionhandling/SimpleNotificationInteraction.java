@@ -51,7 +51,8 @@ public class SimpleNotificationInteraction extends StandardInteraction
      */
     private void onResponse(final int responseId)
     {
-        final Component response = getPossibleResponses().get(responseId);
+        final Component response = responseAt(responseId);
+        if (response == null) return;
         if (response.getContents() instanceof TranslatableContents)
         {
             if (((TranslatableContents) response.getContents()).getKey().equals(INTERACTION_R_OKAY)

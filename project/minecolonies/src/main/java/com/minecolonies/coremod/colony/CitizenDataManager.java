@@ -22,7 +22,8 @@ public class CitizenDataManager implements ICitizenDataManager
     @Override
     public ICitizenDataView createFromNetworkData(final int id, @NotNull final FriendlyByteBuf networkBuffer, final IColonyView colonyView)
     {
-        ICitizenDataView citizenDataView = colonyView.getCitizen(id) == null ? new CitizenDataView(id, colonyView) : colonyView.getCitizen(id);
+        ICitizenDataView citizenDataView = colonyView.getCitizen(id);
+        if (citizenDataView == null) citizenDataView = new CitizenDataView(id, colonyView);
 
         try
         {

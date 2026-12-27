@@ -1747,6 +1747,81 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.succeed();
     }
 
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_citizen_view")
+    public void citizenViewReusesSlotsAndPrioritizesBlockingQuestions(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var data = setup.citizen();
+        final var view = ColonyView.createFromNetwork(setup.colony().getID());
+        final var low = new StandardInteraction(Component.literal("Low"), ChatPriority.CHITCHAT);
+        final var high = new StandardInteraction(Component.literal("High"), ChatPriority.BLOCKING);
+        final var later = new StandardInteraction(Component.literal("Later"), ChatPriority.IMPORTANT);
+        final var delayed = later.serializeNBT();
+        delayed.putLong("delay", (long) Integer.MAX_VALUE + 1);
+        later.deserializeNBT(delayed);
+        data.triggerInteraction(low);
+        data.triggerInteraction(high);
+        data.triggerInteraction(later);
+        data.getInventory().setStackInSlot(0, new ItemStack(Items.APPLE, 2));
+
+        final FriendlyByteBuf wire = new FriendlyByteBuf(Unpooled.buffer());
+        try
+        {
+            data.serializeViewNetworkData(wire);
+            view.handleColonyViewCitizensMessage(data.getId(), wire);
+            final var citizen = view.getCitizen(data.getId());
+            helper.assertTrue(!wire.isReadable() && citizen != null && citizen.getJobView() != null, "Job view or trailing fields lost");
+            final var inventory = citizen.getInventory();
+            helper.assertTrue(citizen.hasBlockingInteractions() && citizen.getOrderedInteractions().get(0).getId().equals(high.getId())
+              && citizen.getSpecificInteraction(later.getId()) == null && inventory.getStackInSlot(0).getCount() == 2,
+              "Blocking question hidden, delayed question visible, or inventory lost");
+
+            data.getInventory().setStackInSlot(0, ItemStack.EMPTY);
+            data.getInventory().setStackInSlot(2, new ItemStack(Items.STICK, 3));
+            wire.clear();
+            data.serializeViewNetworkData(wire);
+            final var second = ColonyView.createFromNetwork(view.getID() + 1);
+            second.handleColonyViewCitizensMessage(data.getId(), new FriendlyByteBuf(wire.duplicate()));
+            view.handleColonyViewCitizensMessage(data.getId(), wire);
+            helper.assertTrue(!wire.isReadable() && view.getCitizen(data.getId()) == citizen && citizen.getInventory() == inventory
+              && inventory.getStackInSlot(0).isEmpty() && inventory.getStackInSlot(2).getCount() == 3, "Inventory snapshot did not replace its contents");
+            helper.assertTrue(second.getCitizen(data.getId()) != null && !citizen.equals(second.getCitizen(data.getId())), "Unrelated citizen views shared identity");
+        }
+        finally
+        {
+            wire.release();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_conversation_parents")
+    public void responseHandlersKeepParentsAndReplaceOldAnswers(final GameTestHelper helper)
+    {
+        final var setup = setupAssignedBuilder(helper);
+        final var question = new StandardInteraction(Component.literal("Question"), ChatPriority.CHITCHAT);
+        final var first = Component.literal("Parent A");
+        final var second = Component.literal("Parent B");
+        question.addParent(first);
+        question.addParent(second);
+        final var copy = new StandardInteraction(setup.citizen());
+        copy.deserializeNBT(question.serializeNBT());
+        copy.removeParent(first);
+        helper.assertTrue(copy.isValid(setup.citizen()), "Removing one parent removed all owners");
+        copy.removeParent(second);
+        helper.assertTrue(!copy.isValid(setup.citizen()), "Reloaded interaction retained a phantom parent");
+        final var saved = copy.serializeNBT();
+        final int choices = copy.getPossibleResponses().size();
+        helper.assertTrue(choices > 1, "Missing standard options");
+        saved.getList(NbtTagConstants.TAG_RESPONSES, net.minecraft.nbt.Tag.TAG_COMPOUND).remove(0);
+        copy.deserializeNBT(saved);
+        helper.assertTrue(copy.getPossibleResponses().size() == choices - 1, "Old options survived a snapshot refresh");
+        final var player = helper.makeMockServerPlayerInLevel();
+        copy.onServerResponseTriggered(-1, player, setup.citizen());
+        copy.onServerResponseTriggered(choices, player, setup.citizen());
+        helper.assertTrue(copy.isVisible(helper.getLevel()), "Unknown choice hid an active conversation");
+        helper.succeed();
+    }
+
     private record AssignedBuilder(IColony colony, BuildingBuilder builder, ICitizenData citizen, JobBuilder job) {}
 
     private AssignedBuilder setupAssignedBuilder(final GameTestHelper helper)
