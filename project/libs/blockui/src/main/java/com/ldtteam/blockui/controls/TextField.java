@@ -166,6 +166,12 @@ public class TextField extends Pane
     public void setSelectionEnd(final int pos)
     {
         selectionEnd = Mth.clamp(pos, 0, text.length());
+        // An empty field has no glyphs to measure, even while the layout is being rebuilt.
+        if (text.isEmpty())
+        {
+            scrollOffset = 0;
+            return;
+        }
 
         final int internalWidth = getInternalWidth();
         if (internalWidth > 0)
@@ -329,6 +335,11 @@ public class TextField extends Pane
         cursorBlinkCounter = 0;
     }
 
+    private String visibleText(final int width)
+    {
+        return scrollOffset >= text.length() ? "" : mc.font.plainSubstrByWidth(text.substring(scrollOffset), width);
+    }
+
     /**
      * Draw itself at positions mx and my.
      */
@@ -341,13 +352,20 @@ public class TextField extends Pane
         final int drawY = y;
 
         // Determine the portion of the string that is visible on screen
-        final String visibleString = mc.font.plainSubstrByWidth(text.substring(scrollOffset), drawWidth);
+        final String visibleString = visibleText(drawWidth);
+        if (visibleString.isEmpty() && !isFocus())
+        {
+            return;
+        }
 
         final int relativeCursorPosition = cursorPosition - scrollOffset;
         final boolean cursorVisible = relativeCursorPosition >= 0 && relativeCursorPosition <= visibleString.length();
         final boolean cursorBeforeEnd = cursorPosition < text.length() || text.length() >= maxTextLength;
 
-        target.drawString(visibleString, drawX, drawY, color, shadow);
+        if (!visibleString.isEmpty())
+        {
+            target.drawString(visibleString, drawX, drawY, color, shadow);
+        }
         // Text is queued in the shared buffer; flush before subsequent immediate
         // fills (selection/cursor) so the input glyphs aren't covered or dropped.
         target.flush();
@@ -355,7 +373,7 @@ public class TextField extends Pane
         final int cursorX;
         if (cursorVisible)
         {
-            cursorX = drawX + mc.font.width(visibleString.substring(0, relativeCursorPosition))
+            cursorX = drawX + (relativeCursorPosition == 0 ? 0 : mc.font.width(visibleString.substring(0, relativeCursorPosition)))
                 - (cursorBeforeEnd && shadow ? 1 : 0);
         }
         else
@@ -407,15 +425,15 @@ public class TextField extends Pane
             return false;
         }
 
-        final String visibleString = mc.font.plainSubstrByWidth(text.substring(scrollOffset), getInternalWidth());
-        final String trimmedString = mc.font.plainSubstrByWidth(visibleString, (int) mx);
+        final String visibleString = visibleText(getInternalWidth());
+        final int clicked = visibleString.isEmpty() ? 0 : mc.font.plainSubstrByWidth(visibleString, (int) mx).length();
 
         // Cache and restore scrollOffset when we change focus via click,
         // because onFocus() sets the cursor (and thus scroll offset) to the end.
         final int oldScrollOffset = scrollOffset;
         setFocus();
         scrollOffset = oldScrollOffset;
-        setCursorPosition(trimmedString.length() + scrollOffset);
+        setCursorPosition(clicked + scrollOffset);
         return true;
     }
 
