@@ -1,21 +1,13 @@
 package com.minecolonies.api.entity;
 
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.chunk.LevelChunkSection;
-import java.util.Optional;
-import net.minecraft.world.level.chunk.LevelChunk;
-import java.util.function.Predicate;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.util.Mth;
-import net.minecraft.world.phys.shapes.Shapes;
-import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.phys.AABB;
 import com.minecolonies.api.entity.pathfinding.IStuckHandlerEntity;
 import com.minecolonies.api.util.EntityUtils;
 import com.minecolonies.api.util.LookHandler;
 import com.minecolonies.api.util.constant.ColonyConstants;
+import com.minecolonies.fabric.common.util.ITeleporter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -23,14 +15,22 @@ import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.RelativeMovement;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.entity.EntityTypeTest;
-import com.minecolonies.fabric.common.util.ITeleporter;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Special abstract minecolonies mob that overrides laggy vanilla behaviour.
@@ -188,7 +188,9 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
         final BlockPos feet = blockPosition();
         if (feet.getY() != previous.getY() + 1 || getX() == feet.getX() || getZ() == feet.getZ()) return null;
         final BlockPos floor = feet.getX() == previous.getX() && feet.getZ() == previous.getZ() ? previous : feet.below();
-        final BlockState state = level().getBlockState(floor);
+        final LevelChunk chunk = level().getChunkSource().getChunkNow(floor.getX() >> 4, floor.getZ() >> 4);
+        if (chunk == null) return null;
+        final BlockState state = chunk.getBlockState(floor);
         return !state.getBlock().hasDynamicShape() && state.getCollisionShape(level(), floor) == Shapes.block() ? floor : null;
     }
 
@@ -227,20 +229,35 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
         final int maxX = Mth.floor(swept.maxX + 1.0E-7);
         final int minZ = Mth.floor(swept.minZ - 1.0E-7);
         final int maxZ = Mth.floor(swept.maxZ + 1.0E-7);
-        if (((minX - 1) >> 4) != ((maxX + 1) >> 4) || ((minZ - 1) >> 4) != ((maxZ + 1) >> 4)) return false;
         final int feet = blockPosition().getY();
         final int top = Mth.floor(swept.maxY + 1.0E-7);
         final Level level = level();
         if (level.isOutsideBuildHeight(feet - 2) || level.isOutsideBuildHeight(top + 1)) return false;
-        final LevelChunk chunk = level.getChunkSource().getChunkNow(minX >> 4, minZ >> 4);
-        if (chunk == null) return false;
+        for (int cx = (minX - 1) >> 4; cx <= (maxX + 1) >> 4; ++cx)
+        {
+            for (int cz = (minZ - 1) >> 4; cz <= (maxZ + 1) >> 4; ++cz)
+            {
+                final LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null || !clearWalkInChunk(chunk, cx << 4, cz << 4, minX, minZ, maxX, maxZ, feet, top)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean clearWalkInChunk(final LevelChunk chunk, final int originX, final int originZ, final int minX, final int minZ,
+        final int maxX, final int maxZ, final int feet, final int top)
+    {
+        final int startX = Math.max(originX, minX - 1);
+        final int startZ = Math.max(originZ, minZ - 1);
+        final int endX = Math.min(originX + 15, maxX + 1);
+        final int endZ = Math.min(originZ + 15, maxZ + 1);
         for (int y = feet - 2; y <= top + 1; ++y)
         {
             final LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
             if (section.hasOnlyAir()) continue;
-            for (int z = minZ - 1; z <= maxZ + 1; ++z)
+            for (int z = startZ; z <= endZ; ++z)
             {
-                for (int x = minX - 1; x <= maxX + 1; ++x)
+                for (int x = startX; x <= endX; ++x)
                 {
                     final BlockState state = section.getBlockState(x & 15, y & 15, z & 15);
                     if (state.isAir()) continue;
