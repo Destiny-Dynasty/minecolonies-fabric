@@ -279,8 +279,9 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     @Override
     public void onUpdate()
     {
-        acceptPath(null);
+        // Until placement the completed path can still refine the ship's spawn position.
         if (status == EventStatus.PREPARING) return;
+        acceptPath(null);
         colony.getRaiderManager().setNightsSinceLastRaid(0);
         if (spawners.isEmpty() && raiders.isEmpty() && respawns.isEmpty())
         {
@@ -580,6 +581,13 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     @Override
     public List<BlockPos> getWayPoints()
     {
+        // A finished async route must be available to the first marching raider. The slow
+        // colony update can be hundreds of ticks away, especially in a newly activated colony.
+        if (spawnPathResult != null && status == EventStatus.PROGRESSING
+          && colony.getWorld() instanceof net.minecraft.server.level.ServerLevel level && level.getServer().isSameThread())
+        {
+            acceptPath(null);
+        }
         return wayPoints;
     }
 

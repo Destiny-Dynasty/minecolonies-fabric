@@ -567,6 +567,13 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
     @Override
     public List<BlockPos> getWayPoints()
     {
+        // A finished async route must be available to the first marching raider. The slow
+        // colony update can be hundreds of ticks away, especially in a newly activated colony.
+        if (spawnPathResult != null && status != EventStatus.STARTING
+          && colony.getWorld() instanceof net.minecraft.server.level.ServerLevel level && level.getServer().isSameThread())
+        {
+            updateWaypointsFromSpawnPath();
+        }
         return wayPoints;
     }
 
@@ -590,6 +597,7 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
             spawnPoint = path.getEndNode().asBlockPos();
         }
         wayPoints = ShipBasedRaiderUtils.createWaypoints(colony.getWorld(), path, WAYPOINT_SPACING);
+        if (!wayPoints.isEmpty()) colony.markDirty();
     }
 
     /**
