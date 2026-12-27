@@ -3,7 +3,6 @@ package com.minecolonies.coremod.entity.citizen.citizenhandlers;
 import net.minecraft.world.level.Level;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.citizenhandlers.ICitizenItemHandler;
-import com.minecolonies.api.util.CompatibilityUtils;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.WorldUtil;
@@ -14,7 +13,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -62,49 +60,34 @@ public class CitizenItemHandler implements ICitizenItemHandler
     @Override
     public void tryPickupItemEntity(@NotNull final ItemEntity itemEntity)
     {
-        if (!CompatibilityUtils.getWorldFromCitizen(citizen).isClientSide)
+        if (citizen.level().isClientSide || !itemEntity.isAlive() || itemEntity.level() != citizen.level() || itemEntity.hasPickUpDelay()) return;
+
+        final ItemStack stack = itemEntity.getItem();
+        final var inventory = citizen.getInventoryCitizen();
+        if (!inventory.canAccept(stack)) return;
+        final var job = citizen.getCitizenJobHandler().getColonyJob();
+        final ItemStack picked = stack.copy();
+        if (job != null && !job.pickupSuccess(picked)) return;
+
+        // Forge-style insertion returns a remainder and leaves its argument unchanged.
+        final ItemStack rest = InventoryUtils.addItemStackToItemHandlerWithResult(inventory, stack);
+        final int moved = stack.getCount() - rest.getCount();
+        if (moved <= 0) return;
+        citizen.take(itemEntity, moved);
+        if (rest.isEmpty())
         {
-            if (itemEntity.hasPickUpDelay())
-            {
-                return;
-            }
-
-            final ItemStack itemStack = itemEntity.getItem();
-            final ItemStack compareStack = itemStack.copy();
-
-            if (citizen.getCitizenJobHandler().getColonyJob() == null || citizen.getCitizenJobHandler().getColonyJob().pickupSuccess(compareStack))
-            {
-                final ItemStack resultStack = InventoryUtils.addItemStackToItemHandlerWithResult(citizen.getInventoryCitizen(), itemStack);
-                final int resultingStackSize = ItemStackUtils.isEmpty(resultStack) ? 0 : ItemStackUtils.getSize(resultStack);
-
-                if (ItemStackUtils.isEmpty(resultStack) || ItemStackUtils.getSize(resultStack) != ItemStackUtils.getSize(compareStack))
-                {
-                    CompatibilityUtils.getWorldFromCitizen(citizen).playSound(null,
-                      citizen.blockPosition(),
-                      SoundEvents.ITEM_PICKUP,
-                      SoundSource.AMBIENT,
-                      (float) DEFAULT_VOLUME,
-                      (float) ((citizen.getRandom().nextGaussian() * DEFAULT_PITCH_MULTIPLIER + 1.0D) * 2.0D));
-                    citizen.take(itemEntity, ItemStackUtils.getSize(itemStack) - resultingStackSize);
-
-                    final ItemStack overrulingStack = itemStack.copy();
-                    overrulingStack.setCount(ItemStackUtils.getSize(itemStack) - resultingStackSize);
-
-                    if (citizen.getCitizenJobHandler().getColonyJob() != null)
-                    {
-                        citizen.getCitizenJobHandler().getColonyJob().onStackPickUp(overrulingStack);
-                    }
-
-                    if (ItemStackUtils.isEmpty(resultStack))
-                    {
-                        itemEntity.remove(Entity.RemovalReason.DISCARDED);
-                    }
-                }
-            }
-            else
-            {
-                itemEntity.remove(Entity.RemovalReason.DISCARDED);
-            }
+            itemEntity.discard();
+        }
+        else
+        {
+            itemEntity.setItem(rest);
+        }
+        citizen.level().playSound(null, citizen.blockPosition(), SoundEvents.ITEM_PICKUP, SoundSource.AMBIENT,
+          (float) DEFAULT_VOLUME, (float) ((citizen.getRandom().nextGaussian() * DEFAULT_PITCH_MULTIPLIER + 1.0D) * 2.0D));
+        if (job != null)
+        {
+            picked.setCount(moved);
+            job.onStackPickUp(picked);
         }
     }
 
@@ -275,15 +258,11 @@ public class CitizenItemHandler implements ICitizenItemHandler
     @Override
     public void pickupItems()
     {
-        for (final ItemEntity item : CompatibilityUtils.getWorldFromCitizen(citizen).getEntitiesOfClass(ItemEntity.class,
-          new AABB(citizen.blockPosition())
-            .expandTowards(2.0F, 1.0F, 2.0F)
-            .expandTowards(-2.0F, -1.0F, -2.0F)))
+        final BlockPos pos = citizen.blockPosition();
+        final AABB bounds = new AABB(pos.getX() - 2, pos.getY() - 1, pos.getZ() - 2, pos.getX() + 3, pos.getY() + 2, pos.getZ() + 3);
+        for (final ItemEntity item : citizen.level().getEntitiesOfClass(ItemEntity.class, bounds))
         {
-            if (item != null && item.isAlive())
-            {
-                tryPickupItemEntity(item);
-            }
+            tryPickupItemEntity(item);
         }
     }
 

@@ -428,6 +428,23 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     }
 
     @NotNull
+    /** Return whether at least one item fits, including a partial stack in a full inventory. */
+    public boolean canAccept(final ItemStack stack)
+    {
+        if (stack.isEmpty()) return false;
+        if (hasSpace()) return true;
+        if (stack.getMaxStackSize() == 1) return false;
+        for (int slot = 0; slot < mainInventory.size(); ++slot)
+        {
+            final ItemStack existing = mainInventory.get(slot);
+            if (existing.getCount() < Math.min(getSlotLimit(slot), stack.getMaxStackSize()) && ItemStack.isSameItemSameTags(existing, stack))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public ItemStack insertItem(final int slot, @NotNull final ItemStack stack, final boolean simulate)
     {

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.entity.ai.citizen.herders;
 
+import net.minecraft.core.BlockPos;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
@@ -97,6 +98,10 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
     private int firstParent;
     private int secondParent;
     private long breedUntil;
+    private int dropTarget = -1;
+    private int deferredDrop = -1;
+    private long pickupUntil;
+    private long retryPickupAt;
 
     /**
      * Creates the abstract part of the AI. Always use this constructor!
@@ -178,7 +183,7 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
             final List<? extends Animal> animals = searchForAnimals(a -> a.isAlive() && module.isCompatible(a));
             if (animals.isEmpty()) continue;
             current_module = module;
-            if (!searchForItemsInArea().isEmpty()) return HERDER_PICKUP;
+            if (selectDrop()) return HERDER_PICKUP;
             if (maxAnimals(animals)) return HERDER_BUTCHER;
 
             final boolean breed = canBreedChildren() && animals.size() >= NUM_OF_ANIMALS_TO_BREED;
@@ -210,6 +215,26 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
     protected IAIState additionalHerdWork(final List<? extends Animal> animals)
     {
         return START_WORKING;
+    }
+
+    private boolean selectDrop()
+    {
+        final long now = world.getGameTime();
+        double distance = Double.POSITIVE_INFINITY;
+        dropTarget = -1;
+        for (final ItemEntity item : searchForItemsInArea())
+        {
+            if (item.getId() == deferredDrop && now < retryPickupAt || !item.isAlive() || item.hasPickUpDelay()) continue;
+            final double next = worker.distanceToSqr(item);
+            if (next < distance && building.isInBuilding(item.blockPosition()) && worker.getInventoryCitizen().canAccept(item.getItem()))
+            {
+                distance = next;
+                dropTarget = item.getId();
+            }
+        }
+        if (dropTarget < 0) return false;
+        pickupUntil = now + 20L * TICKS_SECOND;
+        return true;
     }
 
     private boolean selectPair(final List<? extends Animal> animals, final int food)
@@ -461,15 +486,29 @@ public abstract class AbstractEntityAIHerder<J extends AbstractJob<?, J>, B exte
      */
     private IAIState pickupItems()
     {
-        final List<? extends ItemEntity> items = searchForItemsInArea();
+        if (!(world.getEntity(dropTarget) instanceof ItemEntity item) || !item.isAlive() || item.hasPickUpDelay()
+              || !building.isInBuilding(item.blockPosition()) || !worker.getInventoryCitizen().canAccept(item.getItem())) return DECIDE;
 
-        if (!items.isEmpty() && walkToBlock(items.get(0).blockPosition()))
+        if (world.getGameTime() > pickupUntil)
         {
+            // An inaccessible drop must not starve feeding or milking until it despawns.
+            deferredDrop = dropTarget;
+            retryPickupAt = world.getGameTime() + 30L * TICKS_SECOND;
+            return DECIDE;
+        }
+        // Default work reach exceeds the passive pickup box. Walk into the actual box.
+        final BlockPos pos = worker.blockPosition();
+        final BlockPos target = item.blockPosition();
+        if (Math.abs(pos.getX() - target.getX()) > 2 || Math.abs(pos.getY() - target.getY()) > 1
+              || Math.abs(pos.getZ() - target.getZ()) > 2)
+        {
+            walkToBlock(target, 1);
             return getState();
         }
 
-        incrementActionsDoneAndDecSaturation();
-
+        final int before = item.getItem().getCount();
+        worker.getCitizenItemHandler().tryPickupItemEntity(item);
+        if (!item.isAlive() || item.getItem().getCount() < before) incrementActionsDoneAndDecSaturation();
         return DECIDE;
     }
 

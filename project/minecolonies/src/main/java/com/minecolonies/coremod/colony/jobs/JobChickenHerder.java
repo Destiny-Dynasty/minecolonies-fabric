@@ -42,11 +42,11 @@ public class JobChickenHerder extends AbstractJob<EntityAIWorkChickenHerder, Job
     @Override
     public boolean pickupSuccess(@NotNull final ItemStack pickedUpStack)
     {
-        if (pickedUpStack.getItem() == Items.FEATHER || pickedUpStack.getItem() == Items.EGG)
-        {
-            return getCitizen().getRandom().nextInt((getCitizen().getCitizenSkillHandler().getLevel(getCitizen().getWorkBuilding().getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == getJobRegistryEntry()).getPrimarySkill()))) > 1;
-        }
-        return true;
+        if (!pickedUpStack.is(Items.FEATHER) && !pickedUpStack.is(Items.EGG)) return true;
+        if (!(getWorkModule() instanceof WorkerBuildingModule module)) return false;
+        // Levels zero through two previously threw or could never succeed.
+        final int skill = getCitizen().getCitizenSkillHandler().getLevel(module.getPrimarySkill());
+        return getCitizen().getRandom().nextInt(Math.max(3, skill)) > 1;
     }
 
     /**
