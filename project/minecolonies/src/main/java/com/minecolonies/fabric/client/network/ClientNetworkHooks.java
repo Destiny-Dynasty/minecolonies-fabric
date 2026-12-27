@@ -88,7 +88,10 @@ public final class ClientNetworkHooks extends ClientMessageBridge
 
         install(new ClientNetworkHooks());
         final boolean registered = ClientPlayNetworking.registerGlobalReceiver(channel.id(),
-          (client, handler, buffer, responseSender) -> channel.handleClient(buffer, client::execute));
+          (client, handler, buffer, responseSender) -> channel.handleClient(buffer, work -> client.execute(() ->
+          {
+              if (handler == client.getConnection()) work.run();
+          })));
         if (!registered && !ClientPlayNetworking.getGlobalReceivers().contains(channel.id()))
         {
             throw new IllegalStateException("Unable to register MineColonies client packet channel " + channel.id());

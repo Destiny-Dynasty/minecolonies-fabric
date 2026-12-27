@@ -21,11 +21,12 @@ public final class InteractionResponseHandlerManager implements IInteractionResp
     @Override
     public IInteractionResponseHandler createFrom(@NotNull final ICitizen citizen, @NotNull final CompoundTag compound)
     {
-        final ResourceLocation handlerType =
-          compound.contains(NbtTagConstants.TAG_HANDLER_TYPE)
-            ? new ResourceLocation(Constants.MOD_ID, compound.getString(NbtTagConstants.TAG_HANDLER_TYPE))
-            : ModInteractionResponseHandlers.STANDARD;
-        final IInteractionResponseHandler handler = IInteractionResponseHandlerRegistry.getInstance().getValue(handlerType).getProducer().apply(citizen);
+        final ResourceLocation handlerType = compound.contains(NbtTagConstants.TAG_HANDLER_TYPE)
+          ? ResourceLocation.tryParse(Constants.MOD_ID + ":" + compound.getString(NbtTagConstants.TAG_HANDLER_TYPE))
+          : ModInteractionResponseHandlers.STANDARD;
+        final var registration = handlerType == null ? null : IInteractionResponseHandlerRegistry.getInstance().getValue(handlerType);
+        if (registration == null) return null;
+        final IInteractionResponseHandler handler = registration.getProducer().apply(citizen);
         if (handler != null)
         {
             try

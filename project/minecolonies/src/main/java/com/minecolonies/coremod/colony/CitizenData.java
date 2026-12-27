@@ -1313,7 +1313,7 @@ public class CitizenData implements ICitizenData
                       (ServerCitizenInteraction) MinecoloniesAPIProxy.getInstance()
                         .getInteractionResponseHandlerDataManager()
                         .createFrom(this, handlerTagList.getCompound(i).getCompound(TAG_CHAT_OPTION));
-                    citizenChatOptions.put(handler.getId(), handler);
+                    if (handler != null) citizenChatOptions.put(handler.getId(), handler);
                 }
                 catch (final Exception ex)
                 {

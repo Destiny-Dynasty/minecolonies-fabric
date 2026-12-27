@@ -16,7 +16,6 @@ import com.minecolonies.api.inventory.InventoryCitizen;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.api.util.constant.Suppression;
-import com.minecolonies.coremod.colony.interactionhandling.ServerCitizenInteraction;
 import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenHappinessHandler;
 import com.minecolonies.coremod.entity.citizen.citizenhandlers.CitizenSkillHandler;
 import net.minecraft.client.Minecraft;
@@ -345,9 +344,11 @@ public class CitizenDataView implements ICitizenDataView
         for (int i = 0; i < size; i++)
         {
             final CompoundTag compoundNBT = buf.readNbt();
-            final ServerCitizenInteraction handler =
-              (ServerCitizenInteraction) MinecoloniesAPIProxy.getInstance().getInteractionResponseHandlerDataManager().createFrom(this, compoundNBT);
-            citizenChatOptions.put(handler.getInquiry(), handler);
+            if (compoundNBT == null) continue;
+            final IInteractionResponseHandler handler =
+              MinecoloniesAPIProxy.getInstance().getInteractionResponseHandlerDataManager().createFrom(this, compoundNBT);
+            // The inquiry can reference citizens that have not arrived yet, or vary by language.
+            if (handler != null) citizenChatOptions.put(handler.getId(), handler);
         }
 
         sortedInteractions = citizenChatOptions.values().stream().sorted(Comparator.comparingInt(e -> e.getPriority().getPriority())).collect(Collectors.toList());
@@ -425,7 +426,13 @@ public class CitizenDataView implements ICitizenDataView
     @Nullable
     public IInteractionResponseHandler getSpecificInteraction(@NotNull final Component component)
     {
-        return citizenChatOptions.getOrDefault(component, null);
+        final IInteractionResponseHandler direct = citizenChatOptions.get(component);
+        if (direct != null) return direct;
+        for (final IInteractionResponseHandler handler : citizenChatOptions.values())
+        {
+            if (component.equals(handler.getInquiry())) return handler;
+        }
+        return null;
     }
 
     @Override

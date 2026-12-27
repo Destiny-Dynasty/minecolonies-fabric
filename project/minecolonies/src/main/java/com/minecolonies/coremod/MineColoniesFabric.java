@@ -194,9 +194,6 @@ public final class MineColoniesFabric implements ModInitializer
                 MinecraftForge.EVENT_BUS.post(new OnDatapackSyncEvent(server, null));
             }
         });
-        ServerLifecycleEvents.SYNC_DATA_PACK_CONTENTS.register((player, joined) ->
-            MinecraftForge.EVENT_BUS.post(new OnDatapackSyncEvent(player.server, player)));
-
         ServerTickEvents.START_SERVER_TICK.register(server ->
             MinecraftForge.EVENT_BUS.post(new TickEvent.ServerTickEvent(TickEvent.Phase.START)));
         ServerTickEvents.END_SERVER_TICK.register(server ->
@@ -241,6 +238,9 @@ public final class MineColoniesFabric implements ModInitializer
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             com.minecolonies.fabric.config.FabricConfiguration.sendTo(handler.getPlayer());
+            // The login event can immediately send citizens with quest dialogues. Their
+            // templates must already be on the wire. Reloads are handled once in END_DATA_PACK_RELOAD.
+            MinecraftForge.EVENT_BUS.post(new OnDatapackSyncEvent(server, handler.getPlayer()));
             MinecraftForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedInEvent(handler.getPlayer()));
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> com.minecolonies.fabric.config.FabricConfiguration.serverStopped());

@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony;
 
+import com.minecolonies.coremod.MineColonies;
 import com.minecolonies.fabric.capability.CapabilityHooks;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.ldtteam.structurize.storage.rendering.RenderingCache;
@@ -185,6 +186,7 @@ public final class ColonyView implements IColonyView
      * The world.
      */
     private Level world;
+    private boolean clientView;
 
     /**
      * Print progress.
@@ -812,7 +814,9 @@ public final class ColonyView implements IColonyView
     @Nullable
     public IMessage handleColonyViewMessage(@NotNull final FriendlyByteBuf buf, @NotNull final Level world, final boolean isNewSubscription)
     {
-        this.world = world;
+        // Off-site subscriptions outlive a dimension change. Never retain the old client level.
+        this.clientView = world.isClientSide;
+        this.world = clientView ? null : world;
         //  General Attributes
         name = buf.readUtf(32767);
         dimensionId = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(buf.readUtf(32767)));
@@ -1290,7 +1294,8 @@ public final class ColonyView implements IColonyView
     @Override
     public PlayerTeam getTeam()
     {
-        return world.getScoreboard().getPlayerTeam(getTeamName());
+        final Level current = getWorld();
+        return current == null ? null : current.getScoreboard().getPlayerTeam(getTeamName());
     }
 
     @Override
@@ -1302,7 +1307,7 @@ public final class ColonyView implements IColonyView
     @Override
     public Level getWorld()
     {
-        return world;
+        return clientView ? MineColonies.proxy.getWorld(dimensionId) : world;
     }
 
     @NotNull
@@ -1570,7 +1575,8 @@ public final class ColonyView implements IColonyView
     @Override
     public void usedMercenaries()
     {
-        mercenaryLastUseTime = world.getGameTime();
+        final Level current = getWorld();
+        if (current != null) mercenaryLastUseTime = current.getGameTime();
     }
 
     @Override

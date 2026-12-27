@@ -4736,6 +4736,17 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(fuelModule != null, "Smeltery fixture did not register its fuel list");
         fuelModule.addItem(new ItemStorage(new ItemStack(Items.DRIED_KELP_BLOCK)));
 
+        // This fixture extends past the template chunk. A loaded chunk may not be entity ticking yet.
+        owner.teleportTo(smelteryPos.getX() + 0.5, smelteryPos.getY() + 2.0, smelteryPos.getZ() + 0.5);
+        level.getChunkSource().move(owner);
+        helper.startSequence().thenWaitUntil(() -> helper.assertTrue(WorldUtil.isEntityBlockLoaded(level, smelteryPos.above()),
+          "Smeltery fixture is waiting for the worker chunk to tick"))
+          .thenExecute(() -> startSmelteryWorker(helper, colony, level, smeltery, smelteryPos, furnacePos));
+    }
+
+    private void startSmelteryWorker(final GameTestHelper helper, final IColony colony, final ServerLevel level,
+      final BuildingSmeltery smeltery, final BlockPos smelteryPos, final BlockPos furnacePos)
+    {
         final ICitizenData citizen = colony.getCitizenManager().spawnOrCreateCitizen(null, level, smelteryPos.above());
         helper.assertTrue(citizen != null && citizen.getEntity().isPresent(),
           "Smeltery fixture could not create a live worker citizen");
@@ -7457,7 +7468,12 @@ public final class MineColoniesGameTests implements FabricGameTest
         {
             secondEnvelope.release();
         }
-        helper.assertTrue(clientWork.isEmpty(), "A non-final S2C split chunk scheduled the inner handler");
+        // Each envelope must pass the session guard before touching reassembly state.
+        helper.assertTrue(clientWork.size() == 1 && !channel.hasPendingMessage(communicationId),
+          "A fragment ran before the client accepted its session");
+        clientWork.remove(0).run();
+        helper.assertTrue(clientWork.isEmpty() && IColonyManager.getInstance().getServerUUID().equals(previousServerUuid),
+          "A non-final S2C fragment ran the inner handler");
         helper.assertTrue(channel.hasPendingMessage(communicationId),
           "Out-of-order S2C split chunk was not retained for reassembly");
 
@@ -7476,9 +7492,11 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Completed S2C split message did not enqueue exactly one client-side handler");
         helper.assertTrue(IColonyManager.getInstance().getServerUUID().equals(previousServerUuid),
           "S2C handler ran before the client executor drained its queue");
-        helper.assertTrue(!channel.hasPendingMessage(communicationId),
-          "Completed S2C split packet was not removed from the cache");
+        helper.assertTrue(channel.hasPendingMessage(communicationId),
+          "Fragment state changed before the client accepted the last envelope");
         clientWork.remove(0).run();
+        helper.assertTrue(clientWork.isEmpty() && !channel.hasPendingMessage(communicationId),
+          "Completed S2C split packet was not removed from the cache");
         helper.assertTrue(IColonyManager.getInstance().getServerUUID().equals(expectedServerUuid),
           "Fabric client receiver did not dispatch the reassembled ServerUUIDMessage");
 

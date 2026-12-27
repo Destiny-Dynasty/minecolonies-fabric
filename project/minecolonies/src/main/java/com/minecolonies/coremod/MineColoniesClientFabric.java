@@ -8,13 +8,11 @@ import com.minecolonies.fabric.client.network.ClientNetworkHooks;
 import com.minecolonies.fabric.client.event.EntityRenderersEvent;
 import com.minecolonies.fabric.client.event.RegisterClientReloadListenersEvent;
 import com.minecolonies.fabric.client.event.RegisterParticleProvidersEvent;
-import com.minecolonies.fabric.client.event.RegisterRecipeBookCategoriesEvent;
 import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.coremod.event.ClientRegistryHandler;
 import com.minecolonies.coremod.event.TextureReloadListener;
 import com.minecolonies.fabric.event.TickEvent;
 import com.minecolonies.fabric.event.level.ChunkEvent;
-import com.minecolonies.fabric.client.event.ClientPlayerNetworkEvent;
 import com.minecolonies.fabric.event.entity.player.ItemTooltipEvent;
 import com.minecolonies.fabric.client.event.RenderLevelStageEvent;
 import com.minecolonies.coremod.client.render.SpearItemTileEntityRenderer;
@@ -23,7 +21,6 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.BuiltinItemRendererRegistry;
 import net.fabricmc.fabric.api.client.rendereregistry.v1.BlockEntityRendererRegistry;
@@ -36,7 +33,6 @@ import net.minecraft.client.model.geom.ModelLayerLocation;
 import net.minecraft.client.model.geom.builders.LayerDefinition;
 import net.minecraft.client.particle.ParticleProvider;
 import net.minecraft.client.particle.SpriteSet;
-import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.PackType;
@@ -44,10 +40,8 @@ import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.server.packs.resources.PreparableReloadListener.PreparationBarrier;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.profiling.ProfilerFiller;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemDisplayContext;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 
@@ -90,11 +84,6 @@ public final class MineColoniesClientFabric implements ClientModInitializer
           MinecraftForge.EVENT_BUS.post(new TickEvent.ClientTickEvent(TickEvent.Phase.START)));
         ClientTickEvents.END_CLIENT_TICK.register(client ->
           MinecraftForge.EVENT_BUS.post(new TickEvent.ClientTickEvent(TickEvent.Phase.END)));
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
-        {
-            Network.getNetwork().fragments().clearClient();
-            client.execute(() -> MinecraftForge.EVENT_BUS.post(new ClientPlayerNetworkEvent.LoggingOut()));
-        });
         ItemTooltipCallback.EVENT.register((stack, context, lines) ->
           MinecraftForge.EVENT_BUS.post(new ItemTooltipEvent(net.minecraft.client.Minecraft.getInstance().player, stack, lines)));
 

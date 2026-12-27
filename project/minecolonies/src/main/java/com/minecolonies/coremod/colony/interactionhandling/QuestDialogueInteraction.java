@@ -1,5 +1,9 @@
 package com.minecolonies.coremod.colony.interactionhandling;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import com.minecolonies.api.quests.IQuestTemplate;
+import com.minecolonies.api.quests.IDialogueObjectiveTemplate;
 import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.ICitizen;
 import com.minecolonies.api.colony.ICitizenData;
@@ -39,6 +43,7 @@ public class QuestDialogueInteraction extends StandardInteraction
     /**
      * Three icon options.
      */
+    private static final Pattern PARTICIPANT = Pattern.compile("\\$([0-9]{1,9})(?![0-9])");
     private static final ResourceLocation QUEST_START_ICON = new ResourceLocation(Constants.MOD_ID, "textures/icons/queststart.png");
     private static final ResourceLocation QUEST_NEXT_TASK_ICON = new ResourceLocation(Constants.MOD_ID, "textures/icons/nexttask.png");
     private static final ResourceLocation QUEST_WAITING_TASK_ICON = new ResourceLocation(Constants.MOD_ID, "textures/icons/opentask.png");
@@ -83,7 +88,7 @@ public class QuestDialogueInteraction extends StandardInteraction
         super(inquiry, null, priority);
         this.questId = location;
         this.index = index;
-        this.currentElement = ((DialogueObjectiveTemplateTemplate) IQuestManager.GLOBAL_SERVER_QUESTS.get(questId).getObjective(index)).getDialogueTree();
+        this.currentElement = findDialogue();
         this.startElement = currentElement;
         this.colonyQuest = citizenData.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
         this.citizen = citizenData;
@@ -92,7 +97,7 @@ public class QuestDialogueInteraction extends StandardInteraction
     public QuestDialogueInteraction(final ICitizen data)
     {
         super(data);
-        this.colonyQuest = data.getColony().getQuestManager().getAvailableOrInProgressQuest(questId);
+        // The quest id is read in deserializeNBT, after this constructor.
         this.citizen = data;
     }
 
@@ -121,9 +126,9 @@ public class QuestDialogueInteraction extends StandardInteraction
             else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement)
             {
                 this.currentElement = (DialogueObjectiveTemplateTemplate.DialogueElement) result;
-                if (data != null && data.getJob() != null)
+                if (data.getJob() != null && data.getJob().getWorkerAI() instanceof AbstractEntityAIBasic worker)
                 {
-                    ((AbstractEntityAIBasic) data.getJob().getWorkerAI()).setDelay(TICKS_SECOND * 3);
+                    worker.setDelay(TICKS_SECOND * 3);
                 }
             }
         }
@@ -144,7 +149,7 @@ public class QuestDialogueInteraction extends StandardInteraction
             {
                 Network.getNetwork().sendToServer(new InteractionResponse(data.getColonyId(), data.getId(), player.level().dimension(), Component.literal(questId.toString()), responseId));
                 this.currentElement = this.startElement;
-                finished = true;
+                finished = !(result instanceof IQuestDialogueAnswer.CloseUIDialogueAnswer);
                 return true;
             }
             else if (result instanceof DialogueObjectiveTemplateTemplate.DialogueElement)
@@ -183,7 +188,7 @@ public class QuestDialogueInteraction extends StandardInteraction
     @Override
     public Component getInquiry()
     {
-        return processText(currentElement.getText());
+        return currentElement == null ? getId() : processText(currentElement.getText());
     }
 
     /**
@@ -192,28 +197,43 @@ public class QuestDialogueInteraction extends StandardInteraction
      */
     private Component processText(final Component text)
     {
-        // TODO: this is not ideal, we should do something more clever and preserve the item subcomponents for tooltips etc
-        String localText = text.getString();
-        if (localText.contains("$") && colonyQuest != null)
+        if (colonyQuest == null || citizen == null || citizen.getColony() == null) return text;
+        final String original = text.getString();
+        if (original.indexOf('$') < 0) return text;
+
+        // A newly joined client can receive the speaker before the other participants.
+        final Matcher references = PARTICIPANT.matcher(original);
+        String resolved = references.replaceAll(match ->
         {
-            localText = localText.replace("$0", citizen.getColony().getCitizen(this.colonyQuest.getQuestGiverId()).getName());
-            int index = 1;
-            for (final int participant : this.colonyQuest.getParticipants())
+            final int index = Integer.parseInt(match.group(1));
+            int id = colonyQuest.getQuestGiverId();
+            if (index > 0)
             {
-                localText = localText.replace("$" + index, citizen.getColony().getCitizen(participant).getName());
+                int position = 0;
+                for (final int participant : colonyQuest.getParticipants())
+                {
+                    if (++position == index)
+                    {
+                        id = participant;
+                        break;
+                    }
+                }
+                if (position < index) return Matcher.quoteReplacement(match.group());
             }
-        }
-        if (localText.contains("$d") && colonyQuest != null && colonyQuest.getCurrentObjectiveInstance() != null)
+            final ICitizen participant = citizen.getColony().getCitizen(id);
+            return Matcher.quoteReplacement(participant == null ? match.group() : participant.getName());
+        });
+        if (resolved.contains("$d") && colonyQuest.getCurrentObjectiveInstance() != null)
         {
-            localText = localText.replace("$d", String.valueOf(colonyQuest.getCurrentObjectiveInstance().getMissingQuantity()));
+            resolved = resolved.replace("$d", String.valueOf(colonyQuest.getCurrentObjectiveInstance().getMissingQuantity()));
         }
-        return Component.literal(localText);
+        return Component.literal(resolved).setStyle(text.getStyle());
     }
 
     @Override
     public boolean isVisible(final Level world)
     {
-        return !finished;
+        return !finished && currentElement != null;
     }
 
     @Override
@@ -238,9 +258,16 @@ public class QuestDialogueInteraction extends StandardInteraction
         super.deserializeNBT(compoundNBT);
         this.questId = new ResourceLocation(compoundNBT.getString(TAG_QUEST_ID));
         this.index = compoundNBT.getInt(TAG_QUEST_INDEX);
-        this.currentElement = ((DialogueObjectiveTemplateTemplate) IQuestManager.GLOBAL_SERVER_QUESTS.get(questId).getObjective(index)).getDialogueTree();
+        this.currentElement = findDialogue();
         this.startElement = currentElement;
         this.finished = compoundNBT.getBoolean(TAG_FINISHED);
+    }
+
+    private IDialogueObjectiveTemplate.DialogueElement findDialogue()
+    {
+        final IQuestTemplate template = IQuestManager.GLOBAL_SERVER_QUESTS.get(questId);
+        if (template == null || index < 0 || index >= template.getObjectiveCount()) return null;
+        return template.getObjective(index) instanceof IDialogueObjectiveTemplate dialogue ? dialogue.getDialogueTree() : null;
     }
 
     @Override

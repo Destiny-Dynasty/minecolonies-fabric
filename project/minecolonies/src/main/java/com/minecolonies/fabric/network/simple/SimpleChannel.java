@@ -116,8 +116,38 @@ public final class SimpleChannel
         }
 
         // A packet received by the client originated on the server.
-        final NetworkEvent.Context context = new NetworkEvent.Context(null, LogicalSide.SERVER, clientExecutor);
-        decodeAndConsume(registration, buffer, context);
+        decodeClientEnvelope(registration, buffer, clientExecutor);
+    }
+
+    /**
+     * Copy just the split envelope while Fabric owns the buffer. Apply fragments,
+     * decode inner messages and retain their slices only for the still-active session.
+     */
+    private static <MSG> void decodeClientEnvelope(final Registration<MSG> registration,
+        final FriendlyByteBuf buffer, final Executor clientExecutor)
+    {
+        final MSG envelope;
+        try
+        {
+            envelope = registration.decoder.apply(buffer);
+        }
+        catch (final RuntimeException exception)
+        {
+            Log.getLogger().error("Failed to decode MineColonies client envelope", exception);
+            return;
+        }
+        clientExecutor.execute(() ->
+        {
+            final NetworkEvent.Context context = new NetworkEvent.Context(null, LogicalSide.SERVER);
+            try
+            {
+                registration.consumer.accept(envelope, () -> context);
+            }
+            catch (final RuntimeException exception)
+            {
+                Log.getLogger().error("Failed to dispatch MineColonies client packet", exception);
+            }
+        });
     }
 
     @SuppressWarnings("unchecked")

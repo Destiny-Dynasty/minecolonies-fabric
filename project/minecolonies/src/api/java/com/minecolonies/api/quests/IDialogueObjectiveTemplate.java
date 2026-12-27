@@ -94,7 +94,7 @@ public interface IDialogueObjectiveTemplate extends IQuestObjectiveTemplate
         @Nullable
         public IQuestDialogueAnswer getOptionResult(final int responseId)
         {
-            return responseId < answers.size() ? answers.get(responseId).answerResult : null;
+            return responseId >= 0 && responseId < answers.size() ? answers.get(responseId).answerResult : null;
         }
     }
 
