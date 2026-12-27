@@ -490,6 +490,28 @@ public final class ColonyClientProbe implements ClientModInitializer
                 });
                 if (faces[1] > 0 && faces[1] < faces[0]) ++passed;
                 log("SHELF " + type + " " + block + " " + faces[0] + " " + faces[1]);
+                // A preview may have a rack state without the corresponding block entity.
+                // Use a context with no Indigo internals and compare against the vanilla faces.
+                final BlockPos missing = pos.above(5);
+                if (level.getBlockEntity(missing) != null) throw new IllegalStateException("Test position is occupied");
+                for (final RackType variant : new RackType[] {type, type.getInvBasedVariant(true)})
+                {
+                    final var fixture = state.setValue(AbstractBlockMinecoloniesRack.VARIANT, variant);
+                    final var baked = client.getBlockRenderer().getBlockModel(fixture);
+                    int expected = 0;
+                    for (final var face : net.minecraft.core.Direction.values())
+                    {
+                        random.setSeed(123);
+                        expected += baked.getQuads(fixture, face, random).size();
+                    }
+                    random.setSeed(123);
+                    expected += baked.getQuads(fixture, null, random).size();
+                    ((FabricBakedModel) baked).emitBlockQuads(level, fixture, missing, () -> { random.setSeed(123); return random; }, context);
+                    final int[] actual = {0};
+                    mesh.build().forEach(quad -> ++actual[0]);
+                    log("PREVIEW_RACK " + variant + " " + expected + " " + actual[0]);
+                    if (expected == 0 || actual[0] != expected) throw new IllegalStateException("Preview rack face count mismatch");
+                }
             }
             else log("SHELF " + type + " " + model.getClass() + " " + texture);
         }
@@ -530,6 +552,23 @@ public final class ColonyClientProbe implements ClientModInitializer
             if (order.equals("looks") && client.level != null)
             {
                 measureAppearance(client);
+                return;
+            }
+            if (order.startsWith("inventory ") && client.level != null && client.player != null)
+            {
+                final String[] parts = order.split(" ");
+                final var local = IColonyManager.getInstance().getColonyView(1, Level.OVERWORLD);
+                final var citizen = local == null ? null : local.getCitizen(Integer.parseInt(parts[1]));
+                if (citizen == null || citizen.getInventory() == null)
+                {
+                    log("ACK " + order + " pending");
+                    return;
+                }
+                final var inventory = citizen.getInventory();
+                final var stack = inventory.getStackInSlot(Integer.parseInt(parts[2]));
+                final int count = stack.isEmpty() ? 0 : stack.is(net.minecraft.world.item.Items.AMETHYST_SHARD) ? stack.getCount() : -1;
+                log("ACK " + order + " " + count + " " + System.identityHashCode(citizen) + " "
+                  + System.identityHashCode(inventory) + " " + inventory.getSlots());
                 return;
             }
             if (order.equals("labels") && client.level != null && client.player != null)

@@ -96,6 +96,14 @@ Con `-Dprobe.colony=true -Dprobe.repeat=true` escribe cada instrucción en un te
 | Colisiones | `steps`. Compara las cuatro filas `WALK_REPORT`, incluidos sus controles de desplazamiento. |
 | Inventario y planos | `queue` o `plans`. Recoge los registros de cada operación y coteja cantidades, lecturas y resultados. |
 
+### Persistencia de un escenario grande
+
+Al terminar la ventana y recoger los contadores, ejecuta `save-all flush` en la consola local. Repite tres veces con al menos un segundo de separación. En cada intento usa un reloj monótono para observar el intervalo entre el envío de la orden y la confirmación de guardado. Registra también el intervalo entre las líneas «Saving the game» y «Saved the game». Este segundo intervalo incluye el mundo, los chunks y la lectura de la consola. Verifica el archivo comprimido `world/data/minecolonies_colonies.dat` después de cada confirmación. Contrasta el número de colonias, los edificios, los identificadores de ciudadano únicos por colonia y las identidades de entidad persistentes.
+
+Para comprobar una actualización, termina los recorridos de `100 trips` con la versión de referencia, guarda y cierra el servidor. Mantén el mundo y la configuración de la prueba. Cambia el conjunto de JAR por el de destino y conserva los chunks forzados. Arranca sin la sonda de población. Verifica la cantidad de entidades con `execute if entity @e[type=minecolonies:citizen]` y sus identificadores con `execute as @e[type=minecolonies:citizen] run data get entity @s UUID`. Guarda, cierra y contrasta las entidades con el campo `residentEntity` y los miembros de los equipos de la colonia en `world/data/scoreboard.dat`. Repite el arranque con los mismos JAR para comprobar que la asignación no cambia.
+
+### Rutas deterministas y aleatorias
+
 Para las rutas utiliza solo el suelo, `-Dprobe.routes=true -Dprobe.rounds=120` y los siguientes obstáculos
 
 ```text
@@ -116,6 +124,8 @@ Abre el mundo `Probe` con la resolución, la cámara y los ajustes del ensayo. `
 
 Usa el mismo mecanismo de escritura temporal y cambio de nombre para `client-order` y `scenario-order`. Lee las líneas nuevas de `client-result` y espera el acuse `ACK` antes de enviar otra instrucción. La sonda del cliente se detiene ante un error.
 
+El servidor local con las tres dimensiones de Minecraft admite además `-Dprobe.audit=true` junto con `-Dprobe.scenario=true`. La sonda comprueba el orden de las fases y compara los receptores del port con los callbacks directos de Fabric. Al apagar el servidor, busca `SCENARIO_AUDIT`. El primer número debe ser cero y los dos vectores deben coincidir. Por orden, son inicio y fin del servidor, inicio y fin de cada dimensión (mundo principal, Nether y End), jugadores al final del tick, altas de entidades, conexiones y desconexiones. No se debe activar este control en servidores con dimensiones adicionales.
+
 | Control | Ensayo |
 | --- | --- |
 | `worldhook`, `scroll` | En el menú, comprueba el estado de mundo, el desplazamiento de listas largas, las filas recicladas y los residuos de la plantilla XML. |
@@ -123,7 +133,8 @@ Usa el mismo mecanismo de escritura temporal y cambio de nombre para `client-ord
 | `connect <puerto>`, `leave`, `report`, `exit` | Conexión a 127.0.0.1, regreso al menú, estado y cierre del cliente. |
 | `start`, `report`, `guard`, `combat` | En el dedicado de dos jugadores, prepara el campo anterior con el punto de aparición en 6400 65 6414. Conecta primero a `ProbeOwner` y después a `ProbeObserver`. Activa `-Dprobe.scenario=true` en los tres procesos. Comprueba los encargos, la obra y los golpes en el registro del servidor. |
 | `rename <nombre>`, `claims` | Comprueba vistas de los dos jugadores, la frontera, los cambios de dimensión y el regreso. Repite tras reiniciar el servidor. |
-| `shelves`, `change` | Envía cada orden primero al servidor y después a los clientes. Comprueba los lados de las estanterías y la actualización del artículo expuesto. |
+| `shelves`, `change` | Envía cada orden primero al servidor y después a los clientes. Comprueba los lados de las estanterías y la actualización del artículo expuesto. Cada cliente también contrasta el número de caras de las cuatro variantes visibles sin entidad de bloque con el modelo base mediante un contexto ajeno a Indigo. Busca las líneas `PREVIEW_RACK`. |
+| `sample-begin`, `sample-partial`, `sample-end` | Después de la prueba de combate, ejecuta en el servidor una orden cada vez. Consulta en cada cliente `inventory <id> <casilla>` con los valores de `SCENARIO_INVENTORY`. Espera a que los dos clientes vean 7, 3 y 0 fragmentos de amatista, respectivamente. La prueba usa inserción y extracción reales sin forzar una actualización de red. La respuesta incluye también las identidades locales de la vista y el inventario y el tamaño del inventario. |
 | `maps`, `mapshow`, `mapzoom`, `mapoff`, `unmap` | Instala cuatro mapas en el servidor, abre, cambia la escala 48 veces y cierra en el cliente. Retira los mapas en el servidor. Comprueba pérdidas de texturas, discontinuidades y errores GL. |
 | `looks` | Comprueba la reutilización de modelos y los cambios de textura cuando varían los metadatos. |
 | `planwatch`, `planshow`, `planmove`, `planturn`, `planmeter`, `planpixels`, `planvisible`, `planclose` | Instala un pack de prueba sincronizable llamado `ColonyBenchShared` que contenga `fundamentals/builder1.blueprint`. Activa la vista del observador antes de abrir la del propietario. Comprueba identidad, posición, rotación, píxeles y retirada. Para los tiempos de la vista previa se descartan los primeros 16 de 96 fotogramas. |
@@ -136,4 +147,6 @@ Ejecuta `python -B tools/perf/test_metrics.py` para comprobar los cálculos de p
 
 Desde `project/minecolonies`, ejecuta `python -B tools/perf/report.py` para regenerar [informe.html](../../../../docs/performance/1.0.23/informe.html) con los CSV de la rama. Solo necesita la biblioteca estándar de Python y se abre directamente en el navegador. También admite una carpeta de CSV como primer argumento y `--output ruta.html` para cambiar el destino. Los enlaces a las tablas y los documentos usan rutas relativas a la carpeta del informe.
 
-Cada fila representa una escena. Elige un lado, una medida y luego una fila para ver los valores de cada ejecución. El generador descarta las ventanas excluidas por el protocolo y detecta duplicados, parejas incompletas o recuentos de muestras desiguales. La variación se calcula dentro de cada pareja antes de resumir sus porcentajes.
+Ejecuta `python -B tools/perf/medians.py` para reconstruir [las tablas de medianas](../../../../docs/performance/1.0.23/MEDIANAS.md). Ambos informes emparejan las filas por lado, escenario y número y comprueban que las condiciones disponibles coincidan. Para el ensayo de nombres exigen los mismos JAR de distribución y de medida. La selección de la versión final compara el SHA-256 completo del JAR de prueba con el manifiesto de distribución.
+
+Cada fila representa una escena. Elige un lado, una medida y luego una fila para ver los valores de cada ejecución. Cuando hay grabaciones JFR o varias compilaciones, puedes limitar las mediciones en el selector de la derecha. La prueba de la colonia de Destiny muestra por defecto las ventanas sin JFR. El generador descarta las ventanas excluidas por el protocolo y detecta duplicados, parejas incompletas o recuentos de muestras desiguales. La variación se calcula dentro de cada pareja antes de resumir sus porcentajes.

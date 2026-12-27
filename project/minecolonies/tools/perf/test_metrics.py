@@ -8,6 +8,7 @@ import unittest
 from analyze import summarize
 from compare import compare
 from report import pairs
+from medians import comparison
 
 
 class MetricTest(unittest.TestCase):
@@ -58,6 +59,15 @@ class MetricTest(unittest.TestCase):
 
     def test_empty_bus_has_no_bytes_per_event(self):
         self.assertIsNone(summarize(self.samples("empty", {"Tick": 0}, 0))["bytesPerEvent"])
+
+    def test_slow_calls_use_unrounded_time_and_matching_dispatch(self):
+        for duration, count in ((50_000_000, 0), (50_000_001, 1)):
+            sample = summarize(self.samples("slow", change={"elapsedNs": duration, "dispatchNs": 239000}))
+            self.assertEqual(sample["over50"], count)
+            self.assertEqual(sample["over50BusMs"], .239 * count)
+            self.assertEqual(sample["over50Ms"], 50 * count)
+            self.assertEqual(sample["msMax"], 50)
+            self.assertEqual(sample["msMean"], 9.5)
 
     def test_rejects_invalid_windows(self):
         for change in ({"startNs": 1}, {"gcCount": 3}, {"windowCpuNs": 123}):
@@ -114,6 +124,32 @@ class MetricTest(unittest.TestCase):
         row, = pairs(self.table("labels.csv", [b, a]))
         self.assertEqual(row["a"]["permanent"], 100)
         self.assertEqual(row["b"]["permanent"], 0)
+        for key in ("jar", "jarSHA256", "probeSHA256", "camera", "heap", "JFR", "diagnostics"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                list(pairs(self.table("labels.csv", [{**a, key: "1"}, {**b, key: "2"}])))
+
+    def test_medians_compare_within_pairs_before_aggregation(self):
+        values = [({"n": a}, {"n": b}) for a, b in ((1, 2), (10, 10), (100, 250))]
+        self.assertEqual(comparison(values, "n", 1), "10,0 → 10,0")
+        self.assertEqual(comparison(values, "%n", 1), "100,0 %")
+        self.assertEqual(comparison([({"n": 0}, {"n": 2})], "%n", 1), "—")
+        self.assertEqual(comparison(values, "missing", 0), "—")
+
+    def test_normalized_throughput(self):
+        run = dict(paths="5", rate="20", samples="50", meters="25", progressTicks="100", threadBytes="1048576")
+        for key, expected in (("speed", "5"), ("pathRate", "2"), ("mib", "20")):
+            self.assertEqual(comparison([(run, run)], key, 0), expected + " → " + expected)
+
+    def test_recording_and_release_compare_full_hashes(self):
+        a = dict(run="a", jar="base", pair=1, side="server", scene="jobs", samples=10,
+                 jarSHA256="a" * 64, JFR="1")
+        b = dict(a, run="b", jar="23", jarSHA256="b" * 64)
+        path = self.table("work.csv", [a, b])
+        row, = pairs(path, b["jarSHA256"])
+        self.assertTrue(row["jfr"])
+        self.assertTrue(row["release"])
+        row, = pairs(path, "b" * 63 + "0")
+        self.assertFalse(row["release"])
 
 
 if __name__ == "__main__":

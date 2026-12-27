@@ -23,6 +23,9 @@ def summarize(path):
     def total(key):
         return sum(r.get(key, 0) for r in rows)
 
+    # Calculate the budget crossing before rounding. Keep the dispatch time
+    # within those same calls so a long tick is not attributed to the bus by default.
+    slow = [r for r in rows if r["elapsedNs"] > 50_000_000]
     count = len(rows)
     frequency = 1e9 / statistics.mean(intervals)
     result = {
@@ -31,6 +34,11 @@ def summarize(path):
         "ms50": q(elapsed, .50),
         "ms95": q(elapsed, .95),
         "ms99": q(elapsed, .99),
+        "msMean": round(statistics.mean(elapsed), 4),
+        "msMax": round(elapsed[-1], 4),
+        "over50": len(slow),
+        "over50Ms": round(sum(r["elapsedNs"] for r in slow) / 1e6, 4),
+        "over50BusMs": round(sum(r.get("dispatchNs", 0) for r in slow) / 1e6, 4),
         "interval99": q(sorted(t / 1e6 for t in intervals), .99),
         "cpuMs": round(total("cpuNs") / count / 1e6, 4),
         "threadBytes": round(total("bytes") / count, 2),

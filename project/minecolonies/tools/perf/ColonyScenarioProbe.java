@@ -39,8 +39,14 @@ import com.minecolonies.coremod.entity.citizen.EntityCitizen;
 import com.minecolonies.coremod.util.ChunkDataHelper;
 import com.minecolonies.fabric.common.MinecraftForge;
 import com.minecolonies.fabric.event.SubscribeEvent;
+import com.minecolonies.fabric.event.TickEvent;
+import com.minecolonies.fabric.event.entity.EntityJoinLevelEvent;
+import com.minecolonies.fabric.event.entity.player.PlayerEvent;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
@@ -90,6 +96,7 @@ public final class ColonyScenarioProbe implements ModInitializer
     private float lastHealth;
     private boolean failed, claimed, deliveredStone, deliveredCobble, carriedStone, carriedCobble;
     private String lastRequests = "";
+    private int sampleSlot = -1;
 
     @Override
     public void onInitialize()
@@ -98,6 +105,108 @@ public final class ColonyScenarioProbe implements ModInitializer
         registerOrder();
         MinecraftForge.EVENT_BUS.register(this);
         ServerTickEvents.END_SERVER_TICK.register(this::step);
+        if (Boolean.getBoolean("probe.audit")) new DispatchAudit().attach();
+    }
+
+    /** Compare direct Fabric callbacks with the actual port listeners in the three-world fixture. */
+    public static final class DispatchAudit
+    {
+        private final long[] fabric = new long[12];
+        private final long[] port = new long[12];
+        private boolean open;
+        private int started, ended, errors;
+
+        private static int slot(final Level level)
+        {
+            if (level.dimension() == Level.OVERWORLD) return 2;
+            if (level.dimension() == Level.NETHER) return 4;
+            if (level.dimension() == Level.END) return 6;
+            throw new IllegalArgumentException("Unexpected dimension in audit");
+        }
+
+        private void attach()
+        {
+            MinecraftForge.EVENT_BUS.register(this);
+            ServerTickEvents.START_SERVER_TICK.register(server -> ++fabric[0]);
+            ServerTickEvents.END_SERVER_TICK.register(server -> {
+                ++fabric[1];
+                fabric[8] += server.getPlayerCount();
+            });
+            ServerTickEvents.START_WORLD_TICK.register(level -> ++fabric[slot(level)]);
+            ServerTickEvents.END_WORLD_TICK.register(level -> ++fabric[slot(level) + 1]);
+            ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> ++fabric[9]);
+            ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> ++fabric[10]);
+            ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> ++fabric[11]);
+            ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+                if (open) ++errors;
+                System.out.println("SCENARIO_AUDIT " + errors + " " + java.util.Arrays.toString(fabric) + " "
+                  + java.util.Arrays.toString(port));
+                MinecraftForge.EVENT_BUS.unregister(this);
+            });
+        }
+
+        @SubscribeEvent
+        public void serverTick(final TickEvent.ServerTickEvent event)
+        {
+            if (event.phase == TickEvent.Phase.START)
+            {
+                if (open) ++errors;
+                open = true;
+                started = ended = 0;
+                ++port[0];
+            }
+            else
+            {
+                if (!open || started != 7 || ended != 7) ++errors;
+                open = false;
+                ++port[1];
+            }
+        }
+
+        @SubscribeEvent
+        public void worldTick(final TickEvent.LevelTickEvent event)
+        {
+            final int index = slot(event.level);
+            final int bit = 1 << (index / 2 - 1);
+            if (!open) ++errors;
+            if (event.phase == TickEvent.Phase.START)
+            {
+                if ((started & bit) != 0) ++errors;
+                started |= bit;
+                ++port[index];
+            }
+            else
+            {
+                if ((started & bit) == 0 || (ended & bit) != 0) ++errors;
+                ended |= bit;
+                ++port[index + 1];
+            }
+        }
+
+        @SubscribeEvent
+        public void playerTick(final TickEvent.PlayerTickEvent event)
+        {
+            if (event.phase != TickEvent.Phase.END) ++errors;
+            ++port[8];
+        }
+
+        @SubscribeEvent
+        public void load(final EntityJoinLevelEvent event)
+        {
+            ++port[9];
+        }
+
+        @SubscribeEvent
+        public void connect(final PlayerEvent.PlayerLoggedInEvent event)
+        {
+            ++port[10];
+        }
+
+        @SubscribeEvent
+        public void disconnect(final PlayerEvent.PlayerLoggedOutEvent event)
+        {
+            ++port[11];
+        }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -555,6 +664,39 @@ public final class ColonyScenarioProbe implements ModInitializer
         }
     }
 
+    /** Exercise the actual inventory invalidation path without forcing a colony update. */
+    private void inventorySample(final String command)
+    {
+        if (knight == null || knight.getEntity().isEmpty()) throw new IllegalStateException("No guard for inventory sample");
+        final var inventory = knight.getInventory();
+        if (command.equals("sample-begin"))
+        {
+            if (sampleSlot != -1) throw new IllegalStateException("Existing inventory sample");
+            for (int slot = 0; slot < inventory.getSlots(); ++slot)
+            {
+                if (!inventory.getStackInSlot(slot).isEmpty()) continue;
+                final ItemStack marker = new ItemStack(Items.AMETHYST_SHARD, 7);
+                if (inventory.insertItem(slot, marker, true).isEmpty() && inventory.insertItem(slot, marker, false).isEmpty())
+                {
+                    sampleSlot = slot;
+                    break;
+                }
+            }
+            if (sampleSlot == -1) throw new IllegalStateException("No free inventory slot");
+        }
+        else
+        {
+            final int remove = command.equals("sample-partial") ? 4 : 3;
+            if (sampleSlot == -1 || !inventory.getStackInSlot(sampleSlot).is(Items.AMETHYST_SHARD)
+                || inventory.getStackInSlot(sampleSlot).getCount() != (remove == 4 ? 7 : 3)
+                || inventory.extractItem(sampleSlot, remove, false).getCount() != remove)
+                throw new IllegalStateException("Unexpected contents of inventory sample");
+        }
+        System.out.println("SCENARIO_INVENTORY " + command + " " + knight.getId() + " " + sampleSlot + " "
+          + inventory.getStackInSlot(sampleSlot).getCount() + " " + tick);
+        if (command.equals("sample-end")) sampleSlot = -1;
+    }
+
     private void step(MinecraftServer server)
     {
         if (failed) return;
@@ -570,6 +712,7 @@ public final class ColonyScenarioProbe implements ModInitializer
                 switch (command)
                 {
                     case "start" -> build(server);
+                    case "sample-begin", "sample-partial", "sample-end" -> inventorySample(command);
                     case "maps", "unmap" ->
                     {
                         final var level = server.overworld();

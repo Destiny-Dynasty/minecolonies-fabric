@@ -19,14 +19,15 @@ SCENARIOS = {
     "bus-servidor-1.0.1": "Bus en dedicado · 1.0.1",
     "bus-destiny-1.0.1": "Bus en Destiny · 1.0.1",
 }
-NUMBERS = ("samples rate ms50 ms95 ms99 interval99 cpuMs threadBytes posts busUs busBytes bytesPerEvent "
+NUMBERS = ("samples rate ms50 ms95 ms99 msMean msMax over50 over50Ms over50BusMs interval99 cpuMs threadBytes posts busUs busBytes bytesPerEvent "
            "paths encodes sends encodedB sentB gcCount gcMs workerBytesPerTick processCores pcCpuMean "
            "workerCpuMsPerTick threadMsIncludingGaps pcFreeMinGiB pcCpuMax alive issued reached meters "
            "tracked active roster goals permanent interactions delivery50 deliveryMax workTicks "
-           "arrived timeouts travel50 travel95 travel99 clearedBy enemies blocks deliveries").split()
+           "arrived timeouts travel50 travel95 travel99 clearedBy enemies blocks deliveries "
+           "blocksPerMinute deliveriesPerMinute progressTicks guards strikes counterHits").split()
 
 
-def pairs(file):
+def paired_rows(file):
     groups = defaultdict(dict)
     with file.open(encoding="utf-8-sig", newline="") as data:
         for row in csv.DictReader(data):
@@ -39,12 +40,34 @@ def pairs(file):
                 arm = {"original": "a", "base": "a", "23": "b", "strict": "b", "legacy": "b"}[row["jar"]]
             if arm in group:
                 raise ValueError((file, row["run"], row["scene"], "duplicate"))
-            group[arm] = {"run": row["run"], "hash": row.get("jarSHA256", "")[:12],
-                          **{k: float(row[k]) for k in NUMBERS if row.get(k)}}
+            group[arm] = row
     for (side, scene, pair), group in groups.items():
-        if set(group) != {"a", "b"} or group["a"]["samples"] != group["b"]["samples"]:
-            raise ValueError((file, side, scene, pair))
-        yield {"side": side, "scene": scene, "pair": pair, **group}
+        key = (file, side, scene, pair)
+        if set(group) != {"a", "b"}:
+            raise ValueError((*key, "missing arm"))
+        a, b = group["a"], group["b"]
+        if float(a["samples"]) <= 0:
+            raise ValueError((*key, "empty window"))
+        required = ["samples", "JFR", "diagnostics", "camera", "heap"]
+        if a.get("alwaysRenderNameTag") or b.get("alwaysRenderNameTag"):
+            if a.get("alwaysRenderNameTag") != "on" or b.get("alwaysRenderNameTag") != "off":
+                raise ValueError((*key, "inconsistent comparison"))
+            required.extend(["jar", "jarSHA256", "probeSHA256"])
+        for column in required:
+            if a.get(column) != b.get(column):
+                raise ValueError((*key, column))
+        yield side, scene, pair, a, b
+
+
+def pairs(file, release_hash=None):
+    def values(row):
+        return {"run": row["run"], "hash": row.get("jarSHA256", "")[:12],
+                **{k: float(row[k]) for k in NUMBERS if row.get(k)}}
+
+    for side, scene, pair, a, b in paired_rows(file):
+        yield {"side": side, "scene": scene, "pair": pair, "jfr": a.get("JFR") == "1",
+               "release": bool(release_hash and b.get("jarSHA256") == release_hash),
+               "a": values(a), "b": values(b)}
 
 
 def main():
@@ -52,7 +75,9 @@ def main():
     parser.add_argument("folder", nargs="?", type=Path, default=DEFAULT)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    data = {key: {"label": label, "rows": list(pairs(args.folder / (key + ".csv")))}
+    manifest = args.folder / "distribucion.json"
+    release = json.loads(manifest.read_text(encoding="utf-8-sig"))["minecolonies"]["sha256"] if manifest.is_file() else None
+    data = {key: {"label": label, "rows": list(pairs(args.folder / (key + ".csv"), release))}
             for key, label in SCENARIOS.items()}
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
     template = Path(__file__).with_name("report.template.html").read_text(encoding="utf-8")

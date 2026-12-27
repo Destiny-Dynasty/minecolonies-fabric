@@ -14,8 +14,8 @@ svg{width:85px;flex:none}h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,40px);lett
 h2{font-size:21px;letter-spacing:-.55px}small,.over{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:1.6px}
 header .over{color:#b6dbb4;margin:0 0 7px}header p{color:#d3e2dc;margin-top:8px}
 main{padding-bottom:32px}section,.controls{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:21px 24px;margin:16px 0;box-shadow:0 2px 1px #22382f04}
-.controls{display:grid;gap:16px;grid-template-columns:1.45fr .85fr 1.1fr;margin-top:-15px}
-label{display:block;font-size:13px;font-weight:650}select{margin-top:5px;width:100%;padding:9px 11px;border-radius:6px;color:var(--ink);border:1px solid #afc2b6;font:15px "Segoe UI",system-ui;background:white}
+.controls{display:grid;gap:16px;grid-template-columns:minmax(0,1.35fr) minmax(0,.64fr) minmax(0,1.15fr) minmax(0,.86fr);margin-top:-15px}
+label{display:block;min-width:0;font-size:13px;font-weight:650}select{margin-top:5px;width:100%;padding:9px 11px;border-radius:6px;color:var(--ink);border:1px solid #afc2b6;font:15px "Segoe UI",system-ui;background:white}
 button{font:inherit;color:inherit;cursor:pointer}a{color:#065f54;text-underline-offset:3px}
 :is(button,select,a,summary):focus-visible{outline:3px solid #276ce0;outline-offset:2px}
 .legend,.subhead,.links{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.subhead{justify-content:space-between;margin-bottom:7px}.legend{font-size:14px}
@@ -34,14 +34,18 @@ table{width:100%;border-collapse:collapse;text-align:right;font-size:14px;white-
 td,th{border-bottom:1px solid var(--line);padding:8px 11px}th{background:var(--soft);font-weight:600}
 td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{padding:2px 0 12px}
 .links{margin-bottom:9px;font-size:14px}.links a{font-weight:600}details{margin:8px 0}summary{cursor:pointer;color:#135c50;font-weight:600}
+@media(max-width:970px){
+ .controls{grid-template-columns:1fr 1fr}
+}
 @media(max-width:760px){
- main,header>div{padding-inline:14px}section,.controls{padding:15px 13px}.controls{grid-template-columns:1fr 1fr;gap:9px}label:first-child{grid-column:1/-1}
+ main,header>div{padding-inline:14px}section,.controls{padding:15px 13px}.controls{grid-template-columns:1fr 1fr;gap:9px}
  svg{display:none}h1{letter-spacing:-.7px}.subhead{gap:3px}.legend{gap:11px}
  .bars{grid-template-columns:minmax(80px,1fr) 78px 78px 66px;gap:4px;font-size:13px}
  .bars .track{grid-row:2;grid-column:1/-1;margin:2px 0}.barhead{font-size:11px;padding-inline:6px}.barhead span:nth-child(2){display:none}
  button.bars{padding:8px 5px}.track span{height:7px}select{font-size:14px;padding:9px 4px}
 }
-@media(max-width:430px){.controls{grid-template-columns:1fr}.bars{grid-template-columns:minmax(68px,1fr) 73px 73px 55px;font-size:12px}.barhead{font-size:11px}.legend{font-size:13px}}
+@media(max-width:580px){.controls{grid-template-columns:1fr}}
+@media(max-width:430px){.bars{grid-template-columns:minmax(68px,1fr) 73px 73px 55px;font-size:12px}.barhead{font-size:11px}.legend{font-size:13px}}
 @media print{body{background:white}section,.controls{break-inside:avoid;box-shadow:none}*{print-color-adjust:exact}.links{display:none}}
 </style>
 </head>
@@ -58,6 +62,7 @@ td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{p
 <label>Prueba<select id="dataset"></select></label>
 <label>Hilo<select id="side"></select></label>
 <label>Medida<select id="metric"></select></label>
+<label>Mediciones<select id="subset"></select></label>
 </div>
 <section aria-labelledby="heading">
 <div class="subhead"><h2 id="heading"></h2><div class="legend"><span id="left"></span><span id="right"></span></div></div>
@@ -70,11 +75,11 @@ td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{p
 </section>
 <section aria-labelledby="detail" aria-live="polite">
 <div class="subhead"><h2 id="detail"></h2><span id="count" class="muted"></span></div>
-<div class="details"><table><thead><tr><th scope="col">Ejecución</th><th scope="col">Valor</th><th scope="col">Muestras</th><th id="rate" scope="col"></th><th scope="col">CPU equipo</th><th scope="col">RAM libre mín.</th><th scope="col">SHA-256 inicial</th></tr></thead><tbody id="results"></tbody></table></div>
+<div class="details"><table><thead><tr><th scope="col">Ejecución</th><th scope="col">Valor</th><th scope="col">Muestras</th><th scope="col">JFR</th><th id="rate" scope="col"></th><th scope="col">CPU equipo</th><th scope="col">RAM libre mín.</th><th scope="col">SHA-256 inicial</th></tr></thead><tbody id="results"></tbody></table></div>
 <p class="muted" id="pairNote"></p>
 </section>
 <footer>
-<div class="links"><a id="source">Abrir CSV de esta prueba</a><a href="DATOS.md">Guía de columnas</a><a href="REVISION.md">Cambios de IA</a><a href="EVENTOS.md">Control del bus</a><a href="../../PERFORMANCE_1.0.23.md">Informe completo</a></div>
+<div class="links"><a id="source">Abrir CSV de esta prueba</a><a href="DATOS.md">Guía de columnas</a><a href="MEDIANAS.md">Medianas</a><a href="REVISION.md">Cambios de IA</a><a href="EVENTOS.md">Control del bus</a><a href="../../PERFORMANCE_1.0.23.md">Informe completo</a></div>
 <p>Máquina compartida y procesos aislados. Los resultados abarcan varias compilaciones de desarrollo. La memoria asignada mide objetos creados durante la ejecución. El equipo puede liberar esos objetos después.</p>
 </footer>
 </main>
@@ -92,9 +97,11 @@ const notes={
  "incursion":"Incursión de 24 bárbaros. Los guardias deben sobrevivir y despejar la zona.",
  "poblacion-debug":"Registro de IA habilitado. Las comparaciones usan las parejas completas. La captura adicional sin pareja queda en el CSV."
 };
-const $dataset=el("dataset"),$side=el("side"),$metric=el("metric");
+const $dataset=el("dataset"),$side=el("side"),$metric=el("metric"),$subset=el("subset");
 const metrics={
  threadBytes:["Asignaciones del hilo","B",0,-1],ms50:["Duración p50","ms",3,-1],ms95:["Duración p95","ms",3,-1],ms99:["Duración p99","ms",3,-1],
+ msMean:["Duración media","ms",3,-1],msMax:["Duración máxima","ms",3,-1],over50:["Llamadas de más de 50 ms","",0,-1],
+ over50Ms:["Duración de las llamadas lentas","ms",2,-1],over50BusMs:["Bus en llamadas lentas","ms",2,-1],
  interval99:["Intervalo p99","ms",3,-1],rate:["Frecuencia","",2,1],cpuMs:["CPU del hilo","ms",3,-1],processCores:["CPU del proceso","núcleos",3,-1],
  threadMsIncludingGaps:["CPU del hilo con intervalos","ms",3,-1],workerCpuMsPerTick:["CPU de rutas","ms",3,-1],
  workerBytesPerTick:["Asignaciones de rutas","B",0,-1],paths:["Búsquedas de ruta","",0,0],
@@ -103,6 +110,8 @@ const metrics={
  active:["Residentes activos en el cliente","",0,0],alive:["Ciudadanos vivos en el servidor","",0,0],
  issued:["Órdenes de movimiento","",0,0],reached:["Destinos alcanzados","",0,1],
  meters:["Distancia observada","bloques",0,0],goals:["Tareas locales de IA","",0,0],delivery50:["Entrega p50","ticks",0,-1],deliveryMax:["Entrega más lenta","ticks",0,-1],
+ blocksPerMinute:["Bloques por minuto","",2,1],deliveriesPerMinute:["Entregas por minuto","",2,1],
+ guards:["Guardias supervivientes","",0,1],strikes:["Golpes a los invasores","",0,0],counterHits:["Golpes a los guardias","",0,0],
  blocks:["Bloques colocados","",0,1],deliveries:["Entregas","",0,1],workTicks:["Trabajo completo","ticks",0,-1],
  travel50:["Viaje p50","ticks",0,-1],travel95:["Viaje p95","ticks",0,-1],travel99:["Viaje p99","ticks",0,-1],
  arrived:["Viajes completados","",0,1],timeouts:["Viajes caducados","",0,-1],clearedBy:["Fin de incursión","ticks",0,-1],enemies:["Enemigos restantes","",0,-1],
@@ -130,7 +139,26 @@ function cell(parent,tag,value,cls){
  return box;
 }
 let current="";
-function rows(){return data[$dataset.value].rows.filter(r=>r.side===$side.value)}
+const subsets={
+ all:["Todas las parejas",()=>true],
+ quiet:["Sin grabación JFR",r=>!r.jfr],
+ jfr:["Con grabación JFR",r=>r.jfr],
+ release:["Solo JAR final",r=>r.release]
+};
+function samples(){return data[$dataset.value].rows.filter(r=>r.side===$side.value)}
+function rows(){return samples().filter(subsets[$subset.value][1])}
+function switchFilter(reset){
+ const previous=$subset.value, seen=samples();
+ $subset.replaceChildren();
+ for(const [key,[label,include]] of Object.entries(subsets)){
+   const selected=seen.filter(include);
+   if(key==="all" || (selected.length && selected.length<seen.length))option($subset,key,label);
+ }
+ const wanted=reset?($dataset.value==="clientes-colonia"?"quiet":"all"):previous;
+ if(Array.from($subset.options).some(o=>o.value===wanted))$subset.value=wanted;
+ $subset.disabled=$subset.options.length===1;
+ switchSide(reset);
+}
 function switchTest(){
  const choice=$side.value;
  $side.replaceChildren();
@@ -139,7 +167,7 @@ function switchTest(){
  if(sides.has(choice))$side.value=choice;
  if(["clientes-colonia","nombres"].includes($dataset.value))$side.value="client";
  current="";
- switchSide(true);
+ switchFilter(true);
 }
 function switchSide(reset){
  const previous=$metric.value;
@@ -208,20 +236,26 @@ function draw(){
           cell(tr,"td",arm.run);
           cell(tr,"td",num(arm[key],digits)+(unit?" "+unit:""));
           cell(tr,"td",num(arm.samples,0));
+          cell(tr,"td",c.jfr?"Sí":"No");
           cell(tr,"td",num(arm.rate,2));
           cell(tr,"td",arm.pcCpuMean==null?"—":num(arm.pcCpuMean)+" %");
           cell(tr,"td",arm.pcFreeMinGiB==null?"—":num(arm.pcFreeMinGiB,2)+" GiB");
           cell(tr,"td",arm.hash||"Ver control");
         }
       }
-      el("pairNote").textContent=event?"La tabla de controles del bus recoge las huellas completas de ambas versiones.":"Las filas alternan la referencia y el cambio para cada pareja. El orden real de arranque alternó entre tandas.";
+      el("pairNote").textContent=event?"La tabla de controles del bus recoge las huellas completas de ambas versiones.":"Las filas alternan la referencia y el cambio para cada pareja. JFR indica si la grabación de Java Flight Recorder estaba activa. El filtro de JAR final exige el SHA-256 de la distribución.";
    }
    row.addEventListener("click",select);
    if(scene===current)select();
  }
  const messages={
+  blocksPerMinute:"Ritmo de colocación desde el inicio del trabajo hasta completar las cuatro obras.",
+  deliveriesPerMinute:"El plazo se calcula hasta que se sirven los dos materiales a cada una de las cuatro obras.",
   rate:"El servidor tiene un límite de 20 TPS y el cliente de 90 FPS.",
   interval99:"Incluye la espera entre llamadas. Un servidor estable dedica un intervalo de unos 50 ms a cada tick.",
+  over50:"Número de ticks o fotogramas cuyo trabajo duró más de 50 ms. Se compara la duración antes de redondear y se excluye la espera entre llamadas.",
+  over50Ms:"Tiempo completo acumulado de las llamadas de más de 50 ms en la ventana. Incluye el trabajo y las pausas dentro de cada llamada.",
+  over50BusMs:"Tiempo acumulado en el bus y sus receptores solo durante las llamadas de más de 50 ms. Incluye las pausas que coincidan con el reparto.",
   paths:"Los recuentos cubren toda la ventana. Interprétalos junto a las llegadas y los tiempos de viaje.",
   reached:"Se cuentan llegadas a menos de 1,5 bloques del destino. Las órdenes periódicas pueden cambiar antes de llegar.",
   bytesPerEvent:"Los bytes de cada envío incluyen el trabajo de los receptores.",
@@ -244,7 +278,8 @@ function draw(){
 }
 for(const [key,group] of Object.entries(data))option($dataset,key,group.label);
 $dataset.addEventListener("change",switchTest);
-$side.addEventListener("change",()=>switchSide(false));
+$side.addEventListener("change",()=>switchFilter(false));
+$subset.addEventListener("change",()=>switchSide(false));
 $metric.addEventListener("change",draw);
 switchTest();
 </script>
