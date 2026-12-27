@@ -9,7 +9,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -19,7 +18,7 @@ public class View extends Pane
 {
     protected List<Pane> children = new ArrayList<>();
     private static final Pane[] NO_CHILDREN = new Pane[0];
-    private Pane[] updateSnapshot = NO_CHILDREN;
+    private Pane[] childSnapshot = NO_CHILDREN;
     protected int padding = 0;
 
     /**
@@ -85,7 +84,7 @@ public class View extends Pane
         final double drawX = mx - paddedX;
         final double drawY = my - paddedY;
 
-        for (final Pane child : children)
+        for (final Pane child : snapshotChildren())
         {
             if (childIsVisible(child))
             {
@@ -103,7 +102,7 @@ public class View extends Pane
     @Override
     public void drawHidden()
     {
-        for (final Pane child : children)
+        for (final Pane child : snapshotChildren())
         {
             child.drawHidden();
         }
@@ -126,7 +125,7 @@ public class View extends Pane
         final double drawX = mx - paddedX;
         final double drawY = my - paddedY;
 
-        for (final Pane child : children)
+        for (final Pane child : snapshotChildren())
         {
             if (childIsVisible(child))
             {
@@ -152,9 +151,9 @@ public class View extends Pane
             return this;
         }
 
-        for (final Pane child : children)
+        for (int i = 0; i < children.size(); ++i)
         {
-            final Pane found = child.findPaneByID(id);
+            final Pane found = children.get(i).findPaneByID(id);
             if (found != null)
             {
                 return found;
@@ -168,14 +167,14 @@ public class View extends Pane
     @Override
     public <T extends Pane> T findPaneByType(final Class<T> type)
     {
-        if (super.findPaneByType(type) != null)
+        if (type.isInstance(this))
         {
             return type.cast(this);
         }
 
-        for (final Pane child : children)
+        for (int i = 0; i < children.size(); ++i)
         {
-            final T found = child.findPaneByType(type);
+            final T found = children.get(i).findPaneByType(type);
             if (found != null)
             {
                 return found;
@@ -189,7 +188,7 @@ public class View extends Pane
     public void setWindow(final BOWindow w)
     {
         super.setWindow(w);
-        for (final Pane child : children)
+        for (final Pane child : snapshotChildren())
         {
             child.setWindow(w);
         }
@@ -259,39 +258,39 @@ public class View extends Pane
     public void releaseListRow()
     {
         super.releaseListRow();
-        for (final Pane child : children)
+        for (final Pane child : snapshotChildren())
         {
             child.releaseListRow();
         }
     }
 
-    // Child callbacks can add/remove panes. Reuse the previous tick's snapshot if
+    // Drawing, input and update callbacks can change the tree. Reuse one snapshot if
     // even callers mutating the public children list kept the exact same order.
-    private Pane[] childrenForUpdate()
+    private Pane[] snapshotChildren()
     {
         if (children.isEmpty())
         {
-            return updateSnapshot = NO_CHILDREN;
+            return childSnapshot = NO_CHILDREN;
         }
-        if (updateSnapshot.length == children.size())
+        if (childSnapshot.length == children.size())
         {
             int i = 0;
-            while (i < updateSnapshot.length && children.get(i) == updateSnapshot[i])
+            while (i < childSnapshot.length && children.get(i) == childSnapshot[i])
             {
                 ++i;
             }
-            if (i == updateSnapshot.length)
+            if (i == childSnapshot.length)
             {
-                return updateSnapshot;
+                return childSnapshot;
             }
         }
-        return updateSnapshot = children.toArray(Pane[]::new);
+        return childSnapshot = children.toArray(Pane[]::new);
     }
 
     @Override
     public void onUpdate()
     {
-        for (final Pane child : childrenForUpdate())
+        for (final Pane child : snapshotChildren())
         {
             if (child.shouldDraw())
             {
@@ -402,7 +401,7 @@ public class View extends Pane
     public void removeChild(final Pane child)
     {
         children.remove(child);
-        updateSnapshot = NO_CHILDREN;
+        childSnapshot = NO_CHILDREN;
         child.setParentView(null);
     }
 
@@ -455,13 +454,13 @@ public class View extends Pane
     public boolean mouseEventProcessor(final double mx, final double my, final MouseEventCallback panePredicate,
         final MouseEventCallback eventCallbackPositive, final MouseEventCallback eventCallbackNegative)
     {
-        final ListIterator<Pane> it = children.listIterator(children.size());
+        final Pane[] panes = snapshotChildren();
         final double mxChild = mx - x - padding;
         final double myChild = my - y - padding;
         boolean invokedPositive = false;
-        while (it.hasPrevious())
+        for (int i = panes.length - 1; i >= 0; --i)
         {
-            final Pane child = it.previous();
+            final Pane child = panes[i];
             if (panePredicate.accept(child, mxChild, myChild) && !invokedPositive)
             {
                 if (eventCallbackNegative != null)

@@ -29,6 +29,49 @@ public class ScrollingListTest
     }
 
     @Test
+    public void callbacksCanChangeOrderWithoutBreakingTraversalOrLookups()
+    {
+        class Target extends View {}
+        final View root = new View();
+        final View container = new View();
+        final View top = new Target();
+        final View replacement = new Target();
+        top.setID("target");
+        replacement.setID("target");
+        container.addChild(top);
+        root.addChild(container);
+        root.addChild(replacement);
+        assertSame(top, root.findPaneByID("target"));
+        assertSame(top, root.findPaneByType(Target.class));
+        final int[] visited = new int[1];
+        root.mouseEventProcessor(0, 0, (p, x, y) -> true, (p, x, y) -> {
+            if (visited[0]++ == 0)
+            {
+                assertSame(replacement, p);
+                root.removeChild(replacement);
+                root.addChild(replacement, 0);
+            }
+            else assertSame(container, p);
+            return false;
+        }, (p, x, y) -> false);
+        assertEquals(2, visited[0]);
+        assertSame(replacement, root.findPaneByID("target"));
+        assertSame(replacement, root.findPaneByType(Target.class));
+        final View removing = new View()
+        {
+            @Override public void drawHidden() { root.removeChild(this); }
+        };
+        root.addChild(removing);
+        root.drawHidden();
+        root.drawHidden();
+        assertEquals(2, root.getChildren().size());
+        root.getChildren().set(0, new View());
+        assertSame(top, root.findPaneByID("target"));
+        assertSame(top, root.findPaneByType(Target.class));
+        assertNull(root.findPaneByID("missing"));
+    }
+
+    @Test
     public void jumpsScrollingAndFilteringKeepLogicalIndicesAndBoundedPanes() throws Exception
     {
         final var template = template();
