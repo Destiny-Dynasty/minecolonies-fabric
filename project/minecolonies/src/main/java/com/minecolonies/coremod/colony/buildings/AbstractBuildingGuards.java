@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.colony.buildings;
 
+import net.minecraft.world.entity.Entity;
+import com.minecolonies.coremod.util.TeleportHelper;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
@@ -21,7 +24,6 @@ import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingMiner;
 import com.minecolonies.coremod.colony.jobs.AbstractJobGuard;
 import com.minecolonies.coremod.colony.requestsystem.locations.EntityLocation;
 import com.minecolonies.coremod.colony.requestsystem.locations.StaticLocation;
-import com.minecolonies.coremod.entity.ai.citizen.guard.AbstractEntityAIGuard;
 import com.minecolonies.coremod.entity.pathfinding.Pathfinding;
 import com.minecolonies.coremod.entity.pathfinding.pathjobs.PathJobRandomPos;
 import com.minecolonies.coremod.items.ItemBannerRallyGuards;
@@ -123,6 +125,10 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
      */
     private UUID followPlayerUUID;
 
+    /** The scroll applies to one tower order. Retain no player or guard object across logouts. */
+    private long followUntil;
+    private Set<UUID> summoned = Set.of();
+
     /**
      * The location the guard has been set to rally to.
      */
@@ -218,6 +224,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
     {
         super.deserializeNBT(compound);
 
+        patrolTargets.clear();
         final ListTag wayPointTagList = compound.getList(NBT_PATROL_TARGETS, Tag.TAG_COMPOUND);
         for (int i = 0; i < wayPointTagList.size(); ++i)
         {
@@ -232,11 +239,18 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
             minePos = NbtUtils.readBlockPos(compound.getCompound(NBT_MINE_POS));
         }
 
-        if (compound.contains(NBT_PLAYER_UUID))
+        followPlayerUUID = compound.hasUUID(NBT_PLAYER_UUID) ? compound.getUUID(NBT_PLAYER_UUID) : null;
+        followUntil = compound.getLong("scrollFollowUntil");
+        summoned = Set.of();
+        if (followUntil > 0)
         {
-            followPlayerUUID = compound.getUUID(NBT_PLAYER_UUID);
+            final Set<UUID> guards = new HashSet<>();
+            for (final Tag tag : compound.getList("scrollGuards", Tag.TAG_INT_ARRAY))
+            {
+                if (((net.minecraft.nbt.IntArrayTag) tag).size() == 4) guards.add(NbtUtils.loadUUID(tag));
+            }
+            summoned = guards;
         }
-
     }
 
     @Override
@@ -262,6 +276,13 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
         if (followPlayerUUID != null)
         {
             compound.putUUID(NBT_PLAYER_UUID, followPlayerUUID);
+            if (followUntil > 0)
+            {
+                compound.putLong("scrollFollowUntil", followUntil);
+                final ListTag guards = new ListTag();
+                for (final UUID guard : summoned) guards.add(NbtUtils.createUUID(guard));
+                compound.put("scrollGuards", guards);
+            }
         }
 
         return compound;
@@ -278,8 +299,9 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
             buf.writeBlockPos(pos);
         }
 
-        buf.writeInt(this.getAssignedCitizenSnapshot().size());
-        for (final ICitizenData citizen : this.getAssignedCitizenSnapshot())
+        final Set<ICitizenData> assigned = getAssignedCitizenSnapshot();
+        buf.writeInt(assigned.size());
+        for (final ICitizenData citizen : assigned)
         {
             buf.writeInt(citizen.getId());
         }
@@ -311,7 +333,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
     /**
      * The guards which arrived at the patrol positions
      */
-    private final Set<AbstractEntityCitizen> arrivedAtPatrol = new HashSet<>();
+    private final Set<UUID> arrivedAtPatrol = new HashSet<>();
 
     /**
      * The last patrol position
@@ -327,6 +349,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
     public void onColonyTick(final IColony colony)
     {
         super.onColonyTick(colony);
+        checkTemporaryFollow();
 
         if (patrolTimer > 0 && getSetting(GUARD_TASK).getValue().equals(GuardTaskSetting.PATROL))
         {
@@ -354,7 +377,7 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
             patrolTimer = 1;
         }
 
-        arrivedAtPatrol.add(guard);
+        arrivedAtPatrol.add(guard.getUUID());
 
         if (getAssignedCitizenSnapshot().size() <= arrivedAtPatrol.size() || patrolTimer <= 0)
         {
@@ -377,18 +400,19 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
      */
     private void startPatrolNext()
     {
+        final var assigned = getAssignedCitizenSnapshot();
+        if (assigned.isEmpty())
+        {
+            clearPatrol();
+            return;
+        }
         getNextPatrolTarget(true);
         patrolTimer = 5;
-
-        for (final ICitizenData curguard : getAssignedCitizenSnapshot())
+        for (final ICitizenData data : assigned)
         {
-            if (curguard.getEntity().isPresent())
-            {
-                if (curguard.getEntity().get().getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard guardEntity)
-                {
-                    ((AbstractEntityAIGuard<?, ?>) guardEntity.getWorkerAI()).setNextPatrolTarget(lastPatrolPoint);
-                }
-            }
+            if (data.getEntity().isEmpty()) continue;
+            final AbstractJobGuard<?> job = data.getJob(AbstractJobGuard.class);
+            if (job != null && job.getWorkerAI() != null) job.getWorkerAI().setNextPatrolTarget(lastPatrolPoint);
         }
         arrivedAtPatrol.clear();
     }
@@ -411,7 +435,9 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
 
         if (lastPatrolPoint == null)
         {
-            lastPatrolPoint = getAssignedCitizenSnapshot().iterator().next().getLastPosition();
+            final var assigned = getAssignedCitizenSnapshot();
+            if (assigned.isEmpty()) return getPosition();
+            lastPatrolPoint = assigned.iterator().next().getLastPosition();
             return lastPatrolPoint;
         }
 
@@ -637,10 +663,70 @@ public abstract class AbstractBuildingGuards extends AbstractBuilding implements
         }
     }
 
+    public void beginTemporaryFollow(final Player player, final Set<UUID> guards, final long until)
+    {
+        getSetting(GUARD_TASK).set(GuardTaskSetting.FOLLOW);
+        setPlayerToFollow(player);
+        followUntil = until;
+        summoned = Set.copyOf(guards);
+    }
+
+    /** Checked by the tower and by remote guards when their tower is unloaded. */
+    public boolean checkTemporaryFollow()
+    {
+        if (followUntil == 0 || colony.getWorld() == null) return false;
+        final boolean following = GuardTaskSetting.FOLLOW.equals(getTask());
+        if (following && colony.getWorld().getGameTime() < followUntil) return false;
+
+        final Set<UUID> returning = summoned;
+        followUntil = 0;
+        summoned = Set.of();
+        markDirty();
+        if (!following) return false;
+        followPlayerUUID = null;
+        getSetting(GUARD_TASK).set(GuardTaskSetting.PATROL);
+        final var world = colony.getWorld();
+        final boolean homeLoaded = WorldUtil.isEntityBlockLoaded(world, getID());
+        for (final ICitizenData data : getAssignedCitizenSnapshot())
+        {
+            final var guard = data.getEntity().orElse(null);
+            if (guard == null || !guard.isAlive() || !returning.contains(guard.getUUID()) || guard.level() != world) continue;
+            if (homeLoaded && TeleportHelper.teleportCitizen(guard, world, getID()))
+            {
+                data.setNextRespawnPosition(null);
+            }
+            else
+            {
+                data.setNextRespawnPosition(getID());
+                guard.remove(Entity.RemovalReason.DISCARDED);
+            }
+        }
+        return true;
+    }
+
+    private void clearPatrol()
+    {
+        if (pathResult != null) pathResult.cancel();
+        pathResult = null;
+        arrivedAtPatrol.clear();
+        patrolTimer = 0;
+    }
+
+    @Override
+    public void onDestroyed()
+    {
+        clearPatrol();
+        super.onDestroyed();
+    }
+
     @Override
     public void setPlayerToFollow(final Player player)
     {
         this.followPlayerUUID = player.getUUID();
+        followUntil = 0;
+        summoned = Set.of();
+        clearPatrol();
+        markDirty();
 
         for (final ICitizenData iCitizenData : getAssignedCitizenSnapshot())
         {

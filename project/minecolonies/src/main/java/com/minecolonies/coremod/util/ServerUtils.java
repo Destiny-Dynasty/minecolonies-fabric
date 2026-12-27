@@ -1,7 +1,6 @@
 package com.minecolonies.coremod.util;
 
 import com.minecolonies.api.colony.permissions.ColonyPlayer;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
@@ -133,18 +132,7 @@ public final class ServerUtils
     @Nullable
     public static Player getPlayerFromUUID(@Nullable final UUID uuid, @NotNull final Level world)
     {
-        if (uuid == null)
-        {
-            return null;
-        }
-        final List<ServerPlayer> allPlayers = world.getServer().getPlayerList().getPlayers();
-        for (@NotNull final ServerPlayer player : allPlayers)
-        {
-            if (player.getUUID().equals(uuid))
-            {
-                return player;
-            }
-        }
-        return null;
+        if (uuid == null || world == null || world.getServer() == null) return null;
+        return world.getServer().getPlayerList().getPlayer(uuid);
     }
 }

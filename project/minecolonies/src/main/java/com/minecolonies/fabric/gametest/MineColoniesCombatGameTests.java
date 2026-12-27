@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.buildings.modules.settings.GuardTaskSetting;
+import net.minecraft.server.level.ServerPlayer;
 import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.ShipBasedRaiderUtils;
 import java.util.Set;
 import net.minecraft.world.level.Level;
@@ -212,8 +214,7 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         helper.succeed();
     }
 
-    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_druid_splash")
-    public void druidSplashSeparatesAlliesAndEnemiesOnVanillaImpact(final GameTestHelper helper)
+    private static BuildingGuardTower createGuardTower(final GameTestHelper helper, final ServerPlayer owner)
     {
         helper.assertTrue(StructurePacks.waitUntilFinishedLoading(), "Structure pack loading interrupted");
         final ServerLevel level = helper.getLevel();
@@ -225,8 +226,8 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         }
         level.setBlockAndUpdate(hall, ModBlocks.blockHutTownHall.defaultBlockState());
         level.setBlockAndUpdate(post, ModBlocks.blockHutGuardTower.defaultBlockState());
-        final IColony colony = IColonyManager.getInstance().createColony(level, hall, helper.makeMockServerPlayerInLevel(),
-          "Druid test", Constants.DEFAULT_STYLE);
+        final IColony colony = IColonyManager.getInstance().createColony(level, hall, owner,
+          "Tower test", Constants.DEFAULT_STYLE);
         final TileEntityColonyBuilding townHall = (TileEntityColonyBuilding) level.getBlockEntity(hall);
         townHall.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
         townHall.setBlueprintPath("fundamentals/townhall1.blueprint");
@@ -235,6 +236,44 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         tower.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
         tower.setBlueprintPath("military/guardtower1.blueprint");
         final BuildingGuardTower guards = (BuildingGuardTower) colony.getBuildingManager().addNewBuilding(tower, level);
+        return guards;
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_follow_scroll")
+    public void temporaryFollowSurvivesReloadAndRespectsNewOrders(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final ServerPlayer owner = helper.makeMockServerPlayerInLevel();
+        final BuildingGuardTower guards = createGuardTower(helper, owner);
+        final GuardBuildingModule module = guards.getModuleMatching(GuardBuildingModule.class, job -> job.getJobEntry() == ModJobs.druid.get());
+        final ICitizenData data = guards.getColony().getCitizenManager().spawnOrCreateCitizen(null, level, guards.getID().above());
+        helper.assertTrue(module != null && module.assignCitizen(data), "Could not assign a guard");
+        final var guard = data.getEntity().orElseThrow();
+        final long now = level.getGameTime();
+        guards.beginTemporaryFollow(owner, Set.of(guard.getUUID()), now + 100);
+        helper.assertTrue(!guards.checkTemporaryFollow() && GuardTaskSetting.FOLLOW.equals(guards.getTask()), "Scroll expired early");
+        final var saved = guards.serializeNBT();
+        helper.assertTrue(saved.getLong("scrollFollowUntil") == now + 100 && saved.getList("scrollGuards", 11).size() == 1,
+          "Scroll lost the deployed guard or its deadline");
+        guards.setPlayerToFollow(owner);
+        helper.assertTrue(!guards.checkTemporaryFollow() && !guards.serializeNBT().contains("scrollFollowUntil") && GuardTaskSetting.FOLLOW.equals(guards.getTask()),
+          "A manual order kept the old timer");
+        saved.putLong("scrollFollowUntil", now);
+        guards.deserializeNBT(saved);
+        helper.assertTrue(guards.checkTemporaryFollow() && !guards.checkTemporaryFollow() && GuardTaskSetting.PATROL.equals(guards.getTask()),
+          "A restored deployment did not finish exactly once");
+        helper.assertTrue(data.getEntity().orElse(null) == guard && guard.isAlive() && guard.blockPosition().closerThan(guards.getID(), 12),
+          "An available home tower replaced or lost its guard");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_druid_splash")
+    public void druidSplashSeparatesAlliesAndEnemiesOnVanillaImpact(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BuildingGuardTower guards = createGuardTower(helper, helper.makeMockServerPlayerInLevel());
+        final IColony colony = guards.getColony();
+        final BlockPos post = guards.getID();
         final GuardBuildingModule module = guards.getModuleMatching(GuardBuildingModule.class, job -> job.getJobEntry() == ModJobs.druid.get());
         final ICitizenData data = colony.getCitizenManager().spawnOrCreateCitizen(null, level, post.above());
         helper.assertTrue(module != null && module.assignCitizen(data) && data.getJob() instanceof JobDruid, "Druid was not hired");
@@ -294,7 +333,6 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         enemy.discard();
         helper.succeed();
     }
-
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
     public void raidersTakeUsefulWaypointsInEitherDirection(final GameTestHelper helper)
     {

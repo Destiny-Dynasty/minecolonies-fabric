@@ -433,20 +433,14 @@ public abstract class AbstractEntityAIGuard<J extends AbstractJobGuard<J>, B ext
      */
     private IAIState follow()
     {
-        if (BlockPosUtil.getDistance2D(worker.blockPosition(), buildingGuards.getPositionToFollow()) > MAX_FOLLOW_DERIVATION)
+        if (buildingGuards instanceof AbstractBuildingGuards tower && tower.checkTemporaryFollow()) return DECIDE;
+        final BlockPos target = buildingGuards.getPositionToFollow();
+        if (BlockPosUtil.getDistance2D(worker.blockPosition(), target) > MAX_FOLLOW_DERIVATION)
         {
-            TeleportHelper.teleportCitizen(worker, worker.getCommandSenderWorld(), buildingGuards.getPositionToFollow());
+            TeleportHelper.teleportCitizen(worker, worker.getCommandSenderWorld(), target);
             return null;
         }
-
-        if (buildingGuards.isTightGrouping())
-        {
-            worker.isWorkerAtSiteWithMove(buildingGuards.getPositionToFollow(), GUARD_FOLLOW_TIGHT_RANGE);
-        }
-        else
-        {
-            worker.isWorkerAtSiteWithMove(buildingGuards.getPositionToFollow(), GUARD_FOLLOW_LOSE_RANGE);
-        }
+        worker.isWorkerAtSiteWithMove(target, buildingGuards.isTightGrouping() ? GUARD_FOLLOW_TIGHT_RANGE : GUARD_FOLLOW_LOSE_RANGE);
         return null;
     }
 
