@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.CitizenData;
 import com.minecolonies.coremod.colony.buildings.modules.settings.GuardTaskSetting;
 import net.minecraft.server.level.ServerPlayer;
 import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.ShipBasedRaiderUtils;
@@ -237,6 +238,31 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         tower.setBlueprintPath("military/guardtower1.blueprint");
         final BuildingGuardTower guards = (BuildingGuardTower) colony.getBuildingManager().addNewBuilding(tower, level);
         return guards;
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_growth")
+    public void childRestoresGrowthAndLeavesItsChildActivities(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final BuildingGuardTower tower = createGuardTower(helper, helper.makeMockServerPlayerInLevel());
+        final var roster = tower.getColony().getCitizenManager();
+        final CitizenData child = (CitizenData) roster.createAndRegisterCivilianData();
+        child.setIsChild(true);
+        child.setChildGrowthTicks(72000);
+        final var saved = child.serializeNBT();
+        child.setChildGrowthTicks(0);
+        child.deserializeNBT(saved);
+        helper.assertTrue(child.isChild() && child.getChildGrowthTicks() == 72000, "Reload lost growth progress");
+        roster.spawnOrCreateCivilian(child, level, tower.getID().above(), true);
+        final var live = (EntityCitizen) child.getEntity().orElseThrow();
+        helper.assertTrue(live.isBaby() && live.getEntityData().get(EntityCitizen.DATA_IS_CHILD), "Respawn lost the child model");
+        for (int i = 0; i < 550 && live.isBaby(); ++i) live.getCitizenAI().tick();
+        helper.assertTrue(!live.isBaby() && !child.isChild() && !live.getEntityData().get(EntityCitizen.DATA_IS_CHILD)
+            && !child.serializeNBT().contains("childGrowthTicks"), "A mature citizen retained child state");
+        child.setIsChild(true);
+        for (int i = 0; i < 550; ++i) live.getCitizenAI().tick();
+        helper.assertTrue(live.isBaby() && child.getChildGrowthTicks() < 4000, "A retired transition aged the same citizen twice");
+        helper.succeed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_follow_scroll")

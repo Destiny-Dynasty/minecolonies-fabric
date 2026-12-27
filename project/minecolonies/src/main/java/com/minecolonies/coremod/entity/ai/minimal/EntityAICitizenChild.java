@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.entity.ai.minimal;
 
+import com.minecolonies.coremod.colony.CitizenData;
+import com.minecolonies.api.entity.ai.statemachine.tickratestatemachine.ITickingTransition;
 import com.minecolonies.api.entity.ai.IStateAI;
 import com.minecolonies.api.entity.ai.statemachine.AIEventTarget;
 import com.minecolonies.api.entity.ai.statemachine.AITarget;
@@ -9,7 +11,6 @@ import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.ai.statemachine.states.IState;
 import com.minecolonies.api.entity.citizen.AbstractCivilianEntity;
 import com.minecolonies.api.entity.pathfinding.PathResult;
-import com.minecolonies.api.util.CompatibilityUtils;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.coremod.colony.colonyEvents.citizenEvents.CitizenGrownUpEvent;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
@@ -19,9 +20,7 @@ import net.minecraft.world.entity.player.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
 
 import static com.minecolonies.api.research.util.ResearchConstants.GROWTH;
 import static com.minecolonies.api.util.constant.TranslationConstants.MESSAGE_INFO_COLONY_CHILD_GREW_UP;
@@ -50,7 +49,7 @@ public class EntityAICitizenChild implements IStateAI
     }
 
     protected final EntityCitizen child;
-    private final   Random        rand = new Random();
+    private final List<ITickingTransition<IState>> transitions;
 
     /**
      * Timer for actions/between actions
@@ -95,7 +94,7 @@ public class EntityAICitizenChild implements IStateAI
     /**
      * The path for visiting the hut
      */
-    private PathResult visitingPath;
+    private PathResult<?> visitingPath;
 
     /**
      * Instantiates this task.
@@ -104,15 +103,29 @@ public class EntityAICitizenChild implements IStateAI
      */
     public EntityAICitizenChild(@NotNull final EntityCitizen citizen)
     {
-        super();
         this.child = citizen;
+        if (child.getCitizenData() instanceof CitizenData data) aiActiveTime = data.getChildGrowthTicks();
+        transitions = List.of(
+          new AITarget<IState>(CitizenAIState.IDLE, this::isReadyForActivity, () -> State.VISITING, 200),
+          new AIEventTarget<IState>(AIBlockingEventType.EVENT, this::tryGrowUp, () -> citizen.getCitizenAI().getState(), 500),
+          new AITarget<IState>(CitizenAIState.IDLE, this::searchEntityToFollow, () -> State.FOLLOWING, 200),
+          new AITarget<IState>(State.FOLLOWING, this::followingEntity, 20),
+          new AITarget<IState>(State.VISITING, this::visitHuts, 120));
+        transitions.forEach(citizen.getCitizenAI()::addTransition);
+    }
 
-        citizen.getCitizenAI().addTransition(new AITarget(CitizenAIState.IDLE, this::isReadyForActivity, () -> State.VISITING, 200));
-        citizen.getCitizenAI().addTransition(new AIEventTarget(AIBlockingEventType.EVENT, this::tryGrowUp, () -> citizen.getCitizenAI().getState(), 500));
-        citizen.getCitizenAI().addTransition(new AITarget(CitizenAIState.IDLE, this::searchEntityToFollow, () -> State.FOLLOWING, 200));
-
-        citizen.getCitizenAI().addTransition(new AITarget(State.FOLLOWING, this::followingEntity, 20));
-        citizen.getCitizenAI().addTransition(new AITarget(State.VISITING, this::visitHuts, 120));
+    public void detach()
+    {
+        final var machine = child.getCitizenAI();
+        transitions.forEach(machine::removeTransition);
+        if (machine.getState() instanceof State)
+        {
+            child.getNavigation().stop();
+            machine.reset();
+        }
+        if (visitingPath != null && visitingPath.isInProgress()) visitingPath.cancel();
+        visitingPath = null;
+        followTarget.clear();
     }
 
     /**
@@ -127,7 +140,7 @@ public class EntityAICitizenChild implements IStateAI
             actionTimer -= 100;
         }
 
-        if (canUse() && actionTimer <= 0 && rand.nextInt(10) == 0)
+        if (canUse() && actionTimer <= 0 && child.getRandom().nextInt(10) == 0)
         {
             setDelayForNextAction();
             return true;
@@ -141,7 +154,7 @@ public class EntityAICitizenChild implements IStateAI
     private void setDelayForNextAction()
     {
         // Delay next activity by 3-5min
-        actionTimer = rand.nextInt(2 * 60 * 20) + 3 * 60 * 20;
+        actionTimer = child.getRandom().nextInt(2 * 60 * 20) + 3 * 60 * 20;
     }
 
     /**
@@ -151,35 +164,25 @@ public class EntityAICitizenChild implements IStateAI
      */
     private boolean searchEntityToFollow()
     {
-        if (!isReadyForActivity())
+        if (!isReadyForActivity()) return false;
+        Entity closest = null;
+        double distance = START_FOLLOW_DISTANCE * START_FOLLOW_DISTANCE;
+        for (final Entity target : child.level().getEntities(child,
+          child.getBoundingBox().inflate(START_FOLLOW_DISTANCE, 1, START_FOLLOW_DISTANCE),
+          e -> e.isAlive() && !e.isSpectator() && (e instanceof AbstractCivilianEntity || e instanceof Player)))
         {
-            return false;
+            final double squared = child.distanceToSqr(target);
+            if (squared < distance)
+            {
+                distance = squared;
+                closest = target;
+            }
         }
-
-        CompatibilityUtils.getWorldFromCitizen(child)
-          // Search entities in radius
-          .getEntities(
-            child,
-            child.getBoundingBox().expandTowards(
-              (double) START_FOLLOW_DISTANCE,
-              1.0D,
-              (double) START_FOLLOW_DISTANCE),
-            // Limit entity classes
-            target -> target.isAlive() && (target instanceof AbstractCivilianEntity || target instanceof Player))
-          // Take the first entity
-          .stream()
-          .findFirst()
-          .ifPresent(entity -> followTarget = new WeakReference<>(entity));
-
-        if (followTarget.get() != null)
-        {
-            // Follow time 30-60seconds, in ticks
-            actionTimer = rand.nextInt(30 * 20) + 30 * 20;
-            followStart = child.blockPosition();
-
-            return true;
-        }
-        return false;
+        if (closest == null) return false;
+        followTarget = new WeakReference<>(closest);
+        actionTimer = child.getRandom().nextInt(30 * 20) + 30 * 20;
+        followStart = child.blockPosition();
+        return true;
     }
 
     /**
@@ -190,16 +193,15 @@ public class EntityAICitizenChild implements IStateAI
     private IState followingEntity()
     {
         actionTimer -= 20;
-        if (actionTimer <= 0 || followTarget.get() == null)
+        final Entity target = followTarget.get();
+        if (actionTimer <= 0 || target == null || !target.isAlive() || target.isSpectator() || target.level() != child.level())
         {
-            // run back to start position
-            child.getNavigation().moveToXYZ(followStart.getX(), followStart.getY(), followStart.getZ(), 1.0d);
-
+            followTarget.clear();
+            if (followStart != null) child.getNavigation().moveToXYZ(followStart.getX(), followStart.getY(), followStart.getZ(), 1.0d);
             setDelayForNextAction();
             return CitizenAIState.IDLE;
         }
-
-        child.getNavigation().moveToLivingEntity(followTarget.get(), 1.0d);
+        if (child.distanceToSqr(target) > 4.0) child.getNavigation().moveToLivingEntity(target, 1.0d);
         return State.FOLLOWING;
     }
 
@@ -210,43 +212,34 @@ public class EntityAICitizenChild implements IStateAI
      */
     private IState visitHuts()
     {
-        // Find a hut to visit
-        if (visitingPath == null && child.getCitizenColonyHandler().getColony() != null)
+        final var colony = child.getCitizenColonyHandler().getColony();
+        if (colony == null) return finishVisit();
+        final var buildings = colony.getBuildingManager().getBuildings();
+        if (buildings.isEmpty()) return finishVisit();
+        if (visitHutPos == null)
         {
-            // Visiting huts for 3min.
-            if (actionTimer <= 0 && visitHutPos == null)
-            {
-                actionTimer = 3 * 60 * 20;
-            }
-
-            int index = child.getCitizenColonyHandler().getColony().getBuildingManager().getBuildings().size();
-
-            index = rand.nextInt(index);
-
-            final List<BlockPos> buildings = new ArrayList<>(child.getCitizenColonyHandler().getColony().getBuildingManager().getBuildings().keySet());
-            visitHutPos = buildings.get(index);
-
+            int skip = child.getRandom().nextInt(buildings.size());
+            final var positions = buildings.keySet().iterator();
+            while (skip-- > 0) positions.next();
+            visitHutPos = positions.next();
+            if (actionTimer <= 0) actionTimer = 3 * 60 * 20;
+        }
+        actionTimer -= 120;
+        if (actionTimer <= 0 || !buildings.containsKey(visitHutPos) || child.blockPosition().closerThan(visitHutPos, 3)) return finishVisit();
+        if (visitingPath == null)
+        {
             visitingPath = child.getNavigation().moveToXYZ(visitHutPos.getX(), visitHutPos.getY(), visitHutPos.getZ(), 1.0d);
         }
+        // A completed or unreachable hut should not queue the identical route for several minutes.
+        return visitingPath != null && visitingPath.isInProgress() ? State.VISITING : finishVisit();
+    }
 
-        actionTimer -= 120;
-        // Visiting
-        if (actionTimer > 0)
-        {
-            // Path got interrupted by sth
-            if (visitingPath != null && !visitingPath.isInProgress())
-            {
-                visitingPath = child.getNavigation().moveToXYZ(visitHutPos.getX(), visitHutPos.getY(), visitHutPos.getZ(), 1.0d);
-            }
-
-            return State.VISITING;
-        }
-
-        child.getNavigation().stop();
+    private IState finishVisit()
+    {
+        if (visitingPath != null && visitingPath.isInProgress()) child.getNavigation().stop();
         visitingPath = null;
         visitHutPos = null;
         setDelayForNextAction();
-
         return CitizenAIState.IDLE;
     }
 
@@ -257,44 +250,29 @@ public class EntityAICitizenChild implements IStateAI
      */
     private boolean tryGrowUp()
     {
-        if (!child.isBaby())
+        if (!canUse()) return false;
+        final var colony = child.getCitizenColonyHandler().getColony();
+        if (colony == null) return false;
+        if (colony.useAdditionalChildTime(BONUS_TIME_COLONY))
         {
-            return false;
+            aiActiveTime = (int) Math.min(Integer.MAX_VALUE, (long) aiActiveTime + BONUS_TIME_COLONY);
+            if (child.getCitizenData() instanceof CitizenData data) data.setChildGrowthTicks(aiActiveTime);
         }
+        if (aiActiveTime < MIN_ACTIVE_TIME) return false;
 
-        if (child.getCitizenColonyHandler().getColony() != null)
-        {
-            if (child.getCitizenColonyHandler().getColony().useAdditionalChildTime(BONUS_TIME_COLONY))
-            {
-                aiActiveTime += BONUS_TIME_COLONY;
-            }
-        }
+        final double growthModifier = 1 + colony.getResearchManager().getResearchEffects().getEffectStrength(GROWTH);
+        if (child.getRandom().nextInt((int) (70 / growthModifier) + 1) != 0 && aiActiveTime <= 70000 / growthModifier) return false;
 
-        if (aiActiveTime >= MIN_ACTIVE_TIME)
-        {
-            final double growthModifier = (1 + child.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(GROWTH));
-
-            // 1/144 Chance to grow up, every 25 seconds = avg 1h. Set to half since this AI isnt always active, e.g. sleeping.  At 2h they directly grow
-            if (rand.nextInt((int) (70 / growthModifier) + 1) == 0 || aiActiveTime > 70000 / growthModifier)
-            {
-                child.getCitizenColonyHandler()
-                  .getColony()
-                  .getEventDescriptionManager()
-                  .addEventDescription(new CitizenGrownUpEvent(child.blockPosition(), child.getCitizenData().getName()));
-                MessageUtils.format(MESSAGE_INFO_COLONY_CHILD_GREW_UP, child.getName().getString()).sendTo(child.getCitizenColonyHandler().getColony()).forAllPlayers();
-                // Grow up
-                child.setIsChild(false);
-                child.setTextureDirty();
-                child.getCitizenData().setIsChild(false);
-                return true;
-            }
-        }
-
-        return false;
+        colony.getEventDescriptionManager().addEventDescription(new CitizenGrownUpEvent(child.blockPosition(), child.getCitizenData().getName()));
+        MessageUtils.format(MESSAGE_INFO_COLONY_CHILD_GREW_UP, child.getName().getString()).sendTo(colony).forAllPlayers();
+        child.getCitizenData().setIsChild(false);
+        child.setIsChild(false);
+        child.setTextureDirty();
+        return true;
     }
 
     /**
-     * {@inheritDoc} Returns whether the Goal should begin execution. True when age less than 100, when a random (120) is chosen correctly, and when a citizen is nearby.
+     * Growth and play only apply to registered children.
      */
     public boolean canUse()
     {

@@ -576,14 +576,7 @@ public class Colony implements IColony
      */
     private void updateChildTime()
     {
-        if (hasChilds && additionalChildTime < maxAdditionalChildTime)
-        {
-            additionalChildTime += MAX_TICKRATE;
-        }
-        else
-        {
-            additionalChildTime = 0;
-        }
+        additionalChildTime = hasChilds ? Math.min(additionalChildTime + MAX_TICKRATE, maxAdditionalChildTime) : 0;
     }
 
     /**
@@ -733,7 +726,7 @@ public class Colony implements IColony
         dimensionId = ResourceKey.create(Registries.DIMENSION, new ResourceLocation(compound.getString(TAG_DIMENSION)));
 
         mercenaryLastUse = compound.getLong(TAG_MERCENARY_TIME);
-        additionalChildTime = compound.getInt(TAG_CHILD_TIME);
+        additionalChildTime = Math.max(0, Math.min(maxAdditionalChildTime, compound.getInt(TAG_CHILD_TIME)));
 
         // Permissions
         permissions.loadPermissions(compound);

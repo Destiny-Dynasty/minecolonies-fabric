@@ -124,6 +124,7 @@ public class CitizenData implements ICitizenData
      * Whether the citizen is still a child
      */
     private boolean isChild = false;
+    private int childGrowthTicks;
 
     /**
      * Boolean paused, true = paused, false = working.
@@ -1097,13 +1098,23 @@ public class CitizenData implements ICitizenData
     @Override
     public void setIsChild(final boolean isChild)
     {
+        if (this.isChild == isChild) return;
         this.isChild = isChild;
+        if (!isChild) childGrowthTicks = 0;
+        final var citizen = entity.get();
+        if (citizen != null) citizen.setIsChild(isChild);
         markDirty(0);
+        if (colony != null) colony.updateHasChilds();
+    }
 
-        if (colony != null)
-        {
-            colony.updateHasChilds();
-        }
+    public int getChildGrowthTicks()
+    {
+        return childGrowthTicks;
+    }
+
+    public void setChildGrowthTicks(final int ticks)
+    {
+        if (isChild) childGrowthTicks = Math.max(0, ticks);
     }
 
     @Override
@@ -1137,6 +1148,7 @@ public class CitizenData implements ICitizenData
         nbtTagCompound.putBoolean(TAG_FEMALE, female);
         nbtTagCompound.putBoolean(TAG_PAUSED, paused);
         nbtTagCompound.putBoolean(TAG_CHILD, isChild);
+        if (isChild && childGrowthTicks > 0) nbtTagCompound.putInt("childGrowthTicks", childGrowthTicks);
         nbtTagCompound.putInt(TAG_TEXTURE, textureId);
 
         nbtTagCompound.put(TAG_NEW_SKILLS, citizenSkillHandler.write());
@@ -1235,6 +1247,7 @@ public class CitizenData implements ICitizenData
         female = nbtTagCompound.getBoolean(TAG_FEMALE);
         paused = nbtTagCompound.getBoolean(TAG_PAUSED);
         isChild = nbtTagCompound.getBoolean(TAG_CHILD);
+        childGrowthTicks = isChild ? Math.max(0, nbtTagCompound.getInt("childGrowthTicks")) : 0;
         textureId = nbtTagCompound.getInt(TAG_TEXTURE);
 
         if (nbtTagCompound.contains(TAG_SUFFIX))

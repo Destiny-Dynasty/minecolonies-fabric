@@ -333,6 +333,7 @@ public class CitizenManager implements ICitizenManager
         citizenData.onResurrect();
         citizens.put(citizenData.getId(), citizenData);
         snapshot = null;
+        if (citizenData.isChild()) colony.updateHasChilds();
         spawnOrCreateCitizen(citizenData, world, spawnPos);
 
         MinecraftForge.EVENT_BUS.post(new CitizenAddedEvent(citizenData, CitizenAddedEvent.Source.RESURRECTED));
@@ -363,6 +364,7 @@ public class CitizenManager implements ICitizenManager
         }
 
         if (((ICitizenData) citizen).getJob() != null) ((ICitizenData) citizen).setJob(null);
+        if (((ICitizenData) citizen).isChild()) colony.updateHasChilds();
         colony.getWorkManager().clearWorkForCitizen((ICitizenData) citizen);
 
         Network.getNetwork().sendToPlayers(new ColonyViewRemoveCitizenMessage(colony, citizen.getId()), colony.getPackageManager().getCloseSubscribers());

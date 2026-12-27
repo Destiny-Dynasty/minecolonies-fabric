@@ -226,6 +226,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
      * IsChild flag
      */
     private boolean child = false;
+    private EntityAICitizenChild childAI;
 
     /**
      * Timer for the call for help cd.
@@ -1357,22 +1358,21 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
     @Override
     public void setIsChild(final boolean isChild)
     {
-        if (isChild && !this.child)
-        {
-            new EntityAICitizenChild(this);
-        }
-        else
-        {
-            if (!isChild && this.child)
-            {
-                this.child = isChild;
-                getCitizenJobHandler().setModelDependingOnJob(citizenJobHandler.getColonyJob());
-            }
-        }
+        if (this.child == isChild) return;
         this.child = isChild;
-        this.getEntityData().set(DATA_IS_CHILD, isChild);
+        if (!level().isClientSide)
+        {
+            if (childAI != null)
+            {
+                childAI.detach();
+                childAI = null;
+            }
+            if (isChild) childAI = new EntityAICitizenChild(this);
+            getCitizenJobHandler().setModelDependingOnJob(citizenJobHandler.getColonyJob());
+            getEntityData().set(DATA_IS_CHILD, isChild);
+            markDirty(0);
+        }
         refreshDimensions();
-        markDirty(0);
     }
 
     @Override
