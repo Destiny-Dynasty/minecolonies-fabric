@@ -49,9 +49,9 @@ public class WindowStatsPage extends AbstractWindowTownHall
      */
     private DropDownList intervalDropdown;
 
-    /**
-     * Current selected interval.
-     */
+    private static final List<String> INTERVAL_KEYS = List.copyOf(INTERVAL.keySet());
+
+    /** Current selected interval. */
     public String selectedInterval = "com.minecolonies.coremod.gui.interval.yesterday";
 
     /**
@@ -248,12 +248,11 @@ public class WindowStatsPage extends AbstractWindowTownHall
             @Override
             public void updateElement(final int index, @NotNull final Pane rowPane)
             {
-                int stat = building.getColony().getStatisticsManager().getStatTotal(stats.get(index));
-                int interval = INTERVAL.get(selectedInterval);
-                if (interval > 0)
-                {
-                    stat = building.getColony().getStatisticsManager().getStatsInPeriod(stats.get(index), building.getColony().getDay() - interval, building.getColony().getDay());
-                }
+                final int interval = INTERVAL.getOrDefault(selectedInterval, -1);
+                final var colony = building.getColony();
+                final var manager = colony.getStatisticsManager();
+                final int stat = interval > 0 ? manager.getStatsInPeriod(stats.get(index), colony.getDay() - interval, colony.getDay())
+                  : manager.getStatTotal(stats.get(index));
 
                 final Text resourceLabel = rowPane.findPaneOfTypeByID("desc", Text.class);
                 resourceLabel.setText(Component.translatable(PARTIAL_STATS_MODIFIER_NAME + stats.get(index), stat));
@@ -274,15 +273,17 @@ public class WindowStatsPage extends AbstractWindowTownHall
             @Override
             public String getLabel(final int index)
             {
-                return Component.translatable((String) INTERVAL.keySet().toArray()[index]).getString();
+                return Component.translatable(INTERVAL_KEYS.get(index)).getString();
             }
         });
-        intervalDropdown.setSelectedIndex(new ArrayList<>(INTERVAL.keySet()).indexOf(selectedInterval));
+        intervalDropdown.setSelectedIndex(INTERVAL_KEYS.indexOf(selectedInterval));
     }
 
     private void onDropDownListChanged(final DropDownList dropDownList)
     {
-        final String temp = (String) INTERVAL.keySet().toArray()[dropDownList.getSelectedIndex()];
+        final int index = dropDownList.getSelectedIndex();
+        if (index < 0 || index >= INTERVAL_KEYS.size()) return;
+        final String temp = INTERVAL_KEYS.get(index);
         if (!temp.equals(selectedInterval))
         {
             selectedInterval = temp;
