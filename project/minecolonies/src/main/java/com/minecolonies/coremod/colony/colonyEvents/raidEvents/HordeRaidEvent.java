@@ -135,11 +135,6 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
     private PathResult spawnPathResult;
 
     /**
-     * Whether the asynchronous spawn path has already been consumed.
-     */
-    private boolean spawnPathProcessed = false;
-
-    /**
      * If this was a mercy end.
      */
     private boolean mercyEnd = false;
@@ -293,6 +288,7 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
     @Override
     public void onFinish()
     {
+        setSpawnPath(null);
         for (final Entity entity : getEntities())
         {
             entity.remove(Entity.RemovalReason.DISCARDED);
@@ -300,7 +296,10 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
 
         for (final BlockPos pos : campFires)
         {
-            colony.getWorld().setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+            if (colony.getWorld().getBlockState(pos).is(Blocks.CAMPFIRE))
+            {
+                colony.getWorld().setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+            }
         }
 
         raidBar.setVisible(false);
@@ -356,6 +355,7 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
         final BlockPos spawnPos = ShipBasedRaiderUtils.getLoadedPositionTowardsCenter(spawnPoint, colony, MAX_SPAWN_DEVIATION, spawnPoint, MIN_CENTER_DISTANCE, 10);
         if (spawnPos == null)
         {
+            setSpawnPath(null);
             status = EventStatus.CANCELED;
             return;
         }
@@ -577,14 +577,15 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
      */
     private void updateWaypointsFromSpawnPath()
     {
-        if (spawnPathProcessed || spawnPathResult == null || !spawnPathResult.isDone())
+        if (spawnPathResult == null || !spawnPathResult.isDone())
         {
             return;
         }
 
-        spawnPathProcessed = true;
-        final Path path = spawnPathResult.getPath();
-        if (status == EventStatus.STARTING && path != null && path.canReach())
+        final Path path = spawnPathResult.isCancelled() ? null : spawnPathResult.getPath();
+        spawnPathResult = null;
+        if (path == null || path.getNodeCount() == 0) return;
+        if (status == EventStatus.STARTING && path.canReach())
         {
             spawnPoint = path.getEndNode().asBlockPos();
         }
@@ -598,6 +599,7 @@ public abstract class HordeRaidEvent implements IColonyRaidEvent, IColonyCampFir
      */
     public void setSpawnPath(final PathResult result)
     {
+        if (spawnPathResult != null && spawnPathResult != result) spawnPathResult.cancel();
         this.spawnPathResult = result;
     }
 }

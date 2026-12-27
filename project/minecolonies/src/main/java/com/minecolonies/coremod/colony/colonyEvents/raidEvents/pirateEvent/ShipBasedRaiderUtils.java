@@ -1,6 +1,6 @@
 package com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent;
 
-import com.google.common.collect.Lists;
+import org.jetbrains.annotations.Nullable;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.colony.IColony;
@@ -17,7 +17,6 @@ import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.entity.SpawnerBlockEntity;
-import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.Path;
 import org.jetbrains.annotations.NotNull;
@@ -111,19 +110,30 @@ public final class ShipBasedRaiderUtils
      */
     public static boolean canSpawnShipAt(final IColony colony, final BlockPos spawnPoint, final int raidLevel, final int rotation, final String shipName)
     {
-        if (spawnPoint.equals(colony.getCenter()) || spawnPoint.getY() > MineColonies.getConfig().getServer().maxYForBarbarians.get())
-        {
-            return false;
-        }
-
-        final Level world = colony.getWorld();
-        final String shipSize = ShipSize.getShipForRaiderAmount(raidLevel).schematicPrefix + shipName;
-
-        final Blueprint blueprint = StructurePacks.getBlueprint(STORAGE_STYLE, "decorations" + SHIP_FOLDER + shipSize + ".blueprint");
-        blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotation), Mirror.NONE, colony.getWorld());
-
-        return canPlaceShipAt(spawnPoint, blueprint, world) || canPlaceShipAt(spawnPoint.below(), blueprint, world);
+        return prepareShip(colony, spawnPoint, raidLevel, rotation, shipName) != null;
     }
+
+    /** Return the same rotated plan used for validation. Placement need not open or decode it again. */
+    @Nullable
+    public static Blueprint prepareShip(final IColony colony, final BlockPos spawnPoint, final int raidLevel, final int rotation, final String shipName)
+    {
+        final Level world = colony.getWorld();
+        if (world == null || spawnPoint.equals(colony.getCenter()) || spawnPoint.getY() > MineColonies.getConfig().getServer().maxYForBarbarians.get()
+              || !WorldUtil.isBlockLoaded(world, spawnPoint))
+        {
+            return null;
+        }
+        final String shipSize = ShipSize.getShipForRaiderAmount(raidLevel).schematicPrefix + shipName;
+        final Blueprint blueprint = StructurePacks.getBlueprint(STORAGE_STYLE, "decorations" + SHIP_FOLDER + shipSize + ".blueprint");
+        if (blueprint == null) return null;
+        blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(rotation), Mirror.NONE, world);
+        return canPlaceShipAt(spawnPoint, blueprint, world) || canPlaceShipAt(spawnPoint.below(), blueprint, world) ? blueprint : null;
+    }
+
+    private static final Predicate<BlockState> WATER_OR_ICE = state -> state.liquid() || state.is(BlockTags.ICE)
+      || !state.blocksMotion() && state.getFluidState().is(FluidTags.WATER);
+    private static final List<Predicate<BlockState>> SHIP_MATERIALS = List.of(WATER_OR_ICE);
+    private static final List<Predicate<BlockState>> SKY_SHIP_MATERIALS = List.of(WATER_OR_ICE, BlockState::isAir);
 
     /**
      * Checks whether the structure fits the position.
@@ -135,22 +145,10 @@ public final class ShipBasedRaiderUtils
      */
     public static boolean canPlaceShipAt(final BlockPos pos, final Blueprint ship, final Level world)
     {
+        if (ship == null || world == null) return false;
         final BlockPos zeroPos = pos.subtract(ship.getPrimaryBlockOffset());
-        final List<Predicate<BlockState>> allowedShipMaterials = Lists.newArrayList();
-
-        allowedShipMaterials.add(BlockBehaviour.BlockStateBase::liquid);
-        allowedShipMaterials.add(state -> state.is(BlockTags.ICE));
-        allowedShipMaterials.add(state -> !state.blocksMotion() && state.getFluidState().is(FluidTags.WATER));
-
-        if (MineColonies.getConfig().getServer().skyRaiders.get())
-        {
-            allowedShipMaterials.add(BlockBehaviour.BlockStateBase::isAir);
-        }
-
-        return isSurfaceAreaMostlyMaterial(allowedShipMaterials, world, pos.getY(),
-          zeroPos,
-          new BlockPos(zeroPos.getX() + ship.getSizeX() - 1, zeroPos.getY(), zeroPos.getZ() + ship.getSizeZ() - 1),
-          0.85);
+        return isSurfaceAreaMostlyMaterial(MineColonies.getConfig().getServer().skyRaiders.get() ? SKY_SHIP_MATERIALS : SHIP_MATERIALS,
+          world, pos.getY(), zeroPos, zeroPos.offset(ship.getSizeX() - 1, 0, ship.getSizeZ() - 1), 0.85);
     }
 
     /**
@@ -171,64 +169,34 @@ public final class ShipBasedRaiderUtils
       @NotNull final BlockPos to,
       final double percentRequired)
     {
-        final int xDist = Math.abs(from.getX() - to.getX());
-        final int zDist = Math.abs(from.getZ() - to.getZ());
-
-        int wrongMaterialBlocks = 0;
-        final int neededMaterialBlocks = (int) (percentRequired * (xDist * zDist));
-        final int wrongMaterialBlockThreshold = (xDist * zDist) - neededMaterialBlocks;
-
-        int xDir = 1;
-        int zDir = 1;
-        if (from.getX() > to.getX())
+        final int minX = Math.min(from.getX(), to.getX());
+        final int minZ = Math.min(from.getZ(), to.getZ());
+        final int maxX = Math.max(from.getX(), to.getX());
+        final int maxZ = Math.max(from.getZ(), to.getZ());
+        if (world.isOutsideBuildHeight(baseY) || world.isOutsideBuildHeight(baseY + 5)
+              || !WorldUtil.areChunksLoaded(world, minX, minZ, maxX, maxZ)) return false;
+        final long count = (maxX - minX + 1L) * (maxZ - minZ + 1L);
+        long allowedMisses = count - (long) Math.ceil(count * percentRequired);
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int x = minX; x <= maxX; ++x)
         {
-            xDir = -1;
-        }
-
-        if (from.getZ() > to.getZ())
-        {
-            zDir = -1;
-        }
-
-        // Check the area
-        for (int x = 0; x < xDist; x++)
-        {
-            for (int z = 0; z < zDist; z++)
+            for (int z = minZ; z <= maxZ; ++z)
             {
-                final BlockState state = world.getBlockState(new BlockPos(from.getX() + (x * xDir), baseY, from.getZ() + (z * zDir)));
-                boolean suitableBlock = false;
-                for (final Predicate<BlockState> pred : materials)
+                final BlockState state = world.getBlockState(cursor.set(x, baseY, z));
+                boolean suitable = false;
+                for (int i = 0; i < materials.size(); ++i)
                 {
-                    if (pred.test(state))
+                    if (materials.get(i).test(state))
                     {
-                        suitableBlock = true;
+                        suitable = true;
                         break;
                     }
                 }
-
-                // Checks up to 5 blocks above for air/nonblocking
-                if (suitableBlock)
+                for (int height = 1; suitable && height <= 5; ++height)
                 {
-                    for (int i = 1; i <= 5; i++)
-                    {
-                        if (world.getBlockState(new BlockPos(from.getX() + (x * xDir), baseY + i, from.getZ() + (z * zDir))).blocksMotion())
-                        {
-                            suitableBlock = false;
-                            break;
-                        }
-                    }
+                    suitable = !world.getBlockState(cursor.setY(baseY + height)).blocksMotion();
                 }
-
-                // Count surface waterblocks
-                if (!suitableBlock)
-                {
-                    wrongMaterialBlocks++;
-                    // Skip when we already found too many non water blocks
-                    if (wrongMaterialBlocks > wrongMaterialBlockThreshold)
-                    {
-                        return false;
-                    }
-                }
+                if (!suitable && --allowedMisses < 0) return false;
             }
         }
         return true;
@@ -330,24 +298,22 @@ public final class ShipBasedRaiderUtils
      */
     public static List<BlockPos> createWaypoints(final Level world, final Path path, final int spacing)
     {
-        List<BlockPos> wayPoints = new ArrayList<>();
-        if (path == null)
-        {
-            return wayPoints;
-        }
+        final List<BlockPos> wayPoints = new ArrayList<>();
+        if (path == null) return wayPoints;
 
-        BlockPos lastPoint = BlockPos.ZERO;
-        for (int i = 0; i < path.getNodeCount(); i++)
+        BlockPos lastPoint = null;
+        for (int i = 0, count = path.getNodeCount(); i < count; ++i)
         {
-            final BlockPos point = path.getNode(i).asBlockPos();
-            if (lastPoint.distManhattan(point) > spacing
-                  && world.getBlockState(point).isAir())
+            final var node = path.getNode(i);
+            if (lastPoint != null && Math.abs(lastPoint.getX() - node.x) + Math.abs(lastPoint.getY() - node.y)
+                  + Math.abs(lastPoint.getZ() - node.z) <= spacing) continue;
+            final BlockPos point = node.asBlockPos();
+            if (WorldUtil.isBlockLoaded(world, point) && world.getBlockState(point).isAir())
             {
                 wayPoints.add(point);
                 lastPoint = point;
             }
         }
-
         return wayPoints;
     }
 
@@ -361,28 +327,24 @@ public final class ShipBasedRaiderUtils
      */
     public static BlockPos chooseWaypointFor(final List<BlockPos> wayPoints, final BlockPos startPos, final BlockPos target)
     {
-        BlockPos closest = target;
-        BlockPos secondClosest = target;
-        for (final BlockPos wayPoint : wayPoints)
+        // The same route can be published in either direction. Ignore points behind
+        // the raider and points already reached. A single useful waypoint is enough.
+        final int remaining = startPos.distManhattan(target);
+        BlockPos next = target;
+        int nearest = remaining;
+        int onward = remaining;
+        for (final BlockPos waypoint : wayPoints)
         {
-            final int distToStart = wayPoint.distManhattan(startPos);
-            if (distToStart > 5 && distToStart < closest.distManhattan(startPos))
+            final int distance = startPos.distManhattan(waypoint);
+            if (distance <= 5 || distance >= remaining || distance > nearest) continue;
+            final int toTarget = waypoint.distManhattan(target);
+            if (toTarget < remaining && (distance < nearest || toTarget < onward))
             {
-                secondClosest = closest;
-                closest = wayPoint;
+                next = waypoint;
+                nearest = distance;
+                onward = toTarget;
             }
         }
-
-        if (secondClosest.distManhattan(target) < closest.distManhattan(target))
-        {
-            closest = secondClosest;
-        }
-
-        if (closest.distManhattan(target) >= startPos.distManhattan(target))
-        {
-            return target;
-        }
-
-        return closest;
+        return next;
     }
 }

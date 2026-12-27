@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.util;
 
+import java.util.HashMap;
+import net.minecraft.world.entity.EntityType;
 import com.ldtteam.structurize.api.util.Log;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
@@ -16,7 +18,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.core.BlockPos;
@@ -24,7 +25,6 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Future;
@@ -40,17 +40,17 @@ public final class CreativeRaiderStructureHandler extends CreativeStructureHandl
     /**
      * Map for the spawner positions.
      */
-    private Map<BlockPos, List<String>> map;
+    private Map<BlockPos, EntityType<?>> spawners;
 
     /**
      * The raid event associated to this.
      */
-    private IColonyRaidEvent event;
+    private final IColonyRaidEvent event;
 
     /**
      * The colony id.
      */
-    private int colonyId;
+    private final int colonyId;
 
     /**
      * The minecolonies specific creative structure placer.
@@ -76,24 +76,6 @@ public final class CreativeRaiderStructureHandler extends CreativeStructureHandl
 
         this.event = event;
         this.colonyId = colonyId;
-        final BlockInfo info = getBluePrint().getBlockInfoAsMap().getOrDefault(getBluePrint().getPrimaryBlockOffset(), null);
-        if (info.getTileEntityData() != null)
-        {
-            final CompoundTag teData = getBluePrint().getTileEntityData(pos, getBluePrint().getPrimaryBlockOffset());
-            if (teData != null && teData.contains(TAG_BLUEPRINTDATA))
-            {
-                final BlockEntity entity = BlockEntity.loadStatic(pos, info.getState(), info.getTileEntityData());
-                if (entity instanceof IBlueprintDataProviderBE)
-                {
-                    this.map = ((IBlueprintDataProviderBE) entity).getWorldTagPosMap();
-                }
-            }
-        }
-
-        if (map == null)
-        {
-            Log.getLogger().error("Raider spawned without matching blueprint data for it: " + blueprintFuture);
-        }
     }
 
     /**
@@ -120,49 +102,53 @@ public final class CreativeRaiderStructureHandler extends CreativeStructureHandl
 
         this.event = event;
         this.colonyId = colonyId;
-        final BlockInfo info = getBluePrint().getBlockInfoAsMap().getOrDefault(getBluePrint().getPrimaryBlockOffset(), null);
-        if (info.getTileEntityData() != null)
-        {
-            final CompoundTag teData = getBluePrint().getTileEntityData(pos, getBluePrint().getPrimaryBlockOffset());
-            if (teData != null && teData.contains(TAG_BLUEPRINTDATA))
+    }
+
+    /** Read the relative marker tags once. A blueprint future may still be pending in the constructor. */
+    public boolean hasSpawnerLocations()
+    {
+        if (spawners != null) return !spawners.isEmpty();
+        final Blueprint plan = getBluePrint();
+        if (plan == null) return false;
+        spawners = new HashMap<>();
+        final BlockPos origin = plan.getPrimaryBlockOffset();
+        final BlockInfo info = plan.getBlockInfo(origin);
+        if (info == null || !info.hasTileEntityData()) return false;
+        final CompoundTag data = info.getTileEntityData().getCompound(TAG_BLUEPRINTDATA);
+        IBlueprintDataProviderBE.readTagPosMapFrom(data).forEach((offset, tags) -> {
+            final BlockPos local = origin.offset(offset);
+            final var state = plan.getRawBlockState(local);
+            if (state == null || !state.is(Blocks.GOLD_BLOCK)) return;
+            for (final String tag : tags)
             {
-                final BlockEntity entity = BlockEntity.loadStatic(pos, info.getState(), info.getTileEntityData());
-                if (entity instanceof IBlueprintDataProviderBE)
+                final EntityType<?> mob = switch (tag)
                 {
-                    this.map = ((IBlueprintDataProviderBE) entity).getWorldTagPosMap();
+                    case NORMAL_RAIDER -> event.getNormalRaiderType();
+                    case ARCHER_RAIDER -> event.getArcherRaiderType();
+                    case BOSS_RAIDER -> event.getBossRaiderType();
+                    default -> null;
+                };
+                if (mob != null)
+                {
+                    spawners.put(local, mob);
+                    break;
                 }
             }
-        }
-
-        if (map == null)
-        {
-            Log.getLogger().error("Raider spawned without matching blueprint data for it: " + blueprint);
-        }
+        });
+        return !spawners.isEmpty();
     }
 
     @Override
     public void triggerSuccess(final BlockPos pos, final List<ItemStack> list, final boolean placement)
     {
         super.triggerSuccess(pos, list, placement);
+        if (!placement || !hasSpawnerLocations()) return;
+        final EntityType<?> mob = spawners.get(pos);
+        if (mob == null) return;
         final BlockPos worldPos = getProgressPosInWorld(pos);
-        if (getWorld().getBlockState(worldPos).getBlock() == Blocks.GOLD_BLOCK && map != null)
+        if (getWorld().getBlockState(worldPos).is(Blocks.GOLD_BLOCK))
         {
-            final List<String> tags = map.getOrDefault(worldPos, Collections.emptyList());
-            for (final String tag : tags)
-            {
-                switch (tag)
-                {
-                    case NORMAL_RAIDER:
-                        ShipBasedRaiderUtils.setupSpawner(worldPos, getWorld(), event.getNormalRaiderType(), event, colonyId);
-                        return;
-                    case ARCHER_RAIDER:
-                        ShipBasedRaiderUtils.setupSpawner(worldPos, getWorld(), event.getArcherRaiderType(), event, colonyId);
-                        return;
-                    case BOSS_RAIDER:
-                        ShipBasedRaiderUtils.setupSpawner(worldPos, getWorld(), event.getBossRaiderType(), event, colonyId);
-                        return;
-                }
-            }
+            ShipBasedRaiderUtils.setupSpawner(worldPos, getWorld(), mob, event, colonyId);
         }
     }
 

@@ -1,5 +1,9 @@
 package com.minecolonies.coremod.colony.colonyEvents.raidEvents;
 
+import java.util.concurrent.CompletableFuture;
+import com.minecolonies.api.util.Log;
+import com.ldtteam.structurize.util.IOPool;
+import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.storage.ServerFutureProcessor;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.colony.ColonyState;
@@ -147,6 +151,13 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
      * The path result towards the intended spawn point
      */
     private PathResult spawnPathResult;
+    private Blueprint preparedShip;
+
+    /** Reuse the already decoded plan checked by the raid manager, only until placement begins. */
+    public void setPreparedShip(final Blueprint blueprint)
+    {
+        preparedShip = blueprint;
+    }
 
     /**
      * Waypoints helping raiders travel
@@ -167,52 +178,86 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     @Override
     public void onStart()
     {
+        if (status != EventStatus.STARTING) return;
         status = EventStatus.PREPARING;
         daysToGo = MineColonies.getConfig().getServer().daysUntilPirateshipsDespawn.get();
+        if (preparedShip != null)
+        {
+            final Blueprint ship = preparedShip;
+            preparedShip = null;
+            placeShip(ship);
+            return;
+        }
 
-        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(StructurePacks.getBlueprintFuture(STORAGE_STYLE,
-          "decorations" + ShipBasedRaiderUtils.SHIP_FOLDER + shipSize.schematicPrefix + this.getShipDesc() + ".blueprint"), colony.getWorld(), (blueprint -> {
-            blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(shipRotation), Mirror.NONE, colony.getWorld());
-
-            if (spawnPathResult != null && spawnPathResult.isDone())
-            {
-                final Path path = spawnPathResult.getPath();
-                if (path != null && path.canReach())
-                {
-                    final BlockPos endpoint = path.getEndNode().asBlockPos().below();
-                    if (ShipBasedRaiderUtils.canPlaceShipAt(endpoint, blueprint, colony.getWorld()))
-                    {
-                        spawnPoint = endpoint;
-                    }
-                }
-                this.wayPoints = ShipBasedRaiderUtils.createWaypoints(colony.getWorld(), path, WAYPOINT_SPACING);
-            }
-
-            if (!ShipBasedRaiderUtils.canPlaceShipAt(spawnPoint, blueprint, colony.getWorld()))
-            {
-                spawnPoint = spawnPoint.below();
-            }
-
-            if (!ShipBasedRaiderUtils.spawnPirateShip(spawnPoint, colony, blueprint, this))
-            {
-                // Ship event not successfully started.
-                status = EventStatus.CANCELED;
-                return;
-            }
-
-            updateRaidBar();
-
-            MessageUtils.format(RAID_EVENT_MESSAGE_PIRATE + shipSize.messageID,
-                BlockPosUtil.calcDirection(colony.getCenter(), spawnPoint), colony.getName())
-              .with(ChatFormatting.DARK_RED)
-              .sendTo(colony).forManagers();
-            colony.markDirty();
-        })));
+        // Reloaded STARTING events have no in-memory plan.
+        final String resource = "decorations" + ShipBasedRaiderUtils.SHIP_FOLDER + shipSize.schematicPrefix + getShipDesc() + ".blueprint";
+        final var request = CompletableFuture.supplyAsync(() -> StructurePacks.getBlueprint(STORAGE_STYLE, resource), IOPool.getExecutor())
+          .exceptionally(error -> {
+              Log.getLogger().warn("Cannot read raid ship {}", resource, error);
+              return null;
+          });
+        ServerFutureProcessor.queueBlueprint(new ServerFutureProcessor.BlueprintProcessingData(request, colony.getWorld(), this::placeShip));
     }
 
     /**
-     * Updates the raid bar
+     * Finish the pending request only while this is still the registered raid.
      */
+    private void placeShip(final Blueprint blueprint)
+    {
+        if (status != EventStatus.PREPARING || colony.getEventManager().getEventByID(id) != this) return;
+        if (blueprint == null)
+        {
+            setStatus(EventStatus.CANCELED);
+            return;
+        }
+        blueprint.rotateWithMirror(BlockPosUtil.getRotationFromRotations(shipRotation), Mirror.NONE, colony.getWorld());
+        acceptPath(blueprint);
+        if (!ShipBasedRaiderUtils.canPlaceShipAt(spawnPoint, blueprint, colony.getWorld()))
+        {
+            spawnPoint = spawnPoint.below();
+            if (!ShipBasedRaiderUtils.canPlaceShipAt(spawnPoint, blueprint, colony.getWorld()))
+            {
+                setStatus(EventStatus.CANCELED);
+                return;
+            }
+        }
+        if (!ShipBasedRaiderUtils.spawnPirateShip(spawnPoint, colony, blueprint, this))
+        {
+            setStatus(EventStatus.CANCELED);
+        }
+    }
+
+    private void acceptPath(final Blueprint unplacedShip)
+    {
+        if (spawnPathResult == null || !spawnPathResult.isDone()) return;
+        final Path path = spawnPathResult.isCancelled() ? null : spawnPathResult.getPath();
+        spawnPathResult = null;
+        if (path == null) return;
+        if (unplacedShip != null && path.canReach() && path.getEndNode() != null)
+        {
+            final BlockPos endpoint = path.getEndNode().asBlockPos().below();
+            if (ShipBasedRaiderUtils.canPlaceShipAt(endpoint, unplacedShip, colony.getWorld())) spawnPoint = endpoint;
+        }
+        wayPoints = ShipBasedRaiderUtils.createWaypoints(colony.getWorld(), path, WAYPOINT_SPACING);
+        colony.markDirty();
+    }
+
+    /** Called on the server only after all placement phases have finished. */
+    public void shipPlaced()
+    {
+        if (status != EventStatus.PREPARING) return;
+        if (spawners.isEmpty())
+        {
+            setStatus(EventStatus.CANCELED);
+            return;
+        }
+        status = EventStatus.PROGRESSING;
+        updateRaidBar();
+        MessageUtils.format(RAID_EVENT_MESSAGE_PIRATE + shipSize.messageID, BlockPosUtil.calcDirection(colony.getCenter(), spawnPoint), colony.getName())
+          .with(ChatFormatting.DARK_RED).sendTo(colony).forManagers();
+        colony.markDirty();
+    }
+
     protected void updateRaidBar()
     {
         final Component directionName = BlockPosUtil.calcDirection(colony.getCenter(), spawnPoint);
@@ -234,15 +279,16 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     @Override
     public void onUpdate()
     {
-        status = EventStatus.PROGRESSING;
+        acceptPath(null);
+        if (status == EventStatus.PREPARING) return;
         colony.getRaiderManager().setNightsSinceLastRaid(0);
-
-        if (spawners.size() <= 0 && raiders.size() == 0 && respawns.isEmpty())
+        if (spawners.isEmpty() && raiders.isEmpty() && respawns.isEmpty())
         {
             status = EventStatus.WAITING;
             return;
         }
 
+        status = EventStatus.PROGRESSING;
         updateRaidBar();
 
         if (!respawns.isEmpty())
@@ -305,11 +351,14 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     {
         MessageUtils.format(PIRATES_SAILING_OFF_MESSAGE, BlockPosUtil.calcDirection(colony.getCenter(), spawnPoint), colony.getName())
           .sendTo(colony).forManagers();
-        for (final Entity entity : raiders.keySet())
+        setSpawnPath(null);
+        for (final Entity entity : getEntities())
         {
             entity.remove(Entity.RemovalReason.DISCARDED);
         }
 
+        raiders.clear();
+        respawns.clear();
         raidBar.setVisible(false);
         raidBar.removeAllPlayers();
     }
@@ -317,11 +366,9 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     @Override
     public void onTileEntityBreak(final BlockEntity te)
     {
-        if (te instanceof SpawnerBlockEntity)
+        if (te instanceof SpawnerBlockEntity && spawners.remove(te.getBlockPos()))
         {
-            spawners.remove(te.getBlockPos());
-
-            raidBar.setProgress((float) spawners.size() / maxSpawners);
+            raidBar.setProgress((float) spawners.size() / Math.max(1, maxSpawners));
             // remove at nightfall after spawners are killed.
             if (spawners.isEmpty())
             {
@@ -361,7 +408,8 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
             return;
         }
 
-        if (raiders.keySet().size() < getMaxRaiders())
+        if (raiders.containsKey(entity)) return;
+        if (raiders.size() < getMaxRaiders())
         {
             raiders.put(entity, entity.getUUID());
         }
@@ -453,6 +501,11 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     public void setStatus(final EventStatus status)
     {
         this.status = status;
+        if (status == EventStatus.CANCELED || status == EventStatus.DONE)
+        {
+            preparedShip = null;
+            setSpawnPath(null);
+        }
     }
 
     @Override
@@ -504,10 +557,12 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
         @NotNull final ListTag spawnerListCompound = compound.getList(TAG_SPAWNERS, Tag.TAG_COMPOUND);
         for (int i = 0; i < spawnerListCompound.size(); i++)
         {
-            spawners.add(NbtUtils.readBlockPos(spawnerListCompound.getCompound(i).getCompound(TAG_POS)));
+            final BlockPos pos = NbtUtils.readBlockPos(spawnerListCompound.getCompound(i).getCompound(TAG_POS));
+            if (!spawners.contains(pos)) spawners.add(pos);
         }
 
-        maxSpawners = compound.getInt(TAG_SPAWNER_COUNT);
+        maxSpawners = Math.max(spawners.size(), compound.getInt(TAG_SPAWNER_COUNT));
+        if (maxSpawners > 0) raidBar.setProgress((float) spawners.size() / maxSpawners);
         spawnPoint = BlockPosUtil.read(compound, TAG_SPAWN_POS);
         shipSize = ShipSize.values()[compound.getInt(TAG_SHIPSIZE)];
         shipRotation = compound.getInt(TAG_SHIPROTATION);
@@ -517,7 +572,8 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
     @Override
     public void addSpawner(final BlockPos pos)
     {
-        this.spawners.add(pos);
+        if (spawners.contains(pos)) return;
+        spawners.add(pos.immutable());
         maxSpawners++;
     }
 
@@ -534,6 +590,7 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
      */
     public void setSpawnPath(final PathResult result)
     {
+        if (spawnPathResult != null && spawnPathResult != result) spawnPathResult.cancel();
         this.spawnPathResult = result;
     }
 
@@ -544,6 +601,6 @@ public abstract class AbstractShipRaidEvent implements IColonyRaidEvent, IColony
         {
             return !spawners.isEmpty() || !raiders.isEmpty() || !respawns.isEmpty();
         }
-        return getStatus() == EventStatus.PROGRESSING ||getStatus() == EventStatus.PREPARING;
+        return status == EventStatus.PREPARING || status == EventStatus.STARTING;
     }
 }

@@ -1,8 +1,5 @@
 package com.minecolonies.coremod.entity.mobs.aitasks;
 
-import com.minecolonies.api.colony.buildings.IBuilding;
-import com.minecolonies.api.colony.buildings.ModBuildings;
-import com.minecolonies.api.colony.buildings.registry.IBuildingRegistry;
 import com.minecolonies.api.colony.colonyEvents.EventStatus;
 import com.minecolonies.api.colony.colonyEvents.IColonyEvent;
 import com.minecolonies.api.colony.colonyEvents.IColonyRaidEvent;
@@ -15,7 +12,6 @@ import com.minecolonies.api.entity.mobs.AbstractEntityRaiderMob;
 import com.minecolonies.api.entity.pathfinding.AbstractAdvancedPathNavigate;
 import com.minecolonies.api.entity.pathfinding.PathResult;
 import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.Log;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.colonyEvents.raidEvents.HordeRaidEvent;
 import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.ShipBasedRaiderUtils;
@@ -43,7 +39,9 @@ public class RaiderWalkAI implements IStateAI
     /**
      * Campfire walk timer
      */
-    private long walkTimer = 0;
+    private long nextCampWalk;
+    private long walkTimer;
+    private boolean waitingForWaypoints;
 
     /**
      * Random path result.
@@ -58,7 +56,7 @@ public class RaiderWalkAI implements IStateAI
     public RaiderWalkAI(final AbstractEntityRaiderMob raider, final ITickRateStateMachine<IState> stateMachine)
     {
         this.raider = raider;
-        stateMachine.addTransition(new TickingTransition<>(CombatAIStates.NO_TARGET, this::walk, () -> null, 80));
+        stateMachine.addTransition(new TickingTransition<>(CombatAIStates.NO_TARGET, this::walk, () -> null, TICKS_SECOND));
     }
 
     /**
@@ -76,9 +74,9 @@ public class RaiderWalkAI implements IStateAI
                 return false;
             }
 
-            if (event.getStatus() == EventStatus.PREPARING && event instanceof HordeRaidEvent)
+            if (event.getStatus() == EventStatus.PREPARING && event instanceof HordeRaidEvent horde)
             {
-                walkToCampFire();
+                walkToCampFire(horde);
                 return false;
             }
             raider.setTempEnvDamageImmunity(false);
@@ -106,7 +104,13 @@ public class RaiderWalkAI implements IStateAI
                         targetBlock = null;
                         return false;
                     }
-                    raider.getNavigation().moveToXYZ(moveToPos.getX(), moveToPos.getY(), moveToPos.getZ(), 0.9);
+                    // moveToRandomPos already submitted this walk. Replacing it with
+                    // an XYZ request cancels the very route that selected the endpoint.
+                    if (raider.getNavigation().isDone() && raider.blockPosition().distSqr(moveToPos) >= 4)
+                    {
+                        randomPathResult = null;
+                        return false;
+                    }
                     if (raider.blockPosition().distSqr(moveToPos) < 4)
                     {
                         if (raider.getRandom().nextDouble() < 0.25)
@@ -129,12 +133,10 @@ public class RaiderWalkAI implements IStateAI
                 walkTimer = raider.level().getGameTime() + TICKS_SECOND * 30;
                 walkInBuildingState = true;
             }
-            else if (raider.getNavigation().isDone() || raider.getNavigation().getDesiredPos() == null)
+            else if (event instanceof IColonyRaidEvent raidEvent && (raider.getNavigation().isDone()
+                    || raider.getNavigation().getDesiredPos() == null || waitingForWaypoints && !raidEvent.getWayPoints().isEmpty()))
             {
-                if (event instanceof IColonyRaidEvent raidEvent && targetBlock != null)
-                {
-                    moveTowardsTarget(raidEvent.getWayPoints(), targetBlock);
-                }
+                moveTowardsTarget(raidEvent.getWayPoints(), targetBlock);
             }
         }
 
@@ -150,7 +152,8 @@ public class RaiderWalkAI implements IStateAI
      */
     private void moveTowardsTarget(final List<BlockPos> wayPoints, final BlockPos target)
     {
-        final BlockPos moveToPos = wayPoints.isEmpty()
+        waitingForWaypoints = wayPoints.isEmpty();
+        final BlockPos moveToPos = waitingForWaypoints
           ? target
           : ShipBasedRaiderUtils.chooseWaypointFor(wayPoints, raider.blockPosition(), target);
         final boolean distantFromFirstWaypoint = !wayPoints.isEmpty()
@@ -175,7 +178,8 @@ public class RaiderWalkAI implements IStateAI
             }
         }
 
-        if (randomPathResult.isPathReachingDestination())
+        if (randomPathResult == null) return null;
+        if (randomPathResult.isPathReachingDestination() && randomPathResult.getPath().getEndNode() != null)
         {
             return randomPathResult.getPath().getEndNode().asBlockPos();
         }
@@ -192,29 +196,18 @@ public class RaiderWalkAI implements IStateAI
     /**
      * Chooses and walks to a random campfire
      */
-    private void walkToCampFire()
+    private void walkToCampFire(final HordeRaidEvent event)
     {
-        if (raider.level().getGameTime() - walkTimer < 0)
+        final long now = raider.level().getGameTime();
+        if (now < nextCampWalk) return;
+        final BlockPos campFire = event.getRandomCampfire();
+        if (campFire == null) return;
+        // Neither the camp destination nor its idle deadline belongs to the attack phase.
+        nextCampWalk = now + raider.getRandom().nextInt(1000);
+        final BlockPos campTarget = BlockPosUtil.getRandomPosition(raider.level(), campFire, BlockPos.ZERO, 3, 6);
+        if (campTarget != null && campTarget != BlockPos.ZERO)
         {
-            return;
-        }
-
-        final BlockPos campFire = ((HordeRaidEvent) raider.getColony().getEventManager().getEventByID(raider.getEventID())).getRandomCampfire();
-
-        if (campFire == null)
-        {
-            return;
-        }
-
-        walkTimer = raider.level().getGameTime() + raider.level().random.nextInt(1000);
-        targetBlock = BlockPosUtil.getRandomPosition(raider.level(),
-          campFire,
-          BlockPos.ZERO,
-          3,
-          6);
-        if (targetBlock != null && targetBlock != BlockPos.ZERO)
-        {
-            raider.getNavigation().moveToXYZ(targetBlock.getX(), targetBlock.getY(), targetBlock.getZ(), 1.0);
+            raider.getNavigation().moveToXYZ(campTarget.getX(), campTarget.getY(), campTarget.getZ(), 1.0);
         }
     }
 }

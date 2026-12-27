@@ -42,6 +42,19 @@ import static com.minecolonies.api.util.constant.CitizenConstants.NOON;
  */
 public class WorldUtil
 {
+    /** Check an inclusive rectangle without requesting generation or a chunk ticket. */
+    public static boolean areChunksLoaded(final LevelAccessor world, final int minX, final int minZ, final int maxX, final int maxZ)
+    {
+        for (int x = minX >> 4; x <= (maxX >> 4); ++x)
+        {
+            for (int z = minZ >> 4; z <= (maxZ >> 4); ++z)
+            {
+                if (!isChunkLoaded(world, x, z)) return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Checks if the block is loaded for block access
      *

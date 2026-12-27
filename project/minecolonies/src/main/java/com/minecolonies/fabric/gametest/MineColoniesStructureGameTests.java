@@ -3,9 +3,17 @@ package com.minecolonies.fabric.gametest;
 import com.minecolonies.coremod.colony.buildings.AbstractSchematicProvider;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import com.minecolonies.api.blocks.ModBlocks;
+import net.minecraft.nbt.Tag;
+import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.ShipSize;
+import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.PirateRaidEvent;
+import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.ShipBasedRaiderUtils;
+import com.minecolonies.coremod.colony.managers.EventManager;
 import com.minecolonies.api.util.constant.NbtTagConstants;
 import com.minecolonies.api.util.constant.Constants;
+import com.minecolonies.api.colony.colonyEvents.EventStatus;
 import com.minecolonies.api.colony.IColonyManager;
+import com.ldtteam.structurize.storage.StructurePacks;
+import com.ldtteam.structurize.blueprints.v1.BlueprintTagUtils;
 import com.ldtteam.structurize.blueprints.v1.BlueprintUtil;
 import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.ldtteam.structurize.placement.StructurePlacer;
@@ -203,6 +211,87 @@ public final class MineColoniesStructureGameTests implements FabricGameTest
         final var nether = helper.getLevel().getServer().getLevel(Level.NETHER);
         if (nether != null) helper.assertTrue(!automatic.apply(nether), "Placed into another dimension");
         helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void shipWaterlineIncludesBothCornersAndHeadroom(final GameTestHelper helper)
+    {
+        final var level = helper.getLevel();
+        final BlockPos from = helper.absolutePos(new BlockPos(1, 1, 1));
+        final BlockPos to = from.offset(1, 0, 1);
+        final List<java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState>> allowed = List.of(s -> s.is(Blocks.ICE));
+        helper.assertTrue(!ShipBasedRaiderUtils.isSurfaceAreaMostlyMaterial(allowed, level, from.getY(), from, from, 0.85),
+          "A one-cell footprint was accepted without checking the material");
+        for (final BlockPos pos : BlockPos.betweenClosed(from, to)) level.setBlockAndUpdate(pos, Blocks.ICE.defaultBlockState());
+        level.setBlockAndUpdate(to, Blocks.STONE.defaultBlockState());
+        helper.assertTrue(!ShipBasedRaiderUtils.isSurfaceAreaMostlyMaterial(allowed, level, from.getY(), from, to, 0.85)
+            && ShipBasedRaiderUtils.isSurfaceAreaMostlyMaterial(allowed, level, from.getY(), to, from, 0.75),
+          "Incorrect threshold for reversed or inclusive ship corners");
+        level.setBlockAndUpdate(from.above(5), Blocks.STONE.defaultBlockState());
+        helper.assertTrue(!ShipBasedRaiderUtils.isSurfaceAreaMostlyMaterial(allowed, level, from.getY(), from, to, 0.75),
+          "Obstructed ship accepted");
+        level.setBlockAndUpdate(from.above(5), Blocks.AIR.defaultBlockState());
+        helper.succeed();
+    }
+
+    private static int backups(final EventManager manager)
+    {
+        final CompoundTag tag = new CompoundTag();
+        manager.getStructureManager().writeToNBT(tag);
+        return tag.getCompound("eventstructure_manager").getList(NbtTagConstants.TAG_SCHEMATIC_LIST, Tag.TAG_COMPOUND).size();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_ship_recovery", timeoutTicks = 360)
+    public void orphanedShipAfterRestartRestoresTerrainOnce(final GameTestHelper helper)
+    {
+        final var world = helper.getLevel();
+        final BlockPos hall = helper.absolutePos(new BlockPos(2, 1, 2));
+        final var colony = IColonyManager.getInstance().createColony(world, hall, helper.makeMockServerPlayerInLevel(), "Ship test", Constants.DEFAULT_STYLE);
+        final EventManager manager = new EventManager(colony);
+        final PirateRaidEvent event = new PirateRaidEvent(colony);
+        final BlockPos surface = new BlockPos(hall.getX(), world.getMinBuildHeight() + 144, hall.getZ());
+        event.setSpawnPoint(surface);
+        event.setShipSize(ShipSize.SMALL);
+        event.setStatus(EventStatus.PREPARING);
+        manager.addEvent(event);
+        final Blueprint ship = StructurePacks.getBlueprint(Constants.STORAGE_STYLE, "decorations/ships/small_pirate_ship.blueprint");
+        helper.assertTrue(ship != null, "Missing the bundled pirate ship");
+        ship.rotateWithMirror(Rotation.CLOCKWISE_90, Mirror.NONE, world);
+        final BlockPos marker = BlueprintTagUtils.getFirstPosForTag(ship, "normal");
+        helper.assertTrue(marker != null, "Rotated ship lost its raider tag");
+        final BlockPos spawner = surface.above(BlueprintTagUtils.getGroundAnchorOffset(ship, 4)).offset(marker);
+        world.setBlockAndUpdate(spawner, Blocks.EMERALD_BLOCK.defaultBlockState());
+        final EventManager recovered = new EventManager(colony);
+        helper.startSequence().thenExecute(() -> {
+            helper.assertTrue(manager.getStructureManager().spawnTemporaryStructure(ship, surface, event.getID()), "Ship was rejected");
+            helper.assertTrue(!manager.getStructureManager().spawnTemporaryStructure(ship, surface, event.getID()), "Overlapping backup replaced original");
+            event.onUpdate();
+            helper.assertTrue(event.getStatus() == EventStatus.PREPARING && backups(manager) == 1, "Spawn reached WAITING before placement");
+            final CompoundTag partial = new CompoundTag();
+            manager.writeToNBT(partial);
+            final EventManager interrupted = new EventManager(colony);
+            interrupted.readFromNBT(partial);
+            helper.assertTrue(interrupted.getEventByID(event.getID()).getStatus() == EventStatus.CANCELED && backups(interrupted) == 1,
+              "Interrupted placement would overwrite its own backup after restart");
+        }).thenWaitUntil(() -> helper.assertTrue(event.getStatus() == EventStatus.PROGRESSING && world.getBlockState(spawner).is(Blocks.SPAWNER),
+          "Ship did not place its spawner"))
+          .thenExecute(() -> {
+              event.addSpawner(spawner);
+              helper.assertTrue(event.serializeNBT().getInt("spawnerCount") == 1, "Duplicate callback counted the same spawner twice");
+              event.setStatus(EventStatus.DONE);
+              event.onFinish();
+              manager.getEvents().remove(event.getID());
+              final CompoundTag saved = new CompoundTag();
+              manager.writeToNBT(saved);
+              recovered.readFromNBT(saved.copy());
+              recovered.onColonyTick(colony);
+              recovered.getStructureManager().loadBackupForEvent(event.getID());
+              helper.assertTrue(backups(recovered) == 1, "Disposed the backup before restoring any blocks");
+          }).thenWaitUntil(() -> helper.assertTrue(backups(recovered) == 0, "Orphan cleanup never finished"))
+          .thenExecute(() -> {
+              helper.assertTrue(world.getBlockState(spawner).is(Blocks.EMERALD_BLOCK), "Lost the original terrain under the spawner");
+              world.setBlockAndUpdate(spawner, Blocks.AIR.defaultBlockState());
+          }).thenSucceed();
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_hut_refresh", timeoutTicks = 220)

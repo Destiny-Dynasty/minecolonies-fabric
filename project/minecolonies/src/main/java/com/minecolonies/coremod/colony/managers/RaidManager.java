@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.ldtteam.structurize.blueprints.v1.Blueprint;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
@@ -317,29 +318,27 @@ public class RaidManager implements IRaiderManager
                 raidType = PirateRaidEvent.PIRATE_RAID_EVENT_TYPE_ID.getPath();
             }
 
-            // No rotation till spawners are moved into schematics
             final int shipRotation = colony.getWorld().random.nextInt(4);
             final Holder<Biome> biome = colony.getWorld().getBiome(colony.getCenter());
             final int rand = colony.getWorld().random.nextInt(100);
+            Blueprint ship = null;
             if (allowShips && (raidType.isEmpty() && (biome.is(BiomeTags.IS_TAIGA) || rand < IGNORE_BIOME_CHANCE)
-                   || raidType.equals(NorsemenRaidEvent.NORSEMEN_RAID_EVENT_TYPE_ID.getPath()))
-                  && ShipBasedRaiderUtils.canSpawnShipAt(colony, targetSpawnPoint, amount, shipRotation, NorsemenShipRaidEvent.SHIP_NAME))
+                  || raidType.equals(NorsemenRaidEvent.NORSEMEN_RAID_EVENT_TYPE_ID.getPath())))
             {
-                final NorsemenShipRaidEvent event = new NorsemenShipRaidEvent(colony);
-                event.setSpawnPoint(targetSpawnPoint);
-                event.setShipSize(ShipSize.getShipForRaiderAmount(amount));
-                event.setShipRotation(shipRotation);
-                event.setSpawnPath(createSpawnPath(targetSpawnPoint));
-                raidEvent = event;
-                colony.getEventManager().addEvent(event);
+                ship = ShipBasedRaiderUtils.prepareShip(colony, targetSpawnPoint, amount, shipRotation, NorsemenShipRaidEvent.SHIP_NAME);
             }
-            else if (allowShips && ShipBasedRaiderUtils.canSpawnShipAt(colony, targetSpawnPoint, amount, shipRotation, PirateRaidEvent.SHIP_NAME)
-                       && (raidType.isEmpty() || raidType.equals(PirateRaidEvent.PIRATE_RAID_EVENT_TYPE_ID.getPath())))
+            final boolean norse = ship != null;
+            if (allowShips && !norse && (raidType.isEmpty() || raidType.equals(PirateRaidEvent.PIRATE_RAID_EVENT_TYPE_ID.getPath())))
             {
-                final PirateRaidEvent event = new PirateRaidEvent(colony);
+                ship = ShipBasedRaiderUtils.prepareShip(colony, targetSpawnPoint, amount, shipRotation, PirateRaidEvent.SHIP_NAME);
+            }
+            if (ship != null)
+            {
+                final var event = norse ? new NorsemenShipRaidEvent(colony) : new PirateRaidEvent(colony);
                 event.setSpawnPoint(targetSpawnPoint);
                 event.setShipSize(ShipSize.getShipForRaiderAmount(amount));
                 event.setShipRotation(shipRotation);
+                event.setPreparedShip(ship);
                 event.setSpawnPath(createSpawnPath(targetSpawnPoint));
                 raidEvent = event;
                 colony.getEventManager().addEvent(event);

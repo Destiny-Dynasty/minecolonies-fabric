@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
+import com.minecolonies.coremod.colony.colonyEvents.raidEvents.AbstractShipRaidEvent;
 import com.minecolonies.api.MinecoloniesAPIProxy;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.colonyEvents.IColonyEntitySpawnEvent;
@@ -183,6 +184,7 @@ public class EventManager implements IEventManager
     @Override
     public void onColonyTick(@NotNull final IColony colony)
     {
+        structureManager.restoreOrphans();
         final Iterator<IColonyEvent> iterator = events.values().iterator();
         while (iterator.hasNext())
         {
@@ -201,6 +203,7 @@ public class EventManager implements IEventManager
             }
             else if (event.getStatus() == CANCELED)
             {
+                structureManager.loadBackupForEvent(event.getID());
                 colony.markDirty();
                 iterator.remove();
             }
@@ -220,6 +223,7 @@ public class EventManager implements IEventManager
     @Override
     public void readFromNBT(@NotNull final CompoundTag compound)
     {
+        events.clear();
         if (compound.contains(TAG_EVENT_MANAGER))
         {
             final CompoundTag eventManagerNBT = compound.getCompound(TAG_EVENT_MANAGER);
@@ -241,7 +245,15 @@ public class EventManager implements IEventManager
             }
 
             currentEventID = eventManagerNBT.getInt(TAG_EVENT_ID);
-            structureManager.readFromNBT(compound);
+        }
+        structureManager.readFromNBT(compound);
+        for (final IColonyEvent event : events.values())
+        {
+            if (event instanceof AbstractShipRaidEvent && event.getStatus() == PREPARING)
+            {
+                // No terrain snapshot exists yet. Restart the blueprint request lost at shutdown.
+                event.setStatus(STARTING);
+            }
         }
     }
 

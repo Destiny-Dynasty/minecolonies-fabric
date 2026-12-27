@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.colonyEvents.raidEvents.pirateEvent.ShipBasedRaiderUtils;
 import java.util.Set;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -293,4 +294,23 @@ public final class MineColoniesCombatGameTests implements FabricGameTest
         enemy.discard();
         helper.succeed();
     }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
+    public void raidersTakeUsefulWaypointsInEitherDirection(final GameTestHelper helper)
+    {
+        final BlockPos start = new BlockPos(-35, 5, 8);
+        final BlockPos target = start.east(60);
+        final BlockPos next = start.east(18);
+        final BlockPos later = start.east(36);
+        helper.assertTrue(ShipBasedRaiderUtils.chooseWaypointFor(List.of(next), start, target).equals(next),
+          "Ignored the only waypoint");
+        helper.assertTrue(ShipBasedRaiderUtils.chooseWaypointFor(List.of(next, later), start, target).equals(next)
+          && ShipBasedRaiderUtils.chooseWaypointFor(List.of(later, next), start, target).equals(next),
+          "A reversed route picked a different waypoint");
+        helper.assertTrue(ShipBasedRaiderUtils.chooseWaypointFor(List.of(next, later), next.west(1), target).equals(later)
+          && ShipBasedRaiderUtils.chooseWaypointFor(List.of(start, next), later, target).equals(target),
+          "A raider returned to a point it already passed");
+        helper.succeed();
+    }
+
 }
