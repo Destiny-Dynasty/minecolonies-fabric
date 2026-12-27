@@ -35,6 +35,12 @@ public interface IAssignsCitizen extends IBuildingModule
      */
     List<ICitizenData> getAssignedCitizen();
 
+    /** Read-only snapshot in assignment order, stable across removals during a callback. */
+    default List<ICitizenData> getAssignmentSnapshot()
+    {
+        return List.copyOf(getAssignedCitizen());
+    }
+
     /**
      * Check if we can fit additional citizens into the module.
      * @return true if so.

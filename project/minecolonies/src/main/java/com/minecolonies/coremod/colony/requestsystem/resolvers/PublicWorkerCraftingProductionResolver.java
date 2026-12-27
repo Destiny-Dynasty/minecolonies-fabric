@@ -158,7 +158,7 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
         }
 
         //Check if we even have a worker available
-        return building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignedCitizen()
+        return building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignmentSnapshot()
                  .stream()
                  .anyMatch(c -> c.getJob() instanceof AbstractJobCrafter);
     }
@@ -175,7 +175,7 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
             return;
         }
 
-        final ICitizenData freeCrafter = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignedCitizen()
+        final ICitizenData freeCrafter = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignmentSnapshot()
                                            .stream()
                                            .filter(c -> c.getJob() instanceof AbstractJobCrafter)
                                            .min(Comparator.comparing((ICitizenData c) -> ((AbstractJobCrafter<?, ?>) c.getJob()).getTaskQueue().size()
@@ -202,7 +202,7 @@ public class PublicWorkerCraftingProductionResolver extends AbstractCraftingProd
             return;
         }
 
-        final ICitizenData freeCrafter = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignedCitizen()
+        final ICitizenData freeCrafter = building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == getJobEntry()).getAssignmentSnapshot()
                                            .stream()
                                            .filter(c -> c.getJob() instanceof AbstractJobCrafter && ((AbstractJobCrafter<?, ?>) c.getJob()).getAssignedTasks()
                                                                                                       .contains(request.getId()))

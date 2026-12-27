@@ -35,6 +35,8 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
     /**
      * The hiring mode of this particular building, by default overriden by colony mode.
      */
+    private List<ICitizenData> assignmentSnapshot = List.of();
+
     private HiringMode hiringMode = HiringMode.DEFAULT;
 
     @Override
@@ -46,6 +48,7 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
             if (assignedCitizen.get(index) == citizen)
             {
                 assignedCitizen.remove(index);
+                assignmentSnapshot = null;
                 building.onAssignmentsChanged();
                 markDirty();
                 onRemoval(citizen);
@@ -64,6 +67,7 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
         }
 
         assignedCitizen.add(citizen);
+        assignmentSnapshot = null;
         building.onAssignmentsChanged();
         onAssignment(citizen);
         markDirty();
@@ -85,7 +89,7 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
     @Override
     public void onDestroyed()
     {
-        for(final ICitizenData citizenData: new ArrayList<>(assignedCitizen))
+        for(final ICitizenData citizenData: getAssignmentSnapshot())
         {
             removeCitizen(citizenData);
         }
@@ -105,6 +109,18 @@ public abstract class AbstractAssignedCitizenModule extends AbstractBuildingModu
     public ICitizenData getFirstCitizen()
     {
         return assignedCitizen.isEmpty() ? null : assignedCitizen.get(0);
+    }
+
+    @Override
+    public final List<ICitizenData> getAssignmentSnapshot()
+    {
+        if (assignmentSnapshot == null) assignmentSnapshot = List.copyOf(assignedCitizen);
+        return assignmentSnapshot;
+    }
+
+    public final int assignedCount()
+    {
+        return assignedCitizen.size();
     }
 
     @Override

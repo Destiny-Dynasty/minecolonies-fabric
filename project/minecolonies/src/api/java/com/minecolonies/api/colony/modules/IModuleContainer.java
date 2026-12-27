@@ -1,5 +1,6 @@
 package com.minecolonies.api.colony.modules;
 
+import org.jetbrains.annotations.Nullable;
 import com.minecolonies.api.colony.buildings.modules.IBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IBuildingModuleView;
 import com.minecolonies.api.colony.buildings.registry.BuildingEntry;
@@ -36,6 +37,14 @@ public interface IModuleContainer<T>
      * @return the module or empty if not existent.
      */
     <T2 extends T> T2 getFirstModuleOccurance(Class<T2> clazz);
+
+    /** First matching module, or null for buildings without this optional feature. */
+    @Nullable
+    default <M extends T> M getModuleIfPresent(final Class<M> type)
+    {
+        final List<M> matches = getModuleSnapshot(type);
+        return matches.isEmpty() ? null : matches.get(0);
+    }
 
     /**
      * Get the first module with a particular class or interface.

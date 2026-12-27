@@ -19,7 +19,6 @@ import net.minecraft.util.Tuple;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
@@ -63,7 +62,7 @@ public class QuarryModule extends AbstractAssignedCitizenModule implements IAssi
             }
         }
 
-        for (final ICitizenData citizenData : new ArrayList<>(getAssignedCitizen()))
+        for (final ICitizenData citizenData : getAssignmentSnapshot())
         {
             if (!(citizenData.getJob() instanceof JobQuarrier))
             {

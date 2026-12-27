@@ -375,7 +375,7 @@ public class EntityAIWorkDeliveryman extends AbstractEntityAIInteract<JobDeliver
 
     private void reportFullHut(final IBuilding hut)
     {
-        final WorkerBuildingModule module = hut.getFirstModuleOccurance(WorkerBuildingModule.class);
+        final WorkerBuildingModule module = hut.getModuleIfPresent(WorkerBuildingModule.class);
         final var recipient = module == null ? null : module.getFirstCitizen();
         worker.getCitizenData().triggerInteraction(new PosBasedInteraction(
           recipient == null ? Component.translatable(COM_MINECOLONIES_COREMOD_JOB_DELIVERYMAN_CHESTFULL, Component.literal(hut.getSchematicName()))

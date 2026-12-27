@@ -141,7 +141,7 @@ public class BuildingUniversity extends AbstractBuilding
         int i = 1;
         for (final ILocalResearch research : inProgress)
         {
-            if (i > module.getAssignedCitizen().size())
+            if (i > module.assignedCount())
             {
                 return;
             }

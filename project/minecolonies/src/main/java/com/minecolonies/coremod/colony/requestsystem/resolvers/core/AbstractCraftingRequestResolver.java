@@ -134,7 +134,7 @@ public abstract class AbstractCraftingRequestResolver extends AbstractRequestRes
     {
         if (building.getBuildingLevel() <= 0
               || !building.hasModule(WorkerBuildingModule.class)
-              || building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignedCitizen().isEmpty())
+              || building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignmentSnapshot().isEmpty())
         {
             return false;
         }

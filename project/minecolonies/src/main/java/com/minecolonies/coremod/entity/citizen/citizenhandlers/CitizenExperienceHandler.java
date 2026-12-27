@@ -77,7 +77,8 @@ public class CitizenExperienceHandler implements ICitizenExperienceHandler
 
         final ICitizenData data = citizen.getCitizenData();
         final IBuilding workBuilding = data.getWorkBuilding();
-        if (workBuilding == null || !workBuilding.hasModule(WorkerBuildingModule.class))
+        if (workBuilding == null || data.getJob() == null || !(data.getJob().getWorkModule() instanceof WorkerBuildingModule module)
+              || module.getBuilding() != workBuilding || !module.hasAssignedCitizen(data))
         {
             return;
         }
@@ -98,7 +99,6 @@ public class CitizenExperienceHandler implements ICitizenExperienceHandler
 
         localXp = citizen.getCitizenItemHandler().applyMending(localXp);
 
-        final WorkerBuildingModule module = workBuilding.getModuleMatching(WorkerBuildingModule.class, m -> m.getAssignedCitizen().contains(data));
         final Skill primary = module.getPrimarySkill();
         final Skill secondary = module.getSecondarySkill();
 

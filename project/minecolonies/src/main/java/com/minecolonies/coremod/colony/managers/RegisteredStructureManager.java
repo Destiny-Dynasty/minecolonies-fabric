@@ -215,7 +215,7 @@ public class RegisteredStructureManager implements IRegisteredStructureManager
                 continue;
             }
 
-            final FieldsModule fieldsModule = building.getFirstModuleOccurance(FieldsModule.class);
+            final FieldsModule fieldsModule = building.getModuleIfPresent(FieldsModule.class);
             if (fieldsModule == null || !field.getClass().equals(fieldsModule.getExpectedFieldType()))
             {
                 field.resetOwningBuilding();

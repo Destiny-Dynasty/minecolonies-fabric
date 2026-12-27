@@ -62,9 +62,9 @@ public abstract class DeliverymenRequestResolver<R extends IRequestable> extends
             return citizenList;
         }
 
-        final CourierAssignmentModule assignment = wareHouse.getFirstModuleOccurance(CourierAssignmentModule.class);
+        final CourierAssignmentModule assignment = wareHouse.getModuleIfPresent(CourierAssignmentModule.class);
         if (assignment == null) return citizenList;
-        for (final ICitizenData data : assignment.getAssignedCitizen())
+        for (final ICitizenData data : assignment.getAssignmentSnapshot())
         {
             if (data.isWorking() && data.getJob() instanceof JobDeliveryman)
             {

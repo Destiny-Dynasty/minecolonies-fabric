@@ -77,7 +77,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import com.minecolonies.fabric.capability.ForgeCapabilities;
-import com.minecolonies.fabric.capability.ICapabilityProvider;
 import com.minecolonies.fabric.util.LazyOptional;
 import com.minecolonies.fabric.inventory.IItemHandler;
 import org.jetbrains.annotations.NotNull;
@@ -675,7 +674,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
                 {
                     for (final AbstractAssignedCitizenModule module : building.getModuleSnapshot(AbstractAssignedCitizenModule.class))
                     {
-                        for (final ICitizenData citizen : module.getAssignedCitizen())
+                        for (final ICitizenData citizen : module.getAssignmentSnapshot())
                         {
                             building.cancelAllRequestsOfCitizen(citizen);
                         }
@@ -706,7 +705,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
             final Set<ICitizenData> citizens = new LinkedHashSet<>();
             for (final AbstractAssignedCitizenModule module : getModuleSnapshot(AbstractAssignedCitizenModule.class))
             {
-                citizens.addAll(module.getAssignedCitizen());
+                citizens.addAll(module.getAssignmentSnapshot());
             }
             assignedSnapshot = citizens.isEmpty() ? Set.of() : Collections.unmodifiableSet(citizens);
         }
@@ -1377,7 +1376,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
         for (final AbstractAssignedCitizenModule module : getModuleSnapshot(AbstractAssignedCitizenModule.class))
         {
-            for (final ICitizenData citizen : module.getAssignedCitizen())
+            for (final ICitizenData citizen : module.getAssignmentSnapshot())
             {
                 for (final IRequest<?> request : getOpenRequests(citizen.getId()))
                 {

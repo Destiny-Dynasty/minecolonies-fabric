@@ -2,18 +2,13 @@ package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
-import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyView;
-import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.NBTUtils;
-import com.minecolonies.coremod.client.gui.huts.WindowHutWorkerModulePlaceholder;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.WorkAtHomeBuildingModule;
-import com.minecolonies.coremod.colony.buildings.views.AbstractBuildingView;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -29,7 +24,6 @@ import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
@@ -164,7 +158,7 @@ public class BuildingCombatAcademy extends AbstractBuilding
         final ICitizenData citizenData = citizen.getCitizenData();
         if (citizenData != null)
         {
-            final ICitizenData partner = getFirstModuleOccurance(WorkAtHomeBuildingModule.class).getAssignedCitizen().stream()
+            final ICitizenData partner = getFirstModuleOccurance(WorkAtHomeBuildingModule.class).getAssignmentSnapshot().stream()
                                            .filter(data -> data.getId() != citizenData.getId())
                                            .filter(data -> !trainingPartners.containsKey(data.getId()))
                                            .filter(data -> !trainingPartners.containsValue(data.getId()))
@@ -217,7 +211,7 @@ public class BuildingCombatAcademy extends AbstractBuilding
             }
 
             final ICitizenData citizenData = getFirstModuleOccurance(WorkAtHomeBuildingModule.class).
-              getAssignedCitizen().stream().filter(cit -> cit.getId() != data.getId()).filter(cit -> cit.getId() == citizenId).findFirst().orElse(null);
+              getAssignmentSnapshot().stream().filter(cit -> cit.getId() != data.getId()).filter(cit -> cit.getId() == citizenId).findFirst().orElse(null);
             if (citizenData != null)
             {
                 return citizenData.getEntity().orElse(null);

@@ -11,7 +11,6 @@ import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingBuilder;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.function.Function;
 
 /**
@@ -45,7 +44,7 @@ public class ChildrenBuildingModule extends WorkerBuildingModule implements IBui
             }
         }
 
-        for (final ICitizenData citizenData : new ArrayList<>(getAssignedCitizen()))
+        for (final ICitizenData citizenData : getAssignmentSnapshot())
         {
             if (!citizenData.isChild())
             {

@@ -215,7 +215,7 @@ public class BuildingCook extends AbstractBuilding
     public boolean canBeGathered()
     {
         return super.canBeGathered() &&
-                 this.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == ModJobs.cookassistant.get()).getAssignedCitizen().stream()
+                 this.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == ModJobs.cookassistant.get()).getAssignmentSnapshot().stream()
                    .map(c -> c.getJob(AbstractJobCrafter.class))
                    .filter(Objects::nonNull)
                    .allMatch(AbstractJobCrafter::hasTask);
@@ -370,7 +370,7 @@ public class BuildingCook extends AbstractBuilding
         @Nullable
         public IRecipeStorage getFirstRecipe(final Predicate<ItemStack> stackPredicate)
         {
-            if (building.getBuildingLevel() < 3 || building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignedCitizen().isEmpty())
+            if (building.getBuildingLevel() < 3 || building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignmentSnapshot().isEmpty())
             {
                 return null;
             }
@@ -406,7 +406,7 @@ public class BuildingCook extends AbstractBuilding
                 if (storage != null)
                 {
                     final Set<IItemHandler> handlers = new HashSet<>();
-                    for (final ICitizenData workerEntity :  building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignedCitizen())
+                    for (final ICitizenData workerEntity :  building.getModuleMatching(CraftingWorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry).getAssignmentSnapshot())
                     {
                         handlers.add(workerEntity.getInventory());
                     }
