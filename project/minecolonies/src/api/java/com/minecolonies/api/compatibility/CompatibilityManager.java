@@ -98,7 +98,7 @@ public class CompatibilityManager implements ICompatibilityManager
     /**
      * List of all the compost recipes
      */
-    private final Map<Item, CompostRecipe> compostRecipes = new HashMap<>();
+    private Map<Item, CompostRecipe> compostRecipes = Map.of();
 
     /**
      * List of all the items that can be planted.
@@ -197,7 +197,7 @@ public class CompatibilityManager implements ICompatibilityManager
         food.clear();
         edibles.clear();
         fuel.clear();
-        compostRecipes.clear();
+        compostRecipes = Map.of();
 
         luckyOres.clear();
         recruitmentCostsWeights.clear();
@@ -408,6 +408,13 @@ public class CompatibilityManager implements ICompatibilityManager
     }
 
     @Override
+    public boolean isEdible(final ItemStorage stack, final int minNutrition)
+    {
+        final var food = stack.getItemStack().getItem().getFoodProperties();
+        return food != null && food.getNutrition() >= minNutrition && edibles.contains(stack);
+    }
+
+    @Override
     public Set<ItemStorage> getEdibles(final int minNutrition)
     {
         if (edibles.isEmpty()) Log.getLogger().error("getEdibles when empty");
@@ -433,7 +440,7 @@ public class CompatibilityManager implements ICompatibilityManager
     public Map<Item, CompostRecipe> getCopyOfCompostRecipes()
     {
         if (compostRecipes.isEmpty()) Log.getLogger().error("getCopyOfCompostRecipes when empty");
-        return ImmutableMap.copyOf(compostRecipes);
+        return compostRecipes;
     }
 
     @Override
@@ -737,15 +744,17 @@ public class CompatibilityManager implements ICompatibilityManager
 
     private void discoverCompostRecipes(@NotNull final List<CompostRecipe> recipes)
     {
+        final Map<Item, CompostRecipe> inputs = new HashMap<>();
         for (final CompostRecipe recipe : recipes)
         {
             for (final ItemStack stack : recipe.getInput().getItems())
             {
                 // there can be duplicates due to overlapping tags.  weakest one wins.
-                compostRecipes.merge(stack.getItem(), recipe,
+                inputs.merge(stack.getItem(), recipe,
                         (r1, r2) -> r1.getStrength() < r2.getStrength() ? r1 : r2);
             }
         }
+        compostRecipes = ImmutableMap.copyOf(inputs);
     }
 
     /**

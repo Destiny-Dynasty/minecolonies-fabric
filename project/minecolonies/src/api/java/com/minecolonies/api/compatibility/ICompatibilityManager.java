@@ -94,6 +94,12 @@ public interface ICompatibilityManager
      */
     Set<ItemStorage> getEdibles(final int minNutrition);
 
+    /** Test a single inventory slot against the same rules as getEdibles. */
+    default boolean isEdible(final ItemStorage stack, final int minNutrition)
+    {
+        return getEdibles(minNutrition).contains(stack);
+    }
+
     /**
      * Get a set of all smeltable ores.
      *

@@ -107,6 +107,11 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
         );
     }
 
+    private static boolean readyForHarvest(final BlockState state)
+    {
+        return state.is(Blocks.NETHER_WART) && state.getValue(NetherWartBlock.AGE) == NetherWartBlock.MAX_AGE;
+    }
+
     /**
      * Pick a random soil position and try to harvest/plant netherwart on it.
      * @return next state to go to.
@@ -128,12 +133,9 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
             {
                 if (world.getBlockState(randomSoil).getBlock() == Blocks.SOUL_SAND)
                 {
-                    if (world.getBlockState(randomSoil.above()).getBlock() == Blocks.NETHER_WART)
-                    {
-                        walkTo = randomSoil;
-                        return HARVEST_NETHERWART;
-                    }
-                    else if (world.isEmptyBlock(randomSoil.above()))
+                    final BlockState above = world.getBlockState(randomSoil.above());
+                    if (!above.isAir() && !readyForHarvest(above)) return IDLE;
+                    if (above.isAir())
                     {
                         if (!checkIfRequestForItemExistOrCreateAsync(new ItemStack(Items.NETHER_WART, 1), 16, 1))
                         {
@@ -158,9 +160,9 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
             }
 
             final BlockState aboveState = world.getBlockState(walkTo.above());
-            if (!(aboveState.getBlock() instanceof AirBlock))
+            if (!aboveState.isAir())
             {
-                if (aboveState.getBlock() == Blocks.NETHER_WART && aboveState.getValue(NetherWartBlock.AGE) < 2)
+                if (!readyForHarvest(aboveState))
                 {
                     walkTo = null;
                     return IDLE;
@@ -188,9 +190,15 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
                     return IDLE;
                 }
 
-                world.setBlockAndUpdate(walkTo.above(), Blocks.NETHER_WART.defaultBlockState());
-                worker.decreaseSaturationForContinuousAction();
-                getInventory().extractItem(slot, 1, false);
+                final ItemStack seed = getInventory().extractItem(slot, 1, false);
+                if (!seed.isEmpty())
+                {
+                    if (world.setBlockAndUpdate(walkTo.above(), Blocks.NETHER_WART.defaultBlockState()))
+                    {
+                        worker.decreaseSaturationForContinuousAction();
+                    }
+                    else storeOrDrop(seed);
+                }
                 walkTo = null;
                 return IDLE;
             }
@@ -249,6 +257,7 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
             final BlockState state = world.getBlockState(walkTo);
 
             final int slot = InventoryUtils.getFirstSlotOfItemHandlerContainingTool(worker.getInventoryCitizen(), ToolType.SHEARS, TOOL_LEVEL_WOOD_OR_GOLD, building.getMaxToolLevel());
+            if (slot < 0) return IDLE;
             worker.getCitizenItemHandler().setHeldItem(InteractionHand.MAIN_HAND, slot);
 
             worker.swing(InteractionHand.MAIN_HAND);
@@ -263,7 +272,7 @@ public class EntityAIWorkAlchemist extends AbstractEntityAICrafting<JobAlchemist
             if (worker.getRandom().nextInt(120) < 1)
             {
                 worker.decreaseSaturationForContinuousAction();
-                InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), new ItemStack(ModItems.mistletoe, 1));
+                storeOrDrop(new ItemStack(ModItems.mistletoe, 1));
                 walkTo = null;
                 worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
                 return INVENTORY_FULL;

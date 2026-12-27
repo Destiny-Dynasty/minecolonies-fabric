@@ -8,15 +8,11 @@ import com.minecolonies.api.items.ModItems;
 import com.minecolonies.api.tileentities.AbstractTileEntityBarrel;
 import com.minecolonies.api.tileentities.ITickable;
 import com.minecolonies.api.tileentities.MinecoloniesTileEntities;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.api.util.WorldUtil;
 import net.minecraft.core.Direction;
-import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.player.Player;
@@ -24,9 +20,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
-import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.NotNull;
@@ -68,16 +62,15 @@ public class TileEntityBarrel extends AbstractTileEntityBarrel implements ITicka
     @Override
     public void tick()
     {
-        final Level world = this.getLevel();
-
-        if (!world.isClientSide && (world.getGameTime() % (world.random.nextInt(AVERAGE_TICKS * 2) + 1) == 0))
+        if (!checkIfWorking() || !(level instanceof ServerLevel world)) return;
+        if (world.getGameTime() % (world.random.nextInt(AVERAGE_TICKS * 2) + 1) == 0)
         {
-            this.updateTick(world, this.getBlockPos(), world.getBlockState(this.getBlockPos()), new Random());
+            doBarrelCompostTick(world);
         }
     }
 
     /**
-     * Method that does compost ticks if needed or spawns particles if finished
+     * Advance one compost step on the server
      *
      * @param worldIn the world
      * @param pos     the position
@@ -86,22 +79,13 @@ public class TileEntityBarrel extends AbstractTileEntityBarrel implements ITicka
      */
     public void updateTick(final Level worldIn, final BlockPos pos, final BlockState state, final Random rand)
     {
-        if (getItems() == AbstractTileEntityBarrel.MAX_ITEMS)
-        {
-            doBarrelCompostTick(worldIn, pos, state);
-        }
-        if (this.done)
-        {
-            ((ServerLevel) worldIn).sendParticles(
-              ParticleTypes.HAPPY_VILLAGER, this.getBlockPos().getX() + 0.5,
-              this.getBlockPos().getY() + 1.5, this.getBlockPos().getZ() + 0.5,
-              1, 0.2, 0, 0.2, 0);
-        }
+        if (worldIn instanceof ServerLevel server && checkIfWorking()) doBarrelCompostTick(server);
     }
 
-    private void doBarrelCompostTick(final Level worldIn, final BlockPos pos, final BlockState blockState)
+    private void doBarrelCompostTick(final Level worldIn)
     {
         timer++;
+        worldIn.blockEntityChanged(worldPosition);
         if (timer >= TIMER_END / AVERAGE_TICKS)
         {
             timer = 0;
@@ -132,13 +116,15 @@ public class TileEntityBarrel extends AbstractTileEntityBarrel implements ITicka
             }
             else // Insert directly into inventory, spawning overflow as ItemEntity
             {
-                if(!playerIn.getInventory().add(compostStack))
+                playerIn.getInventory().add(compostStack);
+                if (!compostStack.isEmpty())
                 {
                     playerIn.level().addFreshEntity(new ItemEntity(playerIn.level(), worldPosition.getX() + 0.5, worldPosition.getY() + 1.75, worldPosition.getZ() + 0.5, compostStack, 0, 0.2f, 0));
                 }
                 this.level.playSound(null, worldPosition, SoundEvents.ITEM_FRAME_REMOVE_ITEM, SoundSource.BLOCKS, 1, 1);
             }
             done = false;
+            updateBlock(level);
             return true;
         }
 
@@ -155,28 +141,27 @@ public class TileEntityBarrel extends AbstractTileEntityBarrel implements ITicka
         }
         else
         {
-            this.consumeNeededItems(itemstack, recipe);
-            return true;
+            return consumeNeededItems(itemstack, recipe);
         }
     }
 
-    private void consumeNeededItems(final ItemStack itemStack, final CompostRecipe recipe)
+    private boolean consumeNeededItems(final ItemStack stack, final CompostRecipe recipe)
     {
-        // the strength defined by the recipe determines how many "compostable items" each
-        // item actually counts for.  (most items contribute 4 strength.)
-        final int factor = recipe.getStrength();
+        final int strength = recipe.getStrength();
+        if (strength <= 0 || stack.isEmpty() || done || items >= MAX_ITEMS) return false;
 
-        //The available items the player has in his hand
-        final int availableItems = itemStack.getCount() * factor;
-        //The items we need to complete the barrel
-        final int neededItems = AbstractTileEntityBarrel.MAX_ITEMS - items;
-        //The quantity of items that we are going to take from the player
-        int itemsToRemove = Math.min(neededItems, availableItems);
+        // Charge the last partial unit as well. Limit the multiplication for large
+        // strengths from data packs and never shrink more than the offered stack.
+        final int consumed = Math.min(stack.getCount(), 1 + (MAX_ITEMS - items - 1) / strength);
+        items = Math.min(MAX_ITEMS, items + consumed * Math.min(strength, MAX_ITEMS));
+        stack.shrink(consumed);
+        updateBlock(level);
+        return true;
+    }
 
-        //We update the quantities in the player´s inventory and in the barrel
-        this.items += itemsToRemove;
-        itemsToRemove /= factor;
-        ItemStackUtils.changeSize(itemStack, -itemsToRemove);
+    public static boolean isCompostable(final ItemStack stack)
+    {
+        return !stack.isEmpty() && findCompostRecipe(stack) != null;
     }
 
     @Nullable
@@ -217,9 +202,9 @@ public class TileEntityBarrel extends AbstractTileEntityBarrel implements ITicka
     public void load(final CompoundTag compound)
     {
         super.load(compound);
-        this.items = compound.getInt("items");
-        this.timer = compound.getInt("timer");
         this.done = compound.getBoolean("done");
+        this.items = done ? 0 : Math.max(0, Math.min(MAX_ITEMS, compound.getInt("items")));
+        this.timer = checkIfWorking() ? Math.max(0, Math.min(TIMER_END / AVERAGE_TICKS - 1, compound.getInt("timer"))) : 0;
     }
 
     @Override
@@ -300,14 +285,9 @@ public class TileEntityBarrel extends AbstractTileEntityBarrel implements ITicka
     @Override
     public boolean addItem(final ItemStack item)
     {
+        if (item.isEmpty() || done || items >= MAX_ITEMS) return false;
         final CompostRecipe recipe = findCompostRecipe(item);
-        if (recipe != null && this.items < MAX_ITEMS)
-        {
-            this.consumeNeededItems(item, recipe);
-            this.updateBlock(this.level);
-            return true;
-        }
-        return false;
+        return recipe != null && consumeNeededItems(item, recipe);
     }
 
     /***

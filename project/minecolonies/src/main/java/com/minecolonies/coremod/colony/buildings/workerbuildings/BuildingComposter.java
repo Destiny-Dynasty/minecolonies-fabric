@@ -1,19 +1,14 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
-import com.google.common.collect.ImmutableList;
-import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.buildings.modules.settings.ISettingKey;
 import com.minecolonies.api.crafting.ItemStorage;
-import com.minecolonies.coremod.client.gui.huts.WindowHutWorkerModulePlaceholder;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
 import com.minecolonies.coremod.colony.buildings.modules.ItemListModule;
 import com.minecolonies.coremod.colony.buildings.modules.settings.BoolSetting;
 import com.minecolonies.coremod.colony.buildings.modules.settings.IntSetting;
 import com.minecolonies.coremod.colony.buildings.modules.settings.SettingKey;
-import com.minecolonies.coremod.colony.buildings.views.AbstractBuildingView;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -68,6 +63,7 @@ public class BuildingComposter extends AbstractBuilding
      * List of registered barrels.
      */
     private final List<BlockPos> barrels = new ArrayList<>();
+    private List<BlockPos> barrelSnapshot = List.of();
 
     /**
      * The constructor of the building.
@@ -88,7 +84,8 @@ public class BuildingComposter extends AbstractBuilding
      */
     public List<BlockPos> getBarrels()
     {
-        return ImmutableList.copyOf(barrels);
+        if (barrelSnapshot == null) barrelSnapshot = List.copyOf(barrels);
+        return barrelSnapshot;
     }
 
     @NotNull
@@ -110,7 +107,8 @@ public class BuildingComposter extends AbstractBuilding
         super.registerBlockPosition(block, pos, world);
         if (block == ModBlocks.blockBarrel && !barrels.contains(pos))
         {
-            barrels.add(pos);
+            barrels.add(pos.immutable());
+            barrelSnapshot = null;
         }
     }
 
@@ -118,10 +116,13 @@ public class BuildingComposter extends AbstractBuilding
     public void deserializeNBT(final CompoundTag compound)
     {
         super.deserializeNBT(compound);
+        barrels.clear();
+        barrelSnapshot = null;
         final ListTag compostBinTagList = compound.getList(TAG_BARRELS, Tag.TAG_COMPOUND);
         for (int i = 0; i < compostBinTagList.size(); ++i)
         {
-            barrels.add(NbtUtils.readBlockPos(compostBinTagList.getCompound(i).getCompound(TAG_POS)));
+            final BlockPos pos = NbtUtils.readBlockPos(compostBinTagList.getCompound(i).getCompound(TAG_POS));
+            if (!barrels.contains(pos)) barrels.add(pos);
         }
     }
 

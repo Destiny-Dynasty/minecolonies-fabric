@@ -1,5 +1,8 @@
 package com.minecolonies.coremod.blocks;
 
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import com.minecolonies.api.blocks.AbstractBlockMinecolonies;
 import com.minecolonies.api.blocks.interfaces.ITickableBlockMinecolonies;
 import com.minecolonies.api.util.constant.Constants;
@@ -68,5 +71,11 @@ public class BlockCompostedDirt extends AbstractBlockMinecolonies<BlockComposted
       final IPlantable plantable)
     {
         return true;
+    }
+
+    @Override
+    public <T extends BlockEntity> BlockEntityTicker<T> getTicker(final Level level, final BlockState state, final BlockEntityType<T> type)
+    {
+        return level.isClientSide ? null : ITickableBlockMinecolonies.super.getTicker(level, state, type);
     }
 }

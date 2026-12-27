@@ -8,7 +8,6 @@ import com.minecolonies.api.entity.ai.statemachine.states.AIBlockingEventType;
 import com.minecolonies.api.entity.ai.statemachine.states.IAIState;
 import com.minecolonies.api.entity.citizen.VisibleCitizenStatus;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.util.constant.Constants;
@@ -22,7 +21,6 @@ import com.minecolonies.coremod.tileentities.TileEntityBarrel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -106,22 +104,16 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
     private IAIState accelerateBarrels()
     {
         final int accelerationTicks = (worker.getCitizenData().getCitizenSkillHandler().getLevel(getModuleForJob().getPrimarySkill()) / 10) * 2;
+        if (accelerationTicks == 0) return null;
         final Level world = building.getColony().getWorld();
         for (final BlockPos pos : building.getBarrels())
         {
             if (WorldUtil.isBlockLoaded(world, pos))
             {
                 final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityBarrel)
+                if (entity instanceof TileEntityBarrel barrel)
                 {
-                    final TileEntityBarrel barrel = (TileEntityBarrel) entity;
-                    for(int i = 0; i < accelerationTicks; i++)
-                    {
-                        if (barrel.checkIfWorking() && !barrel.isDone())
-                        {
-                            barrel.tick();
-                        }
-                    }
+                    for (int i = 0; i < accelerationTicks && barrel.checkIfWorking(); ++i) barrel.tick();
                 }
             }
         }
@@ -149,12 +141,10 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
             return getState();
         }
 
-        if (InventoryUtils.hasItemInProvider(building, stack -> list.contains(new ItemStorage(stack))))
+        final int supply = InventoryUtils.findFirstSlotInProviderNotEmptyWith(building, stack -> list.contains(new ItemStorage(stack)));
+        if (supply >= 0)
         {
-            InventoryUtils.transferItemStackIntoNextFreeSlotFromProvider(
-              building,
-              InventoryUtils.findFirstSlotInProviderNotEmptyWith(building, stack -> list.contains(new ItemStorage(stack))),
-              worker.getInventoryCitizen());
+            InventoryUtils.transferItemStackIntoNextFreeSlotFromProvider(building, supply, worker.getInventoryCitizen());
         }
 
         final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(
@@ -163,11 +153,11 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
         );
         if (slot >= 0)
         {
-            worker.setItemInHand(InteractionHand.MAIN_HAND, worker.getInventoryCitizen().getStackInSlot(slot));
+            worker.getCitizenItemHandler().setMainHeldItem(slot);
             return START_WORKING;
         }
 
-        worker.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        worker.getCitizenItemHandler().setMainHeldItem(-1);
 
         if (!building.hasWorkerOpenRequests(worker.getCitizenData().getId()))
         {
@@ -175,8 +165,7 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
             for (final ItemStorage item : list)
             {
                 final ItemStack itemStack = item.getItemStack();
-                itemStack.setCount(itemStack.getMaxStackSize());
-                itemList.add(itemStack);
+                itemList.add(itemStack.copyWithCount(itemStack.getMaxStackSize()));
             }
             if (!itemList.isEmpty())
             {
@@ -203,38 +192,24 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
             return getState();
         }
 
-        final BuildingComposter building = this.building;
-
-        for (final BlockPos barrel : building.getBarrels())
+        BlockPos fill = null;
+        for (final BlockPos pos : building.getBarrels())
         {
-            final BlockEntity te = world.getBlockEntity(barrel);
-            if (te instanceof TileEntityBarrel)
+            if (!WorldUtil.isBlockLoaded(world, pos) || !(world.getBlockEntity(pos) instanceof TileEntityBarrel barrel)) continue;
+            if (barrel.isDone())
             {
-
-                this.currentTarget = barrel;
-                if (((TileEntityBarrel) te).isDone())
-                {
-                    setDelay(DECIDE_DELAY);
-                    worker.getCitizenData().setVisibleStatus(COMPOST);
-                    return COMPOSTER_HARVEST;
-                }
-            }
-        }
-
-        for (final BlockPos barrel : building.getBarrels())
-        {
-            final BlockEntity te = world.getBlockEntity(barrel);
-            if (te instanceof TileEntityBarrel && !((TileEntityBarrel) te).checkIfWorking())
-            {
-                this.currentTarget = barrel;
+                currentTarget = pos;
                 setDelay(DECIDE_DELAY);
                 worker.getCitizenData().setVisibleStatus(COMPOST);
-                return COMPOSTER_FILL;
+                return COMPOSTER_HARVEST;
             }
+            if (fill == null && !barrel.checkIfWorking()) fill = pos;
         }
-
         setDelay(DECIDE_DELAY);
-        return START_WORKING;
+        if (fill == null) return START_WORKING;
+        currentTarget = fill;
+        worker.getCitizenData().setVisibleStatus(COMPOST);
+        return COMPOSTER_FILL;
     }
 
     /**
@@ -244,40 +219,31 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
      */
     private IAIState fillBarrels()
     {
-
-        if (worker.getItemInHand(InteractionHand.MAIN_HAND) == ItemStack.EMPTY)
+        if (currentTarget == null || !WorldUtil.isBlockLoaded(world, currentTarget)
+              || !(world.getBlockEntity(currentTarget) instanceof TileEntityBarrel barrel) || barrel.checkIfWorking() || barrel.isDone())
         {
-            final int slot = InventoryUtils.findFirstSlotInItemHandlerWith(
-              worker.getInventoryCitizen(), stack -> building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(COMPOSTABLE_LIST)).isItemInList(new ItemStorage(stack)));
-
-            if (slot >= 0)
-            {
-                worker.setItemInHand(InteractionHand.MAIN_HAND, worker.getInventoryCitizen().getStackInSlot(slot));
-            }
-            else
-            {
-                return GET_MATERIALS;
-            }
+            return START_WORKING;
         }
+        final var inventory = worker.getInventoryCitizen();
+        final ItemListModule inputs = building.getModuleMatching(ItemListModule.class, m -> m.getId().equals(COMPOSTABLE_LIST));
+        final int slot = InventoryUtils.findFirstSlotInItemHandlerNotEmptyWith(inventory, stack -> inputs.isItemInList(new ItemStorage(stack)));
+        if (slot < 0) return GET_MATERIALS;
+
+        worker.getCitizenItemHandler().setMainHeldItem(slot);
         if (walkToBlock(currentTarget))
         {
             setDelay(2);
             return getState();
         }
 
-        if (world.getBlockEntity(currentTarget) instanceof TileEntityBarrel)
+        if (barrel.addItem(inventory.getStackInSlot(slot)))
         {
-
-            final TileEntityBarrel barrel = (TileEntityBarrel) world.getBlockEntity(currentTarget);
-
+            inventory.markDirty();
             worker.getCitizenItemHandler().hitBlockWithToolInHand(currentTarget);
-            barrel.addItem(worker.getItemInHand(InteractionHand.MAIN_HAND));
             worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN);
-            this.incrementActionsDoneAndDecSaturation();
-            worker.setItemInHand(InteractionHand.MAIN_HAND, ItemStackUtils.EMPTY);
-
-            incrementActionsDone();
+            incrementActionsDoneAndDecSaturation();
         }
+        worker.getCitizenItemHandler().setMainHeldItem(-1);
         setDelay(AFTER_TASK_DELAY);
         return START_WORKING;
     }
@@ -289,6 +255,7 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
      */
     private IAIState harvestBarrels()
     {
+        if (currentTarget == null || !WorldUtil.isBlockLoaded(world, currentTarget)) return START_WORKING;
 
         if (walkToBlock(currentTarget))
         {
@@ -296,12 +263,11 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
             return getState();
         }
 
-        if (world.getBlockEntity(currentTarget) instanceof TileEntityBarrel)
+        if (world.getBlockEntity(currentTarget) instanceof TileEntityBarrel te && te.isDone())
         {
-            worker.getCitizenItemHandler().hitBlockWithToolInHand(currentTarget);
-
-            final TileEntityBarrel te = (TileEntityBarrel) world.getBlockEntity(currentTarget);
             final ItemStack compost = te.retrieveCompost(getLootMultiplier(worker.getRandom()));
+            if (compost.isEmpty()) return START_WORKING;
+            worker.getCitizenItemHandler().hitBlockWithToolInHand(currentTarget);
 
             if (building.getSetting(BuildingComposter.PRODUCE_DIRT).getValue())
             {
@@ -312,16 +278,16 @@ public class EntityAIWorkComposter extends AbstractEntityAIInteract<JobComposter
                  */
                 if (((worker.getRandom().nextInt(100)) + 1) <= (5 * (1 + worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(PODZOL_CHANCE))))
                 {
-                    InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), new ItemStack(Blocks.PODZOL, MineColonies.getConfig().getServer().dirtFromCompost.get()));
+                    storeOrDrop(new ItemStack(Blocks.PODZOL, MineColonies.getConfig().getServer().dirtFromCompost.get()));
                 }
                 else
                 {
-                    InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), new ItemStack(Blocks.DIRT, MineColonies.getConfig().getServer().dirtFromCompost.get()));
+                    storeOrDrop(new ItemStack(Blocks.DIRT, MineColonies.getConfig().getServer().dirtFromCompost.get()));
                 }
             }
             else
             {
-                InventoryUtils.addItemStackToItemHandler(worker.getInventoryCitizen(), compost);
+                storeOrDrop(compost);
             }
 
             worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN);
