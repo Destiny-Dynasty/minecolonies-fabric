@@ -29,6 +29,23 @@ import static com.minecolonies.api.util.constant.NbtTagConstants.*;
  */
 public class TileEntityGrave extends AbstractTileEntityGrave
 {
+    private static final String TAG_ATTEMPTED = "resurrectionAttempted";
+    private boolean attempted;
+
+    /** An interruption to unload inventory or change tools must not reroll a failed resurrection. */
+    public boolean beginResurrection()
+    {
+        if (attempted || !isEmpty() || graveData == null || graveData.getCitizenDataNBT() == null) return false;
+        attempted = true;
+        setChanged();
+        return true;
+    }
+
+    public boolean hasAttemptedResurrection()
+    {
+        return attempted;
+    }
+
     private static final String TAG_GRAVE_DATA = "gravedata";
 
     public TileEntityGrave(final BlockEntityType<? extends TileEntityGrave> type, final BlockPos pos, final BlockState state)
@@ -59,6 +76,7 @@ public class TileEntityGrave extends AbstractTileEntityGrave
     {
         super.load(compound);
 
+        attempted = compound.getBoolean(TAG_ATTEMPTED);
         decay_timer         = compound.contains(TAG_DECAY_TIMER) ? compound.getInt(TAG_DECAY_TIMER) : DEFAULT_DECAY_TIMER;
         decayed             = compound.contains(TAG_DECAYED) ? compound.getBoolean(TAG_DECAYED) :false;
 
@@ -77,6 +95,7 @@ public class TileEntityGrave extends AbstractTileEntityGrave
 
         compound.putInt(TAG_DECAY_TIMER, decay_timer);
         compound.putBoolean(TAG_DECAYED, decayed);
+        compound.putBoolean(TAG_ATTEMPTED, attempted);
 
         if(graveData != null)
         {

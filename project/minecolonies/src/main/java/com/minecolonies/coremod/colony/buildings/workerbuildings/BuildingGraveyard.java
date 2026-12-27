@@ -1,19 +1,15 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
-import com.ldtteam.blockui.views.BOWindow;
 import com.minecolonies.api.blocks.AbstractBlockMinecoloniesNamedGrave;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.tileentities.TileEntityGrave;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.util.constant.ToolType;
-import com.minecolonies.coremod.client.gui.huts.WindowHutWorkerModulePlaceholder;
 import com.minecolonies.coremod.colony.buildings.AbstractBuilding;
-import com.minecolonies.coremod.colony.buildings.views.AbstractBuildingView;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -21,7 +17,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
 import org.jetbrains.annotations.NotNull;
@@ -95,7 +90,30 @@ public class BuildingGraveyard extends AbstractBuilding
      */
     public void ClearCurrentGrave()
     {
-        this.currentGrave = null;
+        if (currentGrave == null) return;
+        colony.getGraveManager().unReserveGrave(currentGrave);
+        currentGrave = null;
+        markDirty();
+    }
+
+    @Override
+    public void onDestroyed()
+    {
+        ClearCurrentGrave();
+        super.onDestroyed();
+    }
+
+    /** In-flight work may only inspect its existing reservation. */
+    @Nullable
+    public BlockPos getReservedGrave()
+    {
+        if (currentGrave == null || !WorldUtil.isBlockLoaded(colony.getWorld(), currentGrave)) return null;
+        if (!Boolean.TRUE.equals(colony.getGraveManager().getGraves().get(currentGrave))
+              || !(colony.getWorld().getBlockEntity(currentGrave) instanceof TileEntityGrave))
+        {
+            ClearCurrentGrave();
+        }
+        return currentGrave;
     }
 
     /**
@@ -106,22 +124,14 @@ public class BuildingGraveyard extends AbstractBuilding
     @Nullable
     public BlockPos getGraveToWorkOn()
     {
-        if(currentGrave != null)
+        if (currentGrave != null)
         {
-            if (WorldUtil.isBlockLoaded(colony.getWorld(), currentGrave))
-            {
-                final BlockEntity tileEntity = getColony().getWorld().getBlockEntity(currentGrave);
-                if (tileEntity instanceof TileEntityGrave)
-                {
-                    return currentGrave;
-                }
-            }
-
-            colony.getGraveManager().unReserveGrave(currentGrave);
-            currentGrave = null;
+            final BlockPos reserved = getReservedGrave();
+            if (reserved != null) return reserved;
+            ClearCurrentGrave();
         }
-
         currentGrave = colony.getGraveManager().reserveNextFreeGrave();
+        if (currentGrave != null) markDirty();
         return currentGrave;
     }
 
@@ -130,6 +140,7 @@ public class BuildingGraveyard extends AbstractBuilding
     {
         super.deserializeNBT(compound);
 
+        currentGrave = null;
         if (compound.contains(TAG_CURRENT_GRAVE))
         {
             currentGrave = BlockPosUtil.read(compound, TAG_CURRENT_GRAVE);
@@ -142,7 +153,7 @@ public class BuildingGraveyard extends AbstractBuilding
             final CompoundTag graveCompound = visualGraveTagList.getCompound(i);
             final BlockPos graveLocation = BlockPosUtil.read(graveCompound, TAG_VISUAL_GRAVES_BLOCKPOS);
             final Direction graveFacing = Direction.byName(graveCompound.getString(TAG_VISUAL_GRAVES_FACING));
-            visualGravePositions.add(new Tuple<>(graveLocation, graveFacing));
+            visualGravePositions.add(new Tuple<>(graveLocation, graveFacing == null ? Direction.NORTH : graveFacing));
         }
     }
 
@@ -205,26 +216,17 @@ public class BuildingGraveyard extends AbstractBuilding
      */
     public Tuple<BlockPos, Direction> getRandomFreeVisualGravePos()
     {
-        if (visualGravePositions.isEmpty())
+        final Level world = getColony().getWorld();
+        Tuple<BlockPos, Direction> choice = null;
+        int free = 0;
+        for (final Tuple<BlockPos, Direction> candidate : visualGravePositions)
         {
-            return null;
-        }
-
-        final List<Tuple<BlockPos, Direction>> availablePos = new ArrayList<Tuple<BlockPos, Direction>>();
-        for(final Tuple<BlockPos, Direction> tuple : visualGravePositions)
-        {
-            if(getColony().getWorld().getBlockState(tuple.getA()).isAir())
+            final BlockPos pos = candidate.getA();
+            if (WorldUtil.isBlockLoaded(world, pos) && world.getBlockState(pos).isAir() && world.random.nextInt(++free) == 0)
             {
-                availablePos.add(tuple);
+                choice = candidate;
             }
         }
-
-        if (availablePos.isEmpty())
-        {
-            return null;
-        }
-
-        Collections.shuffle(availablePos);
-        return availablePos.get(0);
+        return choice;
     }
 }

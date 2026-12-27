@@ -25,7 +25,6 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -150,8 +149,7 @@ public class GraveManager implements IGraveManager
     @Override
     public boolean addNewGrave(@NotNull final BlockPos pos)
     {
-        final TileEntityGrave graveEntity = (TileEntityGrave) colony.getWorld().getBlockEntity(pos);
-        if (graveEntity == null)
+        if (!WorldUtil.isBlockLoaded(colony.getWorld(), pos) || !(colony.getWorld().getBlockEntity(pos) instanceof TileEntityGrave))
         {
             return false;
         }
@@ -161,7 +159,7 @@ public class GraveManager implements IGraveManager
             return true;
         }
 
-        graves.put(pos, false);
+        graves.put(pos.immutable(), false);
         colony.markDirty();
         return true;
     }
@@ -215,26 +213,25 @@ public class GraveManager implements IGraveManager
     @Override
     public BlockPos reserveNextFreeGrave()
     {
-        for (@NotNull final BlockPos pos : new ArrayList<>(graves.keySet()))
+        // A reservation changes the value only. Remove stale records through
+        // the iterator so the idle path never needs a copy of the entire map.
+        final var world = colony.getWorld();
+        final var iterator = graves.entrySet().iterator();
+        while (iterator.hasNext())
         {
-            if (!WorldUtil.isBlockLoaded(colony.getWorld(), pos))
+            final var entry = iterator.next();
+            final BlockPos pos = entry.getKey();
+            if (entry.getValue() || !WorldUtil.isBlockLoaded(world, pos)) continue;
+            if (!(world.getBlockEntity(pos) instanceof TileEntityGrave))
             {
+                iterator.remove();
+                colony.markDirty();
                 continue;
             }
-
-            final BlockEntity graveEntity = colony.getWorld().getBlockEntity(pos);
-            if (!(graveEntity instanceof TileEntityGrave))
-            {
-                graves.remove(pos);
-                continue;
-            }
-
-            if (reserveGrave(pos))
-            {
-                return pos;
-            }
+            entry.setValue(true);
+            colony.markDirty();
+            return pos;
         }
-
         return null;
     }
 

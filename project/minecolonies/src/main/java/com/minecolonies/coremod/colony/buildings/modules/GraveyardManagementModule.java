@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.modules;
 
+import net.minecraft.nbt.Tag;
 import com.minecolonies.api.blocks.AbstractBlockMinecoloniesNamedGrave;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.GraveData;
@@ -19,7 +20,6 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.core.Direction;
 import net.minecraft.core.BlockPos;
-import org.apache.commons.lang3.StringUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -52,6 +52,8 @@ public class GraveyardManagementModule extends AbstractBuildingModule implements
      */
     @Nullable
     private GraveData lastGraveData;
+    private static final String TAG_PENDING = "pendingBurials";
+    private final Deque<GraveData> pendingBurials = new ArrayDeque<>();
 
     @Override
     public void deserializeNBT(final CompoundTag compound)
@@ -73,6 +75,16 @@ public class GraveyardManagementModule extends AbstractBuildingModule implements
             lastGraveData.read(compound.getCompound(TAG_GRAVE_DATA));
         }
         else lastGraveData = null;
+
+        pendingBurials.clear();
+        final ListTag waiting = compound.getList(TAG_PENDING, Tag.TAG_COMPOUND);
+        for (int i = 0; i < waiting.size(); ++i)
+        {
+            final GraveData marker = new GraveData();
+            marker.read(waiting.getCompound(i));
+            if (marker.getCitizenName() != null) pendingBurials.addLast(marker);
+        }
+        if (lastGraveData == null || lastGraveData.getCitizenName() == null) lastGraveData = pendingBurials.pollFirst();
     }
 
     @Override
@@ -89,14 +101,22 @@ public class GraveyardManagementModule extends AbstractBuildingModule implements
         {
             compound.put(TAG_GRAVE_DATA, lastGraveData.write());
         }
+        else compound.remove(TAG_GRAVE_DATA);
+        if (!pendingBurials.isEmpty())
+        {
+            final ListTag waiting = new ListTag();
+            for (final GraveData grave : pendingBurials) waiting.add(grave.writeSummary());
+            compound.put(TAG_PENDING, waiting);
+        }
+        else compound.remove(TAG_PENDING);
     }
 
     @Override
     public void serializeToView(@NotNull final FriendlyByteBuf buf)
     {
         final IColony colony = building.getColony();
-        final List<BlockPos> graves = new ArrayList<>(colony.getGraveManager().getGraves().keySet());
-        final List<BlockPos> cleanList = new ArrayList<>();
+        final Set<BlockPos> graves = colony.getGraveManager().getGraves().keySet();
+        final List<BlockPos> cleanList = new ArrayList<>(graves.size());
 
         for (@NotNull final BlockPos grave : graves)
         {
@@ -131,7 +151,7 @@ public class GraveyardManagementModule extends AbstractBuildingModule implements
      */
     public void setLastGraveData(final GraveData graveData)
     {
-        this.lastGraveData = graveData;
+        this.lastGraveData = graveData == null ? pendingBurials.pollFirst() : graveData;
         markDirty();
     }
 
@@ -161,39 +181,58 @@ public class GraveyardManagementModule extends AbstractBuildingModule implements
         return false;
     }
 
-    /**
-     * Add a citizen to the list of resting citizen in this graveyard
-     */
+    /** Keep a name and profession only. A marker never needs a second copy of the citizen inventory. */
+    public void queueBurial(final GraveData grave)
+    {
+        final String name = grave.getCitizenName();
+        if (name == null || name.isBlank() || restingCitizen.contains(name)
+              || lastGraveData != null && name.equals(lastGraveData.getCitizenName())) return;
+        for (final GraveData queued : pendingBurials)
+        {
+            if (name.equals(queued.getCitizenName())) return;
+        }
+        final GraveData marker = new GraveData();
+        marker.setCitizenName(name);
+        marker.setCitizenJobName(grave.getCitizenJobName());
+        if (lastGraveData == null) lastGraveData = marker;
+        else pendingBurials.addLast(marker);
+        markDirty();
+    }
+
     public void buryCitizenHere(final Tuple<BlockPos, Direction> positionAndDirection)
     {
-        if(lastGraveData != null && !restingCitizen.contains(lastGraveData.getCitizenName()))
+        tryBuryCitizenHere(positionAndDirection);
+    }
+
+    /** Consume the pending marker only after the named grave has actually been placed. */
+    public boolean tryBuryCitizenHere(final Tuple<BlockPos, Direction> positionAndDirection)
+    {
+        if (lastGraveData == null || positionAndDirection == null) return false;
+        final String name = lastGraveData.getCitizenName();
+        if (name == null || name.isBlank() || restingCitizen.contains(name))
         {
-            final IColony colony = building.getColony();
-            Direction facing = positionAndDirection.getB();
-            if(facing == Direction.UP || facing == Direction.DOWN)
-            {
-                facing = Direction.NORTH; //prevent setting an invalid HorizontalDirection
-            }
-            colony.getWorld().setBlockAndUpdate(positionAndDirection.getA(), ModBlocks.blockNamedGrave.defaultBlockState().setValue(AbstractBlockMinecoloniesNamedGrave.FACING, facing));
-
-            BlockEntity tileEntity = colony.getWorld().getBlockEntity(positionAndDirection.getA());
-            if (tileEntity instanceof TileEntityNamedGrave)
-            {
-                final String firstName = StringUtils.split(lastGraveData.getCitizenName())[0];
-                final String lastName = lastGraveData.getCitizenName().replaceFirst(firstName,"");
-
-                final ArrayList<String> lines = new ArrayList<>();
-                lines.add(firstName);
-                lines.add(lastName);
-                if (lastGraveData.getCitizenJobName() != null)
-                {
-                    lines.add(lastGraveData.getCitizenJobName());
-                }
-                ((TileEntityNamedGrave) tileEntity).setTextLines(lines);
-            }
-
-            restingCitizen.add(lastGraveData.getCitizenName());
-            markDirty();
+            setLastGraveData(null);
+            return false;
         }
+        final var world = building.getColony().getWorld();
+        final BlockPos pos = positionAndDirection.getA();
+        if (pos == null || !WorldUtil.isBlockLoaded(world, pos) || !world.getBlockState(pos).isAir()) return false;
+
+        Direction facing = positionAndDirection.getB();
+        if (facing == null || facing.getAxis().isVertical()) facing = Direction.NORTH;
+        if (!world.setBlockAndUpdate(pos, ModBlocks.blockNamedGrave.defaultBlockState().setValue(AbstractBlockMinecoloniesNamedGrave.FACING, facing))
+              || !(world.getBlockEntity(pos) instanceof TileEntityNamedGrave marker)) return false;
+
+        // Keep the separator at the start of the second line as in existing saves.
+        int split = 0;
+        while (split < name.length() && !Character.isWhitespace(name.charAt(split))) ++split;
+        final ArrayList<String> lines = new ArrayList<>(3);
+        lines.add(name.substring(0, split));
+        lines.add(name.substring(split));
+        if (lastGraveData.getCitizenJobName() != null) lines.add(lastGraveData.getCitizenJobName());
+        marker.setTextLines(lines);
+        restingCitizen.add(name);
+        setLastGraveData(null);
+        return true;
     }
 }

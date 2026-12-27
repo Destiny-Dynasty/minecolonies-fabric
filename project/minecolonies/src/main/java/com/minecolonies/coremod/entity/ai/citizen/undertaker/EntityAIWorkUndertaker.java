@@ -48,22 +48,15 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
     /**
      * The random variable.
      */
-    private Random random = new Random();
+    private final Random random = new Random();
 
     /**
      * A counter to delay some task.
      */
     private int effortCounter = 0;
 
-    /**
-     * Changed after finished digging in order to dump the inventory.
-     */
-    private boolean shouldDumpInventory = false;
-
-    /**
-     * The current pos to wander at.
-     */
-    private BlockPos wanderPos = null;
+    @Nullable
+    private GraveData activeGrave;
 
     /**
      * The current pos to grave to build.
@@ -107,25 +100,45 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
     {
         worker.getCitizenData().setVisibleStatus(VisibleCitizenStatus.WORKING);
         worker.getCitizenData().setIdleAtJob(false);
-
-        @Nullable final BlockPos currentGrave = building.getGraveToWorkOn();
-        if (currentGrave != null)
+        final GraveyardManagementModule module = building.getFirstModuleOccurance(GraveyardManagementModule.class);
+        final GraveData pending = module.getLastGraveData();
+        if (pending != null)
         {
-            if (walkToBuilding())
+            // Older saves copied the entire source grave into the module before digging it.
+            if (pending.getCitizenDataNBT() != null && building.getReservedGrave() != null)
             {
-                return getState();
+                module.setLastGraveData(null);
             }
-
-            final BlockEntity entity = world.getBlockEntity(currentGrave);
-            if (entity instanceof TileEntityGrave)
+            else
             {
-                building.getFirstModuleOccurance(GraveyardManagementModule.class).setLastGraveData((GraveData) ((TileEntityGrave) entity).getGraveData());
-                return EMPTY_GRAVE;
+                burialPos = building.getRandomFreeVisualGravePos();
+                if (burialPos != null) return BURY_CITIZEN;
             }
-            building.ClearCurrentGrave();
         }
 
+        final BlockPos pos = building.getGraveToWorkOn();
+        if (pos == null) return WANDER;
+        if (walkToBuilding()) return getState();
+        if (world.getBlockEntity(pos) instanceof TileEntityGrave tile && tile.getGraveData() instanceof GraveData data)
+        {
+            if (activeGrave != data) effortCounter = 0;
+            activeGrave = data;
+            return EMPTY_GRAVE;
+        }
+        building.ClearCurrentGrave();
         return WANDER;
+    }
+
+    @Nullable
+    private BlockPos activePosition()
+    {
+        final BlockPos pos = building.getReservedGrave();
+        if (pos != null && activeGrave != null && world.getBlockEntity(pos) instanceof TileEntityGrave tile
+              && tile.getGraveData() == activeGrave) return pos;
+        worker.setSprinting(false);
+        activeGrave = null;
+        effortCounter = 0;
+        return null;
     }
 
     /**
@@ -159,18 +172,12 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
      */
     private IAIState emptyGrave()
     {
-        @Nullable final BuildingGraveyard buildingGraveyard = building;
-
-        if (buildingGraveyard == null || checkForToolOrWeapon(ToolType.SHOVEL) || buildingGraveyard.getGraveToWorkOn() == null)
-        {
-            return IDLE;
-        }
-
+        if (building == null || checkForToolOrWeapon(ToolType.SHOVEL)) return IDLE;
+        final BlockPos gravePos = activePosition();
+        if (gravePos == null) return IDLE;
         worker.getCitizenData().setVisibleStatus(EMPTYING_ICON);
         worker.setSprinting(worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(UNDERTAKER_RUN) > 0);
         unequip();
-
-        @Nullable final BlockPos gravePos = buildingGraveyard.getGraveToWorkOn();
 
         // Still moving to the block
         if (walkToBlock(gravePos, 3))
@@ -178,12 +185,13 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
             return getState();
         }
 
+        worker.setSprinting(false);
         final BlockEntity entity = world.getBlockEntity(gravePos);
-        if (entity instanceof TileEntityGrave)
+        if (entity instanceof TileEntityGrave grave)
         {
-            if (((TileEntityGrave) entity).isEmpty())
+            if (grave.isEmpty())
             {
-                return TRY_RESURRECT;
+                return grave.hasAttemptedResurrection() ? DIG_GRAVE : TRY_RESURRECT;
             }
 
             if (worker.getInventoryCitizen().isFull())
@@ -191,19 +199,18 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
                 return INVENTORY_FULL;
             }
 
-            if(effortCounter < EFFORT_EMPTY_GRAVE)
+            if (effortCounter < EFFORT_EMPTY_GRAVE)
             {
                 worker.swing(InteractionHand.MAIN_HAND);
-                effortCounter += getPrimarySkillLevel();
+                effortCounter += Math.max(1, getPrimarySkillLevel());
                 return getState();
             }
             effortCounter = 0;
 
             //at position - try to take all item
-            if (InventoryUtils.transferAllItemHandler(((TileEntityGrave) entity).getInventory(), worker.getInventoryCitizen()))
-            {
-                return TRY_RESURRECT;
-            }
+            InventoryUtils.transferAllItemHandler(grave.getInventory(), worker.getInventoryCitizen());
+            if (!grave.isEmpty()) return INVENTORY_FULL;
+            return grave.hasAttemptedResurrection() ? DIG_GRAVE : TRY_RESURRECT;
         }
 
         return IDLE;
@@ -216,70 +223,34 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
      */
     private IAIState digGrave()
     {
-        @Nullable final BuildingGraveyard buildingGraveyard = building;
-
-        if (checkForToolOrWeapon(ToolType.SHOVEL) || buildingGraveyard.getGraveToWorkOn() == null)
-        {
-            return IDLE;
-        }
+        if (checkForToolOrWeapon(ToolType.SHOVEL)) return IDLE;
+        final BlockPos gravePos = activePosition();
+        if (gravePos == null) return IDLE;
 
         worker.getCitizenData().setVisibleStatus(DIGGING_ICON);
         worker.setSprinting(worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(UNDERTAKER_RUN) > 0);
-
-        @Nullable final BlockPos gravePos = buildingGraveyard.getGraveToWorkOn();
-
-        if (gravePos == null)
-        {
-            return IDLE;
-        }
-
-        // Still moving to the block
-        if (walkToBlock(gravePos, 3))
-        {
-            return getState();
-        }
-
+        if (walkToBlock(gravePos, 3)) return getState();
         worker.setSprinting(false);
+        if (!(world.getBlockEntity(gravePos) instanceof TileEntityGrave grave)) return IDLE;
+        if (!grave.isEmpty()) return EMPTY_GRAVE;
+        equipShovel();
+        worker.swing(InteractionHand.MAIN_HAND);
+        // mineBlock already removes the block, charges durability and collects drops.
+        if (!mineBlock(gravePos) || world.getBlockEntity(gravePos) == grave) return getState();
 
-        final BlockEntity entity = world.getBlockEntity(gravePos);
-        if (entity instanceof TileEntityGrave)
-        {
-            //at position
-            if (!digIfAble(gravePos))
-            {
-                return getState();
-            }
-
-            worker.decreaseSaturationForAction();
-            worker.getCitizenData().getCitizenSkillHandler().addXpToSkill(getModuleForJob().getPrimarySkill(), XP_PER_DIG, worker.getCitizenData());
-            return BURY_CITIZEN;
-        }
-
-        return IDLE;
+        building.getFirstModuleOccurance(GraveyardManagementModule.class).queueBurial(activeGrave);
+        finishGrave(gravePos);
+        worker.decreaseSaturationForAction();
+        worker.getCitizenData().getCitizenSkillHandler().addXpToSkill(getModuleForJob().getPrimarySkill(), XP_PER_DIG, worker.getCitizenData());
+        return BURY_CITIZEN;
     }
 
-    /**
-     * Checks if we can dig a grave, and does so if we can.
-     *
-     * @param position the grave to harvest.
-     * @return true if we harvested or not supposed to.
-     */
-    private boolean digIfAble(final BlockPos position)
+    private void finishGrave(final BlockPos pos)
     {
-        if (!checkForToolOrWeapon(ToolType.SHOVEL))
-        {
-            equipShovel();
-            worker.swing(worker.getUsedItemHand());
-            if (mineBlock(position))
-            {
-                world.setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
-                worker.getCitizenItemHandler().damageItemInHand(InteractionHand.MAIN_HAND, 1);
-                worker.decreaseSaturationForContinuousAction();
-                building.ClearCurrentGrave();
-                return true;
-            }
-        }
-        return false;
+        building.getColony().getGraveManager().removeGrave(pos);
+        building.ClearCurrentGrave();
+        activeGrave = null;
+        effortCounter = 0;
     }
 
     /**
@@ -290,72 +261,49 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
      */
     private IAIState tryResurrect()
     {
-        @Nullable final BuildingGraveyard buildingGraveyard = building;
-
-        if (checkForToolOrWeapon(ToolType.SHOVEL) || buildingGraveyard.getFirstModuleOccurance(GraveyardManagementModule.class).getLastGraveData() == null || buildingGraveyard.getGraveToWorkOn() == null)
-        {
-            return IDLE;
-        }
-
+        if (checkForToolOrWeapon(ToolType.SHOVEL)) return IDLE;
+        final BlockPos gravePos = activePosition();
+        if (gravePos == null) return IDLE;
         unequip();
-
-        @Nullable final BlockPos gravePos = buildingGraveyard.getGraveToWorkOn();
-
-        if (gravePos == null)
+        if (walkToBlock(gravePos, 3)) return getState();
+        if (!(world.getBlockEntity(gravePos) instanceof TileEntityGrave grave)) return IDLE;
+        if (!grave.isEmpty()) return EMPTY_GRAVE;
+        if (activeGrave.getCitizenDataNBT() == null || grave.hasAttemptedResurrection()) return DIG_GRAVE;
+        if (effortCounter < EFFORT_RESURRECT)
         {
-            return IDLE;
-        }
-
-        // Still moving to the block
-        if (walkToBlock(gravePos, 3))
-        {
+            worker.swing(InteractionHand.MAIN_HAND);
+            effortCounter += Math.max(1, getSecondarySkillLevel());
             return getState();
         }
-
-        final BlockEntity entity = world.getBlockEntity(gravePos);
-        if (entity instanceof TileEntityGrave)
+        effortCounter = 0;
+        if (!grave.beginResurrection()) return DIG_GRAVE;
+        final double totemChance = getTotemResurrectChance();
+        final double chance = getResurrectChance(building, totemChance);
+        if (totemChance > 0 && random.nextDouble() <= TOTEM_BREAK_CHANCE)
         {
-            if (effortCounter < EFFORT_RESURRECT)
-            {
-                worker.swing(InteractionHand.MAIN_HAND);
-                effortCounter += getSecondarySkillLevel();
-                return getState();
-            }
-            effortCounter = 0;
-
-            shouldDumpInventory = true;
-            final double chance = getResurrectChance(buildingGraveyard);
-
-            if (getTotemResurrectChance() > 0 && random.nextDouble() <= TOTEM_BREAK_CHANCE)
-            {
-                worker.getInventoryCitizen().extractItem(InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), Items.TOTEM_OF_UNDYING), 1, false);
-                worker.playSound(SoundEvents.TOTEM_USE, 1.0f, 1.0f);
-            }
-
-            if (chance >= random.nextDouble())
-            {
-                final ICitizenData citizenData = buildingGraveyard.getColony().getCitizenManager().resurrectCivilianData(buildingGraveyard.getFirstModuleOccurance(GraveyardManagementModule.class).getLastGraveData().getCitizenDataNBT(), true, world, gravePos);
-                MessageUtils.format(MESSAGE_INFO_CITIZEN_UNDERTAKER_RESURRECTED_SUCCESS, citizenData.getName()).sendTo(buildingGraveyard.getColony()).forManagers();
-                worker.getCitizenColonyHandler().getColony().getCitizenManager().updateCitizenMourn(citizenData, false);
-                AdvancementUtils.TriggerAdvancementPlayersForColony(worker.getCitizenColonyHandler().getColony(), playerMP -> AdvancementTriggers.CITIZEN_RESURRECT.trigger(playerMP));
-                buildingGraveyard.getFirstModuleOccurance(GraveyardManagementModule.class).setLastGraveData(null);
-                world.setBlockAndUpdate(gravePos, Blocks.AIR.defaultBlockState());
-                return INVENTORY_FULL;
-            }
+            worker.getInventoryCitizen().extractItem(InventoryUtils.findFirstSlotInItemHandlerWith(worker.getInventoryCitizen(), Items.TOTEM_OF_UNDYING), 1, false);
+            worker.playSound(SoundEvents.TOTEM_USE, 1.0f, 1.0f);
         }
-
-        return DIG_GRAVE;
+        if (chance < random.nextDouble()) return DIG_GRAVE;
+        final var colony = building.getColony();
+        final ICitizenData citizenData = colony.getCitizenManager().resurrectCivilianData(activeGrave.getCitizenDataNBT().copy(), true, world, gravePos);
+        if (world.getBlockEntity(gravePos) == grave) world.setBlockAndUpdate(gravePos, Blocks.AIR.defaultBlockState());
+        finishGrave(gravePos);
+        MessageUtils.format(MESSAGE_INFO_CITIZEN_UNDERTAKER_RESURRECTED_SUCCESS, citizenData.getName()).sendTo(colony).forManagers();
+        colony.getCitizenManager().updateCitizenMourn(citizenData, false);
+        AdvancementUtils.TriggerAdvancementPlayersForColony(colony, playerMP -> AdvancementTriggers.CITIZEN_RESURRECT.trigger(playerMP));
+        return INVENTORY_FULL;
     }
 
     /**
      * Calculate chance of resurrection from multiple factor: Undertaker Skill, Building Level, Research, Mystical Sites in the city
      *
      * @param buildingGraveyard the building.
+     * @param totemChance the bonus before the totem can break.
      * @return the chance of resurrection
      */
-    private double getResurrectChance(@NotNull final BuildingGraveyard buildingGraveyard)
+    private double getResurrectChance(@NotNull final BuildingGraveyard buildingGraveyard, final double totemChance)
     {
-        double totemChance = getTotemResurrectChance();
         double chance = buildingGraveyard.getBuildingLevel() * RESURRECT_BUILDING_LVL_WEIGHT +
                 worker.getCitizenData().getCitizenSkillHandler().getLevel(Skill.Mana) * RESURRECT_WORKER_MANA_LVL_WEIGHT +
                 worker.getCitizenColonyHandler().getColony().getResearchManager().getResearchEffects().getEffectStrength(RESURRECT_CHANCE) +
@@ -406,13 +354,12 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
         @Nullable final BuildingGraveyard buildingGraveyard = building;
         final GraveyardManagementModule module = buildingGraveyard.getFirstModuleOccurance(GraveyardManagementModule.class);
 
-        if (checkForToolOrWeapon(ToolType.SHOVEL) || module.getLastGraveData() == null)
-        {
-            return IDLE;
-        }
+        if (module.getLastGraveData() == null) return INVENTORY_FULL;
+        if (checkForToolOrWeapon(ToolType.SHOVEL)) return IDLE;
         worker.getCitizenData().setVisibleStatus(BURYING_ICON);
 
-        if(burialPos == null || !world.getBlockState(burialPos.getA()).isAir())
+        if (burialPos == null || !building.getGravePositions().contains(burialPos)
+              || !world.hasChunkAt(burialPos.getA()) || !world.getBlockState(burialPos.getA()).isAir())
         {
             burialPos = building.getRandomFreeVisualGravePos();
         }
@@ -422,49 +369,30 @@ public class EntityAIWorkUndertaker extends AbstractEntityAIInteract<JobUndertak
             // couldn't find a place to dig a grave
             worker.getCitizenChatHandler()
               .sendLocalizedChat(Component.translatable(MESSAGE_INFO_CITIZEN_UNDERTAKER_GRAVEYARD_NO_SPACE, module.getLastGraveData().getCitizenName()));
-            return IDLE;
+            return INVENTORY_FULL;
         }
 
-        if(walkToBlock(burialPos.getA(), 3))
+        if (walkToBlock(burialPos.getA(), 3))
         {
             return getState();
         }
 
-        if(effortCounter < EFFORT_BURY)
+        if (effortCounter < EFFORT_BURY)
         {
             equipShovel();
             worker.swing(InteractionHand.MAIN_HAND);
-            effortCounter += getPrimarySkillLevel();
+            effortCounter += Math.max(1, getPrimarySkillLevel());
             return getState();
         }
         effortCounter = 0;
         unequip();
 
-        module.buryCitizenHere(burialPos);
-        //Disabled until Mourning AI update: worker.getCitizenColonyHandler().getColony().setNeedToMourn(false, buildingGraveyard.getLastGraveData().getCitizenName());
-        AdvancementUtils.TriggerAdvancementPlayersForColony(worker.getCitizenColonyHandler().getColony(), playerMP -> AdvancementTriggers.CITIZEN_BURY.trigger(playerMP));
-
-        module.setLastGraveData(null);
-        burialPos = null;
-        shouldDumpInventory = true;
-
-        return INVENTORY_FULL;
-    }
-
-    /**
-     * Called to check when the InventoryShouldBeDumped.
-     *
-     * @return true if the conditions are met
-     */
-    @Override
-    protected boolean wantInventoryDumped()
-    {
-        if (shouldDumpInventory)
+        if (module.tryBuryCitizenHere(burialPos))
         {
-            shouldDumpInventory = false;
-            return true;
+            AdvancementUtils.TriggerAdvancementPlayersForColony(building.getColony(), playerMP -> AdvancementTriggers.CITIZEN_BURY.trigger(playerMP));
         }
-        return false;
+        burialPos = null;
+        return INVENTORY_FULL;
     }
 
     /**
