@@ -99,10 +99,11 @@ public class CitizenJobHandler implements ICitizenJobHandler
     {
         //  Model
         setModelDependingOnJob(job);
-
+        citizen.getEntityData().set(AbstractEntityCitizen.DATA_JOB, job == null ? "" : job.getJobRegistryEntry().getKey().toString());
         if (job != null)
         {
             job.createAI();
+            if (getColonyJob() != job || workAI == null) return;
 
             // Calculate the number of guards for some advancements
             if (job instanceof AbstractJobGuard)
@@ -153,12 +154,13 @@ public class CitizenJobHandler implements ICitizenJobHandler
     }
 
     @Override
-    public void setWorkAI(final ITickingStateAI workAI)
+    public void setWorkAI(@Nullable final ITickingStateAI workAI)
     {
         this.workAI = workAI;
     }
 
     @Override
+    @Nullable
     public ITickingStateAI getWorkAI()
     {
         return workAI;

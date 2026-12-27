@@ -82,15 +82,8 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
 
     private void setupRsDataStore()
     {
-        rsDataStoreToken = this.getCitizen()
-                             .getColony()
-                             .getRequestManager()
-                             .getDataStoreManager()
-                             .get(
-                               StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
-                               TypeConstants.REQUEST_SYSTEM_DELIVERY_MAN_JOB_DATA_STORE
-                             )
-                             .getId();
+        // Only the identity is needed before deserialization. The request manager creates the store on first access.
+        rsDataStoreToken = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
     }
 
     @Override
@@ -551,9 +544,8 @@ public class JobDeliveryman extends AbstractJob<EntityAIWorkDeliveryman, JobDeli
     }
 
     @Override
-    public void onRemoval()
+    protected void releaseJobData()
     {
-        super.onRemoval();
         getCitizen().setWorking(false);
         try
         {

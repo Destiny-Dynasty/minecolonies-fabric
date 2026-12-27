@@ -51,12 +51,13 @@ public interface ICitizenJobHandler
      *
      * @param workAI
      */
-    void setWorkAI(ITickingStateAI workAI);
+    void setWorkAI(@Nullable ITickingStateAI workAI);
 
     /**
      * Get the AI running for this job
      *
      * @return
      */
+    @Nullable
     ITickingStateAI getWorkAI();
 }

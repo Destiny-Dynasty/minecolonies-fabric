@@ -76,23 +76,17 @@ public class WorkerBuildingModule extends AbstractAssignedCitizenModule
     @Override
     public boolean assignCitizen(final ICitizenData citizen)
     {
-        if (assignedCitizen.contains(citizen) || isFull() || citizen == null)
+        if (citizen == null || citizen.getColony() != building.getColony() || assignedCitizen.contains(citizen) || isFull()) return false;
+        IJob<?> job = citizen.getJob();
+        if (job != null && !jobEntry.equals(job.getJobRegistryEntry())) return false;
+        if (job != null && job.getWorkModule() != null && job.getWorkModule() != this)
         {
-            return false;
+            // Changing workplaces closes the previous request store. Reusing it would leave a dead queue.
+            citizen.setJob(null);
+            job = null;
         }
-
-        IJob job = citizen.getJob();
-        if (job == null)
-        {
-            job = createJob(citizen);
-        }
-
-        if (!job.assignTo(this))
-        {
-            return false;
-        }
-
-        return super.assignCitizen(citizen);
+        if (job == null) job = createJob(citizen);
+        return job != null && job.assignTo(this) && super.assignCitizen(citizen);
     }
 
     @Override
@@ -193,9 +187,9 @@ public class WorkerBuildingModule extends AbstractAssignedCitizenModule
     @Override
     void onRemoval(final ICitizenData citizen)
     {
-        if (citizen.getJob() != null)
+        if (citizen.getJob() != null && citizen.getJob().getWorkModule() == this)
         {
-            citizen.getJob().onRemoval();
+            citizen.setJob(null);
         }
 
         building.cancelAllRequestsOfCitizen(citizen);

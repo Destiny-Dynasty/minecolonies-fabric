@@ -4,11 +4,9 @@ import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
-import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.coremod.network.messages.server.AbstractBuildingServerMessage;
 import com.minecolonies.coremod.util.TeleportHelper;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -16,7 +14,6 @@ import com.minecolonies.fabric.network.NetworkEvent;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Optional;
 
 import static com.minecolonies.api.util.constant.TranslationConstants.WARNING_CITIZEN_RECALL_FAILED;
 
@@ -82,30 +79,10 @@ public class RecallSingleCitizenMessage extends AbstractBuildingServerMessage<IB
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony, final IBuilding building)
     {
-        final ICitizenData citizenData = colony.getCitizenManager().getCivilian(citizenId);
-        citizenData.setLastPosition(building.getPosition());
-        Optional<AbstractEntityCitizen> optionalEntityCitizen = citizenData.getEntity();
-        if (!optionalEntityCitizen.isPresent())
+        final ICitizenData citizen = colony.getCitizenManager().getCivilian(citizenId);
+        if (!TeleportHelper.recallCitizen(citizen, colony.getWorld(), building.getPosition()) && ctxIn.getSender() != null)
         {
-            citizenData.updateEntityIfNecessary();
-            optionalEntityCitizen = citizenData.getEntity();
-        }
-
-        if (optionalEntityCitizen.isPresent() && optionalEntityCitizen.get().getTicksExisted() == 0)
-        {
-            citizenData.updateEntityIfNecessary();
-        }
-
-        final BlockPos loc = building.getID();
-        if (optionalEntityCitizen.isPresent() && !TeleportHelper.teleportCitizen(optionalEntityCitizen.get(), colony.getWorld(), loc))
-        {
-            final Player player = ctxIn.getSender();
-            if (player == null)
-            {
-                return;
-            }
-
-            MessageUtils.format(WARNING_CITIZEN_RECALL_FAILED).sendTo(player);
+            MessageUtils.format(WARNING_CITIZEN_RECALL_FAILED).sendTo(ctxIn.getSender());
         }
     }
 }

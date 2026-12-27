@@ -1402,13 +1402,8 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
 
     protected void setupRsDataStore()
     {
-        this.rsDataStoreToken = colony.getRequestManager()
-          .getDataStoreManager()
-          .get(
-            StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
-            TypeConstants.REQUEST_SYSTEM_BUILDING_DATA_STORE
-          )
-          .getId();
+        // Only the identity is needed before deserialization. The request manager creates the store on first access.
+        rsDataStoreToken = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
     }
 
     private void loadRequestSystemFromNBT(final CompoundTag compound)

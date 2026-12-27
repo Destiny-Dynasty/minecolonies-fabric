@@ -803,7 +803,7 @@ public class CitizenData implements ICitizenData
     @Override
     public void setHomeBuilding(@Nullable final IBuilding building)
     {
-        if (homeBuilding != null && building != null && !homeBuilding.equals(building))
+        if (homeBuilding != null && building != null && !homeBuilding.equals(building) && homeBuilding.hasModule(LivingBuildingModule.class))
         {
             homeBuilding.getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(this);
         }
@@ -833,24 +833,14 @@ public class CitizenData implements ICitizenData
     @Override
     public void updateEntityIfNecessary()
     {
-        if (getEntity().isPresent())
-        {
-            final Entity entity = getEntity().get();
-            if (entity.isAlive() && WorldUtil.isEntityBlockLoaded(entity.level(), entity.blockPosition()))
-            {
-                return;
-            }
-        }
+        final var world = colony.getWorld();
+        if (world == null) return;
+        final Entity current = entity.get();
+        if (current != null && current.isAlive() && WorldUtil.isEntityBlockLoaded(current.level(), current.blockPosition())) return;
 
-        if (nextRespawnPos != null)
-        {
-            colony.getCitizenManager().spawnOrCreateCivilian(this, colony.getWorld(), nextRespawnPos, true);
-            nextRespawnPos = null;
-        }
-        else
-        {
-            colony.getCitizenManager().spawnOrCreateCivilian(this, colony.getWorld(), lastPosition, true);
-        }
+        colony.getCitizenManager().spawnOrCreateCivilian(this, world, nextRespawnPos != null ? nextRespawnPos : lastPosition, true);
+        final Entity spawned = entity.get();
+        if (spawned != null && spawned != current && spawned.isAlive()) nextRespawnPos = null;
     }
 
     @Override
@@ -862,16 +852,19 @@ public class CitizenData implements ICitizenData
     @Override
     public void setJob(final IJob<?> job)
     {
-        if (this.job != null && job == null)
+        final AbstractEntityCitizen current = entity.get();
+        if (this.job == job && (job == null || current == null || job.getWorkerAI() != null)) return;
+        if (this.job != null && this.job != job)
         {
-            final IJob oldJob = this.job;
+            final IJob<?> previous = this.job;
+            final var previousAI = previous.getWorkerAI();
             this.job = null;
-            oldJob.onRemoval();
+            if (current != null) current.getCitizenJobHandler().setWorkAI(null);
+            if (previousAI != null) previousAI.onRemoval();
+            previous.onRemoval();
         }
         this.job = job;
-
-        getEntity().ifPresent(entityCitizen -> entityCitizen.getCitizenJobHandler().onJobChanged(job));
-
+        if (current != null) current.getCitizenJobHandler().onJobChanged(job);
         markDirty(0);
     }
 
@@ -1264,6 +1257,7 @@ public class CitizenData implements ICitizenData
 
         lastPosition = BlockPosUtil.read(nbtTagCompound, TAG_POS);
 
+        nextRespawnPos = null;
         if (nbtTagCompound.contains(TAG_RESPAWN_POS))
         {
             nextRespawnPos = BlockPosUtil.read(nbtTagCompound, TAG_RESPAWN_POS);

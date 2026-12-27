@@ -95,7 +95,7 @@ public class LivingBuildingModule extends AbstractAssignedCitizenModule implemen
     @Override
     void onRemoval(final ICitizenData citizen)
     {
-        citizen.setHomeBuilding(null);
+        if (citizen.getHomeBuilding() == building) citizen.setHomeBuilding(null);
         building.getColony().getCitizenManager().calculateMaxCitizens();
     }
 

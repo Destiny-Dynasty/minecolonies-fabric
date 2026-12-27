@@ -1891,7 +1891,7 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
 
             if (citizenData.getJob() != null)
             {
-                citizenData.getJob().onRemoval();
+                citizenData.setJob(null);
             }
             citizenColonyHandler.getColony().getCitizenManager().removeCivilian(getCitizenData());
 

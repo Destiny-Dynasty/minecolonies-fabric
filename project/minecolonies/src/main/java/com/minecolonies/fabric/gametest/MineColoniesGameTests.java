@@ -2654,6 +2654,11 @@ public final class MineColoniesGameTests implements FabricGameTest
               "AssignUnassign message did not update the citizen home building");
             helper.assertTrue(!channel.hasPendingMessage(assignCommunicationId),
               "AssignUnassign assignment envelope remained in the split-packet cache");
+            dispatchServerMessage(channel, server, owner, messageId, assignCommunicationId + 1,
+              new AssignUnassignMessage(colony.getDimension(), colony.getID(), residencePos, true, citizen.getId(), null));
+            helper.assertTrue(citizen.getHomeBuilding() == residence && livingModule.hasAssignedCitizen(citizen),
+              "Repeating the residence assignment evicted the current tenant");
+
             final int unassignCommunicationId = 0x41534855;
             dispatchServerMessage(channel, server, owner, messageId, unassignCommunicationId,
               new AssignUnassignMessage(colony.getDimension(), colony.getID(), residencePos,
@@ -2788,6 +2793,47 @@ public final class MineColoniesGameTests implements FabricGameTest
           "Warehouse delivery resolver was not registered");
         helper.assertTrue(resolvers.stream().anyMatch(resolver -> resolver instanceof PickupRequestResolver),
           "Warehouse pickup resolver was not registered");
+
+        final BlockPos secondPos = new BlockPos(6, 1, 2);
+        helper.setBlock(secondPos, ModBlocks.blockHutDeliveryman);
+        final TileEntityColonyBuilding secondHut = (TileEntityColonyBuilding) level.getBlockEntity(helper.absolutePos(secondPos));
+        secondHut.setStructurePack(StructurePacks.getStructurePack(Constants.DEFAULT_STYLE));
+        secondHut.setBlueprintPath("craftsmanship/storage/courier1.blueprint");
+        secondHut.setSchematicName("courier1");
+        final IBuilding secondOffice = colony.getBuildingManager().addNewBuilding(secondHut, level);
+        final WorkerBuildingModule secondWork = secondOffice.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == ModJobs.delivery.get());
+        final JobDeliveryman original = citizen.getJob(JobDeliveryman.class);
+        final var before = secondOffice.getAssignedCitizenSnapshot();
+        final var first = original.getWorkBuilding();
+        final var assignedBefore = first.getAssignedCitizenSnapshot();
+        final var modules = first.getModuleSnapshot(WorkerBuildingModule.class);
+        first.getModulesByType(WorkerBuildingModule.class).clear();
+        first.getAllAssignedCitizen().clear();
+        helper.assertTrue(before.isEmpty() && assignedBefore.contains(citizen) && first.getAssignedCitizenSnapshot() == assignedBefore
+            && modules == first.getModuleSnapshot(WorkerBuildingModule.class) && modules.contains(courierWork),
+          "A public copy modified a building snapshot");
+        helper.assertTrue(!secondWork.removeCitizen(citizen) && citizen.getJob() == original && courierWork.hasAssignedCitizen(citizen),
+          "Removal by an unrelated building fired the courier");
+        helper.assertTrue(secondWork.assignCitizen(citizen) && !courierWork.hasAssignedCitizen(citizen) && secondWork.hasAssignedCitizen(citizen),
+          "Transfer left two offices claiming the same worker");
+        helper.assertTrue(before.isEmpty() && assignedBefore.contains(citizen) && !first.getAssignedCitizenSnapshot().contains(citizen)
+            && secondOffice.getAssignedCitizenSnapshot().contains(citizen), "The roster did not change atomically at transfer");
+        final JobDeliveryman moved = citizen.getJob(JobDeliveryman.class);
+        helper.assertTrue(moved != null && moved != original && moved.getWorkBuilding() == secondOffice && moved.getTaskQueue().isEmpty(),
+          "Transfer reused a detached request queue");
+        final var assigned = citizen.getEntity().orElseThrow();
+        final var replacementAI = moved.getWorkerAI();
+        helper.assertTrue(replacementAI != null && original.getWorkerAI() == null
+            && assigned.getEntityData().get(AbstractEntityCitizen.DATA_JOB).equals(ModJobs.delivery.get().getKey().toString()),
+          "A detached job sees the new AI, or the client sees a stale job");
+        original.onRemoval();
+        helper.assertTrue(moved.getWorkerAI() == replacementAI && citizen.getJob() == moved && !courierWork.removeCitizen(citizen) && citizen.getJob() == moved,
+          "A stale dismissal fired a new job");
+        helper.assertTrue(secondWork.removeCitizen(citizen) && !secondWork.removeCitizen(citizen) && citizen.getJob() == null,
+          "Repeated dismissal was not idempotent");
+        helper.assertTrue(assigned.getCitizenJobHandler().getWorkAI() == null && assigned.getEntityData().get(AbstractEntityCitizen.DATA_JOB).isEmpty(),
+          "Dismissal kept an AI or a client job id");
+        helper.assertTrue(secondOffice.getAssignedCitizenSnapshot().isEmpty(), "An empty workplace still lists a dismissed worker");
         helper.succeed();
     }
 
@@ -3124,13 +3170,19 @@ public final class MineColoniesGameTests implements FabricGameTest
         chest.setItem(0, new ItemStack(Items.EMERALD, 6));
         helper.assertTrue(!deliveryAI.gatherIfInTileEntity(chest, new ItemStack(Items.EMERALD, 2)),
           "The courier took items from an unregistered chest");
+        final int beforeChest = InventoryUtils.getItemHandlersFromProvider(warehouseTile).stream().mapToInt(h -> h.getSlots()).sum();
         warehouse.addContainerPosition(chestPos);
+        warehouse.addContainerPosition(chestPos);
+        helper.assertTrue(InventoryUtils.getItemHandlersFromProvider(warehouseTile).stream().mapToInt(h -> h.getSlots()).sum()
+            == beforeChest + chest.getContainerSize(), "The combined handler did not update once when registering a chest");
         helper.assertTrue(warehouseTile.hasMatchingItemStackInWarehouse(new ItemStack(Items.EMERALD), 6, false)
             && deliveryAI.gatherIfInTileEntity(chest, new ItemStack(Items.EMERALD, 2))
             && chest.getItem(0).getCount() == 4 && countItem(courier, Items.EMERALD) == 2,
           "Warehouse advertised supplies in a chest that its courier could not retrieve");
         InventoryUtils.removeStackFromItemHandler(courier.getInventoryCitizen(), new ItemStack(Items.EMERALD), 2);
         warehouse.removeContainerPosition(chestPos);
+        helper.assertTrue(InventoryUtils.getItemHandlersFromProvider(warehouseTile).stream().mapToInt(h -> h.getSlots()).sum()
+            == beforeChest, "The combined handler still exposed the removed chest in the same tick");
         helper.assertTrue(!warehouseTile.hasMatchingItemStackInWarehouse(new ItemStack(Items.EMERALD), 1, false),
           "Removing the chest left an obsolete container in the warehouse");
         chest.clearContent();
@@ -10832,6 +10884,8 @@ public final class MineColoniesGameTests implements FabricGameTest
         final int messageId = findMessageId(channel, RecallSingleCitizenMessage.class);
         helper.assertTrue(messageId > 0, "RecallSingleCitizen message was not registered");
         final int communicationId = 0x5253434C;
+        dispatchServerMessage(channel, server, owner, messageId, communicationId + 1,
+          new RecallSingleCitizenMessage(colony.getDimension(), colony.getID(), townHall, Integer.MAX_VALUE));
         dispatchServerMessage(channel, server, owner, messageId, communicationId,
           new RecallSingleCitizenMessage(colony.getDimension(), colony.getID(), townHall, citizen.getId()));
 
@@ -10916,11 +10970,19 @@ public final class MineColoniesGameTests implements FabricGameTest
         helper.assertTrue(recallMessageId > 0, "RecallCitizen message was not registered");
         helper.assertTrue(hutRecallMessageId > 0, "RecallCitizenHut message was not registered");
         final int recallCommunicationId = 0x5243414C;
+        final var originalJob = citizen.getJob();
+        for (int i = 1; i <= 2; i++)
+        {
+            dispatchServerMessage(channel, server, owner, recallMessageId, recallCommunicationId + 10 + i,
+              new RecallCitizenMessage(colony.getDimension(), colony.getID(), builderPos));
+        }
+        helper.assertTrue(citizen.getEntity().orElse(null) == citizenEntity && citizenEntity.isAlive() && citizen.getJob() == originalJob,
+          "Repeated recall replaced a new worker or lost their job");
         // Let the newly spawned citizen tick before the packet exercises the recall path.
         helper.runAfterDelay(5, () ->
         {
             final AbstractEntityCitizen readyCitizen = citizen.getEntity().orElse(null);
-            helper.assertTrue(readyCitizen != null && readyCitizen.getTicksExisted() > 0,
+            helper.assertTrue(readyCitizen == citizenEntity && citizen.getJob() == originalJob && readyCitizen.getTicksExisted() > 0,
               "C2S recall-assigned fixture citizen was not alive long enough for a stable recall route");
             readyCitizen.setNoAi(true);
             readyCitizen.setPos(away.getX() + 0.5D, away.getY(), away.getZ() + 0.5D);

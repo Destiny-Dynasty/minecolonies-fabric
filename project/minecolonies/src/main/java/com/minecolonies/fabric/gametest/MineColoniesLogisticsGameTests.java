@@ -1,5 +1,7 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.api.colony.jobs.ModJobs;
+import com.minecolonies.coremod.colony.jobs.JobBaker;
 import java.util.HashSet;
 import net.minecraft.core.BlockPos;
 import com.minecolonies.coremod.colony.IColonyManagerCapability;
@@ -515,6 +517,23 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
         {
             buffer.release();
         }
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void craftingProgressAndBatchCountersSurviveReload(final GameTestHelper helper)
+    {
+        final var citizen = isolatedManager(helper).getColony().getCitizenManager().createAndRegisterCivilianData();
+        final JobBaker job = (JobBaker) ModJobs.baker.get().produceJob(citizen);
+        job.setProgress(37);
+        job.setMaxCraftingCount(12);
+        job.setCraftCounter(4);
+        final var saved = job.serializeNBT();
+        final JobBaker loaded = (JobBaker) ModJobs.baker.get().produceJob(citizen);
+        loaded.deserializeNBT(saved);
+        helper.assertTrue(loaded.getProgress() == 37 && loaded.getMaxCraftingCount() == 12 && loaded.getCraftCounter() == 4,
+          "A crafting counter overwrote another property after reload");
+        helper.assertTrue(loaded.serializeNBT().equals(saved), "Reload changed the serialized recipe");
         helper.succeed();
     }
 }

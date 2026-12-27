@@ -77,13 +77,8 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
      */
     private void setupRsDataStore()
     {
-        rsDataStoreToken = this.getCitizen()
-                             .getColony()
-                             .getRequestManager()
-                             .getDataStoreManager()
-                             .get(StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN),
-                               TypeConstants.REQUEST_SYSTEM_CRAFTER_JOB_DATA_STORE)
-                             .getId();
+        // Only the identity is needed before deserialization. The request manager creates the store on first access.
+        rsDataStoreToken = StandardFactoryController.getInstance().getNewInstance(TypeConstants.ITOKEN);
     }
 
     @NotNull
@@ -126,20 +121,9 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
             setupRsDataStore();
         }
 
-        if (compound.contains(NbtTagConstants.TAG_PROGRESS))
-        {
-            this.progress = compound.getInt(NbtTagConstants.TAG_PROGRESS);
-        }
-
-        if (compound.contains(NbtTagConstants.TAG_MAX_COUNTER))
-        {
-            this.progress = compound.getInt(NbtTagConstants.TAG_MAX_COUNTER);
-        }
-
-        if (compound.contains(NbtTagConstants.TAG_CRAFT_COUNTER))
-        {
-            this.progress = compound.getInt(NbtTagConstants.TAG_CRAFT_COUNTER);
-        }
+        progress = compound.getInt(NbtTagConstants.TAG_PROGRESS);
+        maxCraftingCount = compound.getInt(NbtTagConstants.TAG_MAX_COUNTER);
+        craftCounter = compound.getInt(NbtTagConstants.TAG_CRAFT_COUNTER);
     }
 
     /**
@@ -336,9 +320,8 @@ public abstract class AbstractJobCrafter<AI extends AbstractEntityAIBasic<J, ? e
     }
 
     @Override
-    public void onRemoval()
+    protected void releaseJobData()
     {
-        super.onRemoval();
         cancelAssignedRequests();
         getColony().getRequestManager().getDataStoreManager().remove(this.rsDataStoreToken);
     }

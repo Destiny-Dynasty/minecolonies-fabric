@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.util;
 
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
@@ -25,6 +27,23 @@ public final class TeleportHelper
 {
     private static final double MIDDLE_BLOCK_OFFSET = 0.5D;
 
+    /** Resolve the live entity after respawning, even for two recalls in the same server tick. */
+    public static boolean recallCitizen(final ICitizenData data, final Level world, final BlockPos location)
+    {
+        if (data == null || world == null || world.isClientSide || !WorldUtil.isEntityBlockLoaded(world, location)) return false;
+        var citizen = data.getEntity().orElse(null);
+        if (citizen == null || !citizen.isAlive())
+        {
+            data.setNextRespawnPosition(location);
+            data.updateEntityIfNecessary();
+            citizen = data.getEntity().orElse(null);
+        }
+        if (!teleportCitizen(citizen, world, location)) return false;
+        data.setNextRespawnPosition(null);
+        data.setLastPosition(location);
+        return true;
+    }
+
     /**
      * Private constructor to hide the implicit public one.
      */
@@ -35,7 +54,7 @@ public final class TeleportHelper
 
     public static boolean teleportCitizen(final AbstractEntityCitizen citizen, final Level world, final BlockPos location)
     {
-        if (citizen == null || world == null || world.isClientSide)
+        if (citizen == null || !citizen.isAlive() || world == null || world.isClientSide || citizen.level() != world)
         {
             return false;
         }
@@ -58,10 +77,8 @@ public final class TeleportHelper
           spawnPoint.getZ() + MIDDLE_BLOCK_OFFSET,
           citizen.getRotationYaw(),
           citizen.getRotationPitch());
-        if (citizen.getProxy() != null)
-        {
-            citizen.getProxy().reset();
-        }
+        citizen.resetFallDistance();
+        citizen.setDeltaMovement(0, 0, 0);
         citizen.getNavigation().stop();
         if (citizen.getProxy() != null)
         {

@@ -79,6 +79,7 @@ public abstract class AbstractJob<AI extends AbstractAISkeleton<J> & ITickingSta
     /**
      * Position of the work building
      */
+    private boolean removed;
     protected BlockPos workBuildingPos = null;
 
     /**
@@ -146,21 +147,12 @@ public abstract class AbstractJob<AI extends AbstractAISkeleton<J> & ITickingSta
     @Override
     public boolean assignTo(final IAssignsJob module)
     {
-        if (module == null || !module.getJobEntry().equals(getJobRegistryEntry()))
+        if (removed || module == null || !module.getJobEntry().equals(getJobRegistryEntry()))
         {
             return false;
         }
 
-        if (workBuilding != null && workBuilding != module.getBuilding())
-        {
-            for(final IAssignsJob oldJobModule : workBuilding.getModuleSnapshot(IAssignsJob.class))
-            {
-                if (oldJobModule.hasAssignedCitizen(citizen))
-                {
-                    oldJobModule.removeCitizen(citizen);
-                }
-            }
-        }
+        if (workModule != null && workModule != module) return false;
 
         workBuilding = module.getBuilding();
         workBuildingPos = workBuilding.getID();
@@ -269,7 +261,9 @@ public abstract class AbstractJob<AI extends AbstractAISkeleton<J> & ITickingSta
             return;
         }
 
-        citizen.getEntity().get().getCitizenJobHandler().setWorkAI(tempAI);
+        // Generating an AI can reject a mismatched building and detach this job.
+        final var worker = citizen.getEntity().orElse(null);
+        if (worker != null && citizen.getJob() == this) worker.getCitizenJobHandler().setWorkAI(tempAI);
     }
 
     @Override
@@ -371,12 +365,9 @@ public abstract class AbstractJob<AI extends AbstractAISkeleton<J> & ITickingSta
     @Override
     public AI getWorkerAI()
     {
-        if (citizen.getEntity().isPresent())
-        {
-            return (AI) citizen.getEntity().get().getCitizenJobHandler().getWorkAI();
-        }
-
-        return null;
+        if (citizen == null || citizen.getJob() != this) return null;
+        final var worker = citizen.getEntity().orElse(null);
+        return worker == null ? null : (AI) worker.getCitizenJobHandler().getWorkAI();
     }
 
     @Override
@@ -409,26 +400,20 @@ public abstract class AbstractJob<AI extends AbstractAISkeleton<J> & ITickingSta
     @Override
     public void onRemoval()
     {
-        citizen.setJob(null);
-
-        if (getWorkerAI() != null)
-        {
-            getWorkerAI().onRemoval();
-        }
-
-        if (workBuilding != null)
-        {
-            for(final IAssignsJob oldJobModule : workBuilding.getModuleSnapshot(IAssignsJob.class))
-            {
-                if (oldJobModule.hasAssignedCitizen(citizen))
-                {
-                    oldJobModule.removeCitizen(citizen);
-                }
-            }
-        }
-
+        if (removed) return;
+        removed = true;
+        // Both citizen removal and module removal can initiate the same cleanup, including reentrant calls.
+        if (citizen.getJob() == this) citizen.setJob(null);
+        if (workModule != null) workModule.removeCitizen(citizen);
         workBuilding = null;
         workModule = null;
+        workBuildingPos = null;
+        releaseJobData();
+    }
+
+    /** Subclasses release request stores after unassignment, once per job instance. */
+    protected void releaseJobData()
+    {
     }
 
     @Override

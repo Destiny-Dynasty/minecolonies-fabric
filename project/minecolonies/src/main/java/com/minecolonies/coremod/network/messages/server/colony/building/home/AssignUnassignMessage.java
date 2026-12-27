@@ -128,27 +128,26 @@ public class AssignUnassignMessage extends AbstractBuildingServerMessage<Default
       final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony, final DefaultBuildingInstance building)
     {
         final ICitizenData citizen = colony.getCitizenManager().getCivilian(citizenID);
-        final AbstractAssignedCitizenModule module;
+        if (citizen == null) return;
         if (jobEntry == null)
         {
-            module = building.getFirstModuleOccurance(LivingBuildingModule.class);
+            if (building.hasModule(LivingBuildingModule.class)) apply(building.getFirstModuleOccurance(LivingBuildingModule.class), citizen);
+            return;
         }
-        else
+        for (final WorkerBuildingModule module : building.getModuleSnapshot(WorkerBuildingModule.class))
         {
-            module = building.getModuleMatching(WorkerBuildingModule.class, m -> m.getJobEntry() == jobEntry);
-        }
-
-        if (assign && !module.isFull() && !building.equals(citizen.getHomeBuilding()))
-        {
-            if (citizen.getHomeBuilding() != null)
+            if (module.getJobEntry() == jobEntry)
             {
-                citizen.getHomeBuilding().getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(citizen);
+                apply(module, citizen);
+                return;
             }
-            module.assignCitizen(citizen);
         }
-        else if (module.hasAssignedCitizen(citizen))
-        {
-            module.removeCitizen(citizen);
-        }
+    }
+
+    private void apply(final AbstractAssignedCitizenModule module, final ICitizenData citizen)
+    {
+        if (assign == module.hasAssignedCitizen(citizen)) return;
+        if (assign) module.assignCitizen(citizen);
+        else module.removeCitizen(citizen);
     }
 }

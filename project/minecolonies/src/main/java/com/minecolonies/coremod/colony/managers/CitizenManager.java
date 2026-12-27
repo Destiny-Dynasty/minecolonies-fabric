@@ -138,7 +138,6 @@ public class CitizenManager implements ICitizenManager
         {
             existingCitizen.get().remove(Entity.RemovalReason.DISCARDED);
             data.setEntity(entity);
-            entity.setCivilianData(data);
             entity.level().getScoreboard().addPlayerToTeam(entity.getScoreboardName(), colony.getTeam());
             return;
         }
@@ -286,8 +285,12 @@ public class CitizenManager implements ICitizenManager
         final EntityCitizen entity = (EntityCitizen) ModEntities.CITIZEN.create(world);
 
         entity.setPos(spawnPoint.getX() + HALF_BLOCK, spawnPoint.getY() + SLIGHTLY_UP, spawnPoint.getZ() + HALF_BLOCK);
-        world.addFreshEntity(entity);
-
+        if (!world.addFreshEntity(entity))
+        {
+            // Keep the data registered for a later retry. Never bind a failed spawn over a live citizen.
+            markDirty();
+            return citizenData;
+        }
         entity.getCitizenColonyHandler().registerWithColony(citizenData.getColony().getID(), citizenData.getId());
 
         int employed = 0;
@@ -359,6 +362,7 @@ public class CitizenManager implements ICitizenManager
             }
         }
 
+        if (((ICitizenData) citizen).getJob() != null) ((ICitizenData) citizen).setJob(null);
         colony.getWorkManager().clearWorkForCitizen((ICitizenData) citizen);
 
         Network.getNetwork().sendToPlayers(new ColonyViewRemoveCitizenMessage(colony, citizen.getId()), colony.getPackageManager().getCloseSubscribers());

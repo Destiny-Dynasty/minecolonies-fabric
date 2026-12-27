@@ -47,7 +47,7 @@ public class WorkAtHomeBuildingModule extends WorkerBuildingModule implements IA
                         BlockPosUtil.getString(oldHome.getID()))
                       .sendTo(oldHome.getColony()).forAllPlayers();
                 }
-                oldHome.getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(citizen);
+                if (oldHome.hasModule(LivingBuildingModule.class)) oldHome.getFirstModuleOccurance(LivingBuildingModule.class).removeCitizen(citizen);
             }
             citizen.setHomeBuilding(building);
             return true;
@@ -59,6 +59,6 @@ public class WorkAtHomeBuildingModule extends WorkerBuildingModule implements IA
     void onRemoval(final ICitizenData citizen)
     {
         super.onRemoval(citizen);
-        citizen.setHomeBuilding(null);
+        if (citizen.getHomeBuilding() == building) citizen.setHomeBuilding(null);
     }
 }

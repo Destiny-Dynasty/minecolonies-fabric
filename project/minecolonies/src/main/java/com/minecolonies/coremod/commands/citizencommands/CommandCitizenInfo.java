@@ -6,7 +6,6 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.util.constant.translation.CommandTranslationConstants;
-import com.minecolonies.coremod.colony.buildings.modules.WorkerBuildingModule;
 import com.minecolonies.coremod.commands.commandTypes.IMCColonyOfficerCommand;
 import com.minecolonies.coremod.commands.commandTypes.IMCCommand;
 import com.minecolonies.coremod.entity.citizen.EntityCitizen;
@@ -102,18 +101,16 @@ public class CommandCitizenInfo implements IMCColonyOfficerCommand
             context.getSource().sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_NO_JOB), true);
             context.getSource().sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_NO_ACTIVITY), true);
         }
-        else if (entityCitizen.getCitizenColonyHandler().getWorkBuilding() != null && entityCitizen.getCitizenColonyHandler()
-                                                                                        .getWorkBuilding()
-                                                                                        .hasModule(WorkerBuildingModule.class))
+        else
         {
-            context.getSource()
-              .sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_JOB,
-                entityCitizen.getCitizenColonyHandler().getWorkBuilding().getFirstModuleOccurance(WorkerBuildingModule.class).getJobEntry().getTranslationKey()), true);
-            context.getSource()
-              .sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_ACTIVITY,
-                ((EntityCitizen) entityCitizen).getCitizenAI().getState(),
-                entityCitizen.getCitizenJobHandler().getColonyJob().getNameTagDescription(),
-                entityCitizen.getCitizenJobHandler().getWorkAI().getState()), true);
+            final var job = entityCitizen.getCitizenJobHandler().getColonyJob();
+            final var ai = entityCitizen.getCitizenJobHandler().getWorkAI();
+            context.getSource().sendSuccess(() -> Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_JOB,
+              job.getJobRegistryEntry().getTranslationKey()), true);
+            context.getSource().sendSuccess(() -> ai == null
+              ? Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_NO_ACTIVITY)
+              : Component.translatable(CommandTranslationConstants.COMMAND_CITIZEN_INFO_ACTIVITY,
+                  ((EntityCitizen) entityCitizen).getCitizenAI().getState(), job.getNameTagDescription(), ai.getState()), true);
         }
 
         return 1;

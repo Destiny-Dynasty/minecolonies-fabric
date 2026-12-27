@@ -104,18 +104,10 @@ public class HireFireMessage extends AbstractBuildingServerMessage<IBuilding>
     @Override
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony, final IBuilding building)
     {
-        if (building.getModule(moduleId) instanceof IAssignsJob module)
-        {
-            final ICitizenData citizen = colony.getCitizenManager().getCivilian(citizenID);
-            citizen.setPaused(false);
-            if (hire)
-            {
-                module.assignCitizen(citizen);
-            }
-            else
-            {
-                module.removeCitizen(citizen);
-            }
-        }
+        if (!(building.getModule(moduleId) instanceof IAssignsJob module)) return;
+        final ICitizenData citizen = colony.getCitizenManager().getCivilian(citizenID);
+        if (citizen == null || hire == module.hasAssignedCitizen(citizen)) return;
+        final boolean changed = hire ? module.assignCitizen(citizen) : module.removeCitizen(citizen);
+        if (changed) citizen.setPaused(false);
     }
 }
