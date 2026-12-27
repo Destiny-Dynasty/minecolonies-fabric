@@ -1,5 +1,6 @@
 package com.minecolonies.api.util;
 
+import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.Container;
 import it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenCustomHashMap;
@@ -2868,13 +2869,33 @@ public class InventoryUtils
     }
 
     /**
+     * Consume exactly one serving, including its vanilla effects and container.
+     * Pull it out first so the inventory gets a real change notification, even
+     * for the last item in a slot. Return a pre-use copy for criteria.
+     */
+    public static ItemStack consumeServing(final IItemHandler source, final int slot, final AbstractEntityCitizen eater)
+    {
+        if (slot < 0 || slot >= source.getSlots() || !source.getStackInSlot(slot).isEdible()) return ItemStack.EMPTY;
+        final ItemStack serving = source.extractItem(slot, 1, false);
+        if (serving.isEmpty()) return ItemStack.EMPTY;
+        final ItemStack eaten = serving.copy();
+        final ItemStack container = serving.finishUsingItem(eater.level(), eater);
+        if (!container.isEmpty())
+        {
+            final ItemStack remainder = insert(source, container, false);
+            if (!remainder.isEmpty()) eater.spawnAtLocation(remainder);
+        }
+        return eaten;
+    }
+
+    /**
      * Transfers food items from the source with the required saturation value, or as much as possible.
      *
      * @param source             to extract items from
      * @param target             to insert intems into
      * @param requiredSaturation required saturation value
      * @param foodPredicate      food choosing predicate
-     * @return true if any food was transferred
+     * @return the number of items accepted by the target
      */
     public static int transferFoodUpToSaturation(
       final ICapabilityProvider source,
@@ -2882,66 +2903,42 @@ public class InventoryUtils
       final int requiredSaturation,
       final Predicate<ItemStack> foodPredicate)
     {
-        Set<IItemHandler> handlers = getItemHandlersFromProvider(source);
-
-        int foundSaturation = 0;
-        int transferedItems = 0;
-        for (final IItemHandler handler : handlers)
+        if (requiredSaturation <= 0) return 0;
+        long needed = requiredSaturation;
+        int transferred = 0;
+        for (final IItemHandler handler : getItemHandlersFromProvider(source))
         {
-            for (int i = 0; i < handler.getSlots(); i++)
+            if (handler == target) continue;
+            for (int i = 0, size = handler.getSlots(); i < size; ++i)
             {
                 final ItemStack stack = handler.getStackInSlot(i);
+                if (stack.isEmpty() || !foodPredicate.test(stack)) continue;
+                final FoodProperties food = stack.getItem().getFoodProperties();
+                if (food == null || food.getNutrition() <= 0) continue;
 
-                if (!ItemStackUtils.isEmpty(stack) && foodPredicate.test(stack))
+                // Never take a customer's tools to make space. Simulate both
+                // sides and only count food that actually changed hands.
+                final int wanted = Math.min(stack.getCount(), (int) (1 + (needed - 1) / food.getNutrition()));
+                final ItemStack offer = handler.extractItem(i, wanted, true);
+                if (offer.isEmpty()) continue;
+                final int room = offer.getCount() - insert(target, offer, true).getCount();
+                if (room <= 0) continue;
+                final ItemStack taken = handler.extractItem(i, room, false);
+                if (taken.isEmpty()) continue;
+                final int count = taken.getCount();
+                final ItemStack remainder = insert(target, taken, false);
+                final int moved = count - remainder.getCount();
+                if (!remainder.isEmpty())
                 {
-                    // Found food
-                    final FoodProperties itemFood = stack.getItem().getFoodProperties();
-                    if (itemFood == null)
-                    {
-                        continue;
-                    }
-
-                    int amount = (int) Math.round(Math.ceil((requiredSaturation - foundSaturation) / (float) itemFood.getNutrition()));
-
-                    final ItemStack extractedFood;
-                    if (amount > stack.getCount())
-                    {
-                        // Not enough yet
-                        foundSaturation += stack.getCount() * itemFood.getNutrition();
-                        extractedFood = handler.extractItem(i, stack.getCount(), false);
-                    }
-                    else
-                    {
-                        // Stack is sufficient
-                        extractedFood = handler.extractItem(i, amount, false);
-                        foundSaturation = requiredSaturation;
-                    }
-
-                    transferedItems += extractedFood.getCount();
-                    if (!ItemStackUtils.isEmpty(extractedFood))
-                    {
-                        if (!addItemStackToItemHandler(target, extractedFood))
-                        {
-                            // Swap if need
-                            final int slot = findFirstSlotInItemHandlerNotEmptyWith(target, s -> !foodPredicate.test(s));
-                            if (slot != -1)
-                            {
-                                final ItemStack swappedItem = target.extractItem(slot, target.getStackInSlot(slot).getCount(), false);
-                                addItemStackToProvider(source, swappedItem);
-                                addItemStackToItemHandler(target, extractedFood);
-                            }
-                        }
-                    }
-
-                    if (foundSaturation >= requiredSaturation)
-                    {
-                        return transferedItems;
-                    }
+                    final ItemStack extra = handler.insertItem(i, remainder, false);
+                    if (!extra.isEmpty()) insert(handler, extra, false);
                 }
+                transferred += moved;
+                needed -= (long) moved * food.getNutrition();
+                if (needed <= 0) return transferred;
             }
         }
-
-        return transferedItems;
+        return transferred;
     }
 
     /**

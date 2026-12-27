@@ -41,10 +41,10 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public static final int DEFAULT_INV_SIZE = 27;
 
-    /**
-     * Amount of free slots
-     */
-    private int freeSlots = DEFAULT_INV_SIZE;
+    // Stack counts can change in-place (eating, tool breakage, mod integrations).
+    // Validate the last useful slot on each query instead of trusting a stale count.
+    private int emptyHint;
+    private int occupiedHint;
 
     /**
      * The inventory. (27 main inventory, 4 armor slots)
@@ -167,7 +167,16 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public boolean hasSpace()
     {
-        return freeSlots > 0;
+        if (mainInventory.get(emptyHint).isEmpty()) return true;
+        for (int slot = 0, size = mainInventory.size(); slot < size; ++slot)
+        {
+            if (mainInventory.get(slot).isEmpty())
+            {
+                emptyHint = slot;
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -177,7 +186,16 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public boolean isEmpty()
     {
-        return freeSlots == mainInventory.size();
+        if (!mainInventory.get(occupiedHint).isEmpty()) return false;
+        for (int slot = 0, size = mainInventory.size(); slot < size; ++slot)
+        {
+            if (!mainInventory.get(slot).isEmpty())
+            {
+                occupiedHint = slot;
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -187,7 +205,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
      */
     public boolean isFull()
     {
-        return freeSlots == 0;
+        return !hasSpace();
     }
 
     /** Isolated menu mirror. The persisted slot index uses a single unsigned byte. */
@@ -216,7 +234,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             }
 
             mainInventory = inv;
-            freeSlots += futureSize - size;
         }
     }
 
@@ -380,7 +397,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             if (ItemStackUtils.isEmpty(stack))
             {
                 replaceStack(slot, ItemStack.EMPTY);
-                freeSlots++;
             }
             markDirty();
         }
@@ -404,7 +420,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             if (ItemStackUtils.isEmpty(stack))
             {
                 replaceStack(slot, ItemStack.EMPTY);
-                freeSlots++;
             }
             markDirty();
         }
@@ -436,8 +451,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
         {
             if (current.isEmpty())
             {
-                mainInventory.set(slot, stack.copyWithCount(moved));
-                --freeSlots;
+                replaceStack(slot, stack.copyWithCount(moved));
             }
             else
             {
@@ -474,7 +488,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
         final ItemStack result;
         if (amount >= current.getCount())
         {
-            ++freeSlots;
             replaceStack(slot, ItemStack.EMPTY);
             result = current;
         }
@@ -557,7 +570,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
         writeHand(nbtTagCompound, TAG_OFFHAND_HELD_ITEM_SLOT, offhandItem);
 
         final ListTag invTagList = new ListTag();
-        freeSlots = mainInventory.size();
         for (int i = 0; i < this.mainInventory.size(); ++i)
         {
             if (!(this.mainInventory.get(i)).isEmpty())
@@ -566,7 +578,6 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
                 compoundNBT.putByte("Slot", (byte) i);
                 (this.mainInventory.get(i)).save(compoundNBT);
                 invTagList.add(compoundNBT);
-                freeSlots--;
             }
         }
         nbtTagCompound.put(TAG_INVENTORY, invTagList);
@@ -607,7 +618,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             mainInventory.clear();
         }
         armorInventory.clear();
-        freeSlots = mainInventory.size() - readSlots(items, legacy ? 1 : 0, mainInventory);
+        readSlots(items, legacy ? 1 : 0, mainInventory);
         if (!legacy)
         {
             readSlots(nbtTagCompound.getList(TAG_ARMOR_INVENTORY, 10), 0, armorInventory);
@@ -631,9 +642,8 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
         return getStackInSlot(slot).isEmpty() ? NO_SLOT : slot;
     }
 
-    private static int readSlots(final ListTag slots, final int start, final NonNullList<ItemStack> target)
+    private static void readSlots(final ListTag slots, final int start, final NonNullList<ItemStack> target)
     {
-        int occupied = 0;
         for (int i = start; i < slots.size(); i++)
         {
             final CompoundTag tag = slots.getCompound(i);
@@ -641,10 +651,8 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
             if (index >= target.size()) continue;
             final ItemStack stack = ItemStack.of(tag);
             if (stack.isEmpty()) continue;
-            if (target.get(index).isEmpty()) ++occupied;
             target.set(index, stack);
         }
-        return occupied;
     }
 
     /** Changes to the contents invalidate any remembered tool slot. Recheck the stack on use, too. */
@@ -656,6 +664,8 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     private void replaceStack(final int slot, final ItemStack replacement)
     {
         final ItemStack previous = mainInventory.set(slot, replacement);
+        if (replacement.isEmpty()) emptyHint = slot;
+        else occupiedHint = slot;
         if (previous == replacement || previous == ItemStack.EMPTY) return;
         if (mainItem == slot) releaseHand(InteractionHand.MAIN_HAND, previous);
         if (offhandItem == slot) releaseHand(InteractionHand.OFF_HAND, previous);
@@ -677,19 +687,7 @@ public class InventoryCitizen implements IItemHandlerModifiable, Nameable
     @Override
     public void setStackInSlot(final int slot, @NotNull final ItemStack stack)
     {
-        if (!ItemStackUtils.isEmpty(stack))
-        {
-            if (ItemStackUtils.isEmpty(mainInventory.get(slot)))
-            {
-                freeSlots--;
-            }
-        }
-        else if (!ItemStackUtils.isEmpty(mainInventory.get(slot)))
-        {
-            freeSlots++;
-        }
-
-        replaceStack(slot, stack);
+        replaceStack(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
         markDirty();
     }
 }
