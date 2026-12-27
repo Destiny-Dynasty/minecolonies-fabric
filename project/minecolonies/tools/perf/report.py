@@ -8,6 +8,7 @@ from collections import defaultdict
 DEFAULT = Path(__file__).resolve().parents[4] / "docs/performance/1.0.23"
 SCENARIOS = {
     "poblacion": "Población en servidor dedicado",
+    "verificacion": "JAR final en dedicado · 100 ciudadanos",
     "clientes-colonia": "Colonia en Destiny",
     "nombres": "Nombres de los ciudadanos · 1.0.23",
     "viajes": "Viajes completos",
@@ -23,7 +24,7 @@ NUMBERS = ("samples rate ms50 ms95 ms99 msMean msMax over50 over50Ms over50BusMs
            "paths encodes sends encodedB sentB gcCount gcMs workerBytesPerTick processCores pcCpuMean "
            "workerCpuMsPerTick threadMsIncludingGaps pcFreeMinGiB pcCpuMax alive issued reached meters "
            "tracked active roster goals permanent interactions delivery50 deliveryMax workTicks "
-           "arrived timeouts travel50 travel95 travel99 clearedBy enemies blocks deliveries "
+           "arrived timeouts travel50 travel95 travel99 travelMax clearedBy firstStrike enemies blocks deliveries "
            "blocksPerMinute deliveriesPerMinute progressTicks guards strikes counterHits").split()
 
 
@@ -59,14 +60,38 @@ def paired_rows(file):
         yield side, scene, pair, a, b
 
 
-def pairs(file, release_hash=None):
+def metric(row, key):
+    def field(name):
+        # Early runs predate some counters. A blank CSV cell must not become zero.
+        value = row[name]
+        if value is None or value == "":
+            raise KeyError(name)
+        return float(value)
+
+    if key == "mib":
+        return field("threadBytes") * field("rate") / 1048576
+    if key == "pathRate":
+        return field("paths") * field("rate") / field("samples")
+    if key == "speed":
+        return field("meters") * 20 / field("progressTicks")
+    return field(key)
+
+
+def pairs(file, release_hash=None, measured_hash=None):
     def values(row):
-        return {"run": row["run"], "hash": row.get("jarSHA256", "")[:12],
-                **{k: float(row[k]) for k in NUMBERS if row.get(k)}}
+        values = {"run": row["run"], "hash": row.get("jarSHA256", "")[:12],
+                  **{k: float(row[k]) for k in NUMBERS if row.get(k)}}
+        for key in ("mib", "pathRate", "speed"):
+            try:
+                values[key] = metric(values, key)
+            except (KeyError, ZeroDivisionError):
+                continue
+        return values
 
     for side, scene, pair, a, b in paired_rows(file):
         yield {"side": side, "scene": scene, "pair": pair, "jfr": a.get("JFR") == "1",
                "release": bool(release_hash and b.get("jarSHA256") == release_hash),
+               "measured": bool(measured_hash and b.get("jarSHA256") == measured_hash),
                "a": values(a), "b": values(b)}
 
 
@@ -77,7 +102,9 @@ def main():
     args = parser.parse_args()
     manifest = args.folder / "distribucion.json"
     release = json.loads(manifest.read_text(encoding="utf-8-sig"))["minecolonies"]["sha256"] if manifest.is_file() else None
-    data = {key: {"label": label, "rows": list(pairs(args.folder / (key + ".csv"), release))}
+    changes = args.folder / "cambio-planos.json"
+    measured = json.loads(changes.read_text(encoding="utf-8-sig"))["beforeSHA256"] if changes.is_file() else None
+    data = {key: {"label": label, "rows": list(pairs(args.folder / (key + ".csv"), release, measured))}
             for key, label in SCENARIOS.items()}
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
     template = Path(__file__).with_name("report.template.html").read_text(encoding="utf-8")

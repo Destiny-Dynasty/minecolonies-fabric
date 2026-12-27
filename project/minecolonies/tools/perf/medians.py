@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from statistics import median
 
-from report import DEFAULT, paired_rows
+from report import DEFAULT, metric, paired_rows
 
 SCENES = {
     "0i": "0", "10i": "10 sin órdenes", "10w": "10 en marcha", "50i": "50 sin órdenes",
@@ -15,6 +15,7 @@ SCENES = {
 }
 SECTIONS = {
     "poblacion": "Servidor dedicado",
+    "verificacion": "Distribución final en dedicado con 100 habitantes",
     "viajes": "Recorridos completos",
     "oficios": "Constructores y repartidores",
     "incursion": "Ocho guardias frente a 24 bárbaros",
@@ -47,16 +48,6 @@ def number(value, places):
     return f"{rounded:,.{places}f}".translate(str.maketrans(",.", ".,"))
 
 
-def metric(row, key):
-    if key == "mib":
-        return float(row["threadBytes"]) * float(row["rate"]) / 1048576
-    if key == "pathRate":
-        return float(row["paths"]) * float(row["rate"]) / float(row["samples"])
-    if key == "speed":
-        return float(row["meters"]) * 20 / float(row["progressTicks"])
-    return float(row[key])
-
-
 def comparison(pairs, key, places):
     try:
         values = [(metric(a, key.lstrip("%")), metric(b, key.lstrip("%"))) for a, b in pairs]
@@ -80,7 +71,7 @@ def table(title, headers, groups, columns):
     return [*lines, ""]
 
 
-def scenarios(path, release):
+def scenarios(path, measured):
     sections = defaultdict(lambda: defaultdict(list))
     for side, scene, _, a, b in paired_rows(path):
         sections[side][scene].append((a, b))
@@ -91,23 +82,24 @@ def scenarios(path, release):
             continue
         groups = [(SCENES[s], pairs) for s, pairs in scenes.items()]
         for name, pairs in scenes.items():
-            final = [(a, b) for a, b in pairs if b["jarSHA256"] == release]
+            recent = [(a, b) for a, b in pairs if b["jarSHA256"] == measured]
             quiet = [(a, b) for a, b in pairs if a["JFR"] == "0"]
-            if final and len(final) < len(pairs):
-                groups.append((SCENES[name] + " · JAR final", final))
+            if recent and len(recent) < len(pairs):
+                groups.append((SCENES[name] + " · 127ac822", recent))
             if path.stem == "clientes-colonia" and quiet and len(quiet) < len(pairs):
                 groups.append((SCENES[name] + " · sin JFR", quiet))
         yield side, groups
 
 
 def render(folder, names=SECTIONS):
-    release = json.loads((folder / "distribucion.json").read_text(encoding="utf-8-sig"))["minecolonies"]["sha256"]
+    measured = json.loads((folder / "cambio-planos.json").read_text(encoding="utf-8-sig"))["beforeSHA256"]
     lines = [
         "# Medianas de los ensayos con colonia", "",
         "La primera cifra corresponde a la 1.0.22 y la segunda a la rama 1.0.23. En la prueba de nombres se "
         "compara el mismo JAR 1.0.23 con los nombres permanentes activados y desactivados. Los CSV indican el "
-        "SHA-256 de cada ejecución. Las filas **JAR final** separan las parejas con la distribución definitiva "
-        "cuando una serie incluye compilaciones previas. En Destiny se separan también las sesiones **sin JFR** "
+        "SHA-256 de cada ejecución. Las filas **127ac822** separan los ensayos previos al [ajuste de planos]"
+        "(cambio-planos.json) de las compilaciones más antiguas. Las secciones de verificación con 100 ciudadanos "
+        "y nombres usan la [distribución final](distribucion.json). En Destiny se separan también las sesiones **sin JFR** "
         "en las fases con grabaciones de Java Flight Recorder.", "",
         "Cada cifra es la mediana de las ejecuciones de ese lado. La columna **Cambio de B** resume las variaciones "
         "porcentuales calculadas dentro de cada pareja. Puede diferir del cociente de las dos medianas. Cada p99 "
@@ -119,7 +111,7 @@ def render(folder, names=SECTIONS):
     ]
     for name in names:
         lines += ["## " + SECTIONS[name], "", f"[Ejecuciones individuales]({name}.csv)", ""]
-        for side, groups in scenarios(folder / (name + ".csv"), release):
+        for side, groups in scenarios(folder / (name + ".csv"), measured):
             server = side == "server"
             headers = ["TPS" if server else "FPS", "p50", "p95", "p99", "Intervalo p99", "CPU del hilo",
                        "B/tick" if server else "B/fotograma", "Cambio de B", "MiB/s"]

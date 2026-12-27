@@ -46,6 +46,10 @@ td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{p
 }
 @media(max-width:580px){.controls{grid-template-columns:1fr}}
 @media(max-width:430px){.bars{grid-template-columns:minmax(68px,1fr) 73px 73px 55px;font-size:12px}.barhead{font-size:11px}.legend{font-size:13px}}
+@media(max-width:370px){
+ main,header>div{padding-inline:8px}section,.controls{padding-inline:8px}
+ .bars{grid-template-columns:minmax(55px,1fr) 68px 68px 54px;gap:3px}
+}
 @media print{body{background:white}section,.controls{break-inside:avoid;box-shadow:none}*{print-color-adjust:exact}.links{display:none}}
 </style>
 </head>
@@ -79,7 +83,7 @@ td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{p
 <p class="muted" id="pairNote"></p>
 </section>
 <footer>
-<div class="links"><a id="source">Abrir CSV de esta prueba</a><a href="DATOS.md">Guía de columnas</a><a href="MEDIANAS.md">Medianas</a><a href="REVISION.md">Cambios de IA</a><a href="EVENTOS.md">Control del bus</a><a href="../../PERFORMANCE_1.0.23.md">Informe completo</a></div>
+<div class="links"><a id="source">Abrir CSV de esta prueba</a><a href="DATOS.md">Guía de columnas</a><a href="MEDIANAS.md">Medianas</a><a href="REVISION.md">Cambios de IA</a><a href="EVENTOS.md">Control del bus</a><a href="CLIENTE.md">Cliente</a><a href="RED.md">Red y guardado</a><a href="OPERACIONES.md">Operaciones</a><a href="../../PERFORMANCE_1.0.23.md">Informe completo</a></div>
 <p>Máquina compartida y procesos aislados. Los resultados abarcan varias compilaciones de desarrollo. La memoria asignada mide objetos creados durante la ejecución. El equipo puede liberar esos objetos después.</p>
 </footer>
 </main>
@@ -87,9 +91,10 @@ td:first-child,th:first-child{text-align:left}#pairNote{margin-top:10px}footer{p
 "use strict";
 const data=/*PAIRED_DATA*/;
 const el=id=>document.getElementById(id);
-const names={"0i":"Sin ciudadanos","10i":"10 en reposo","10w":"10 en marcha","50i":"50 en reposo","50w":"50 en marcha","100i":"100 en reposo","100w":"100 en marcha","100t":"300 trayectos",raid:"8 guardias",jobs:"4 constructores",empty:"Mundo vacío",pop:"4 colonias",town:"Poblado",crowd:"48 entidades",away:"Vista lejana",extra:"Escena final"};
+const names={"0i":"Sin ciudadanos","10i":"10 sin órdenes","10w":"10 en marcha","50i":"50 sin órdenes","50w":"50 en marcha","100i":"100 sin órdenes","100w":"100 en marcha","100t":"300 trayectos",raid:"8 guardias",jobs:"4 constructores",empty:"Mundo vacío",pop:"4 colonias",town:"Poblado",crowd:"48 entidades",away:"Vista lejana",extra:"Escena final"};
 const notes={
- "poblacion":"El escenario de marcha cambia el destino de cada ciudadano cada 120 ticks. Consulta también los viajes completos.",
+ "verificacion":"Comparación directa del JAR instalado en el perfil de pruebas frente a 1.0.22. Se empieza con los 100 ciudadanos y sin las fases previas de 0 a 50.",
+ "poblacion":"Sin órdenes externas los ciudadanos pueden pasear. En marcha reciben un destino cada 120 ticks. Consulta también los viajes completos.",
  "clientes-colonia":"Población real en un cliente con servidor integrado. Cámara fija, 1280 × 720, límite de 90 FPS y distancias de 10 y 5 chunks.",
  "nombres":"Mismo JAR en ambos lados. Se cambia la opción alwaysrendernametag del servidor al generar la partida. Compara también las entidades cargadas.",
  "viajes":"100 ciudadanos completan tres recorridos cada uno. El límite es de 320 ticks para alcanzar cada extremo.",
@@ -99,22 +104,22 @@ const notes={
 };
 const $dataset=el("dataset"),$side=el("side"),$metric=el("metric"),$subset=el("subset");
 const metrics={
- threadBytes:["Asignaciones del hilo","B",0,-1],ms50:["Duración p50","ms",3,-1],ms95:["Duración p95","ms",3,-1],ms99:["Duración p99","ms",3,-1],
+ threadBytes:["Asignaciones del hilo","B",0,-1],mib:["Asignaciones por segundo","MiB/s",2,-1],ms50:["Duración p50","ms",3,-1],ms95:["Duración p95","ms",3,-1],ms99:["Duración p99","ms",3,-1],
  msMean:["Duración media","ms",3,-1],msMax:["Duración máxima","ms",3,-1],over50:["Llamadas de más de 50 ms","",0,-1],
  over50Ms:["Duración de las llamadas lentas","ms",2,-1],over50BusMs:["Bus en llamadas lentas","ms",2,-1],
  interval99:["Intervalo p99","ms",3,-1],rate:["Frecuencia","",2,1],cpuMs:["CPU del hilo","ms",3,-1],processCores:["CPU del proceso","núcleos",3,-1],
  threadMsIncludingGaps:["CPU del hilo con intervalos","ms",3,-1],workerCpuMsPerTick:["CPU de rutas","ms",3,-1],
- workerBytesPerTick:["Asignaciones de rutas","B",0,-1],paths:["Búsquedas de ruta","",0,0],
+ workerBytesPerTick:["Asignaciones de rutas","B",0,-1],paths:["Búsquedas de ruta","",0,0],pathRate:["Búsquedas por segundo","rutas/s",2,0],
  tracked:["Entidades de ciudadanos en el cliente","",0,0],roster:["Ciudadanos en el padrón del cliente","",0,0],
  permanent:["Nombres permanentes","",0,0],interactions:["Ciudadanos con avisos disponibles","",0,0],
  active:["Residentes activos en el cliente","",0,0],alive:["Ciudadanos vivos en el servidor","",0,0],
  issued:["Órdenes de movimiento","",0,0],reached:["Destinos alcanzados","",0,1],
- meters:["Distancia observada","bloques",0,0],goals:["Tareas locales de IA","",0,0],delivery50:["Entrega p50","ticks",0,-1],deliveryMax:["Entrega más lenta","ticks",0,-1],
+ meters:["Distancia observada","bloques",0,0],speed:["Distancia conjunta en 20 ticks","bloques",1,0],goals:["Tareas locales de IA","",0,0],delivery50:["Entrega p50","ticks",1,-1],deliveryMax:["Entrega más lenta","ticks",0,-1],
  blocksPerMinute:["Bloques por minuto","",2,1],deliveriesPerMinute:["Entregas por minuto","",2,1],
  guards:["Guardias supervivientes","",0,1],strikes:["Golpes a los invasores","",0,0],counterHits:["Golpes a los guardias","",0,0],
  blocks:["Bloques colocados","",0,1],deliveries:["Entregas","",0,1],workTicks:["Trabajo completo","ticks",0,-1],
  travel50:["Viaje p50","ticks",0,-1],travel95:["Viaje p95","ticks",0,-1],travel99:["Viaje p99","ticks",0,-1],
- arrived:["Viajes completados","",0,1],timeouts:["Viajes caducados","",0,-1],clearedBy:["Fin de incursión","ticks",0,-1],enemies:["Enemigos restantes","",0,-1],
+ arrived:["Viajes completados","",0,1],timeouts:["Viajes caducados","",0,-1],travelMax:["Viaje más lento","ticks",0,-1],firstStrike:["Primer daño al invasor","ticks",0,0],clearedBy:["Zona despejada","ticks",0,-1],enemies:["Enemigos restantes","",0,-1],
  sentB:["Bytes enviados","B",0,0],encodedB:["Bytes codificados","B",0,0],encodes:["Codificaciones","",0,0],sends:["Envíos","",0,0],
  bytesPerEvent:["Asignaciones por evento","B",2,-1],posts:["Eventos publicados","",2,0],busBytes:["Asignaciones del bus","B",0,-1],busUs:["Tiempo en el bus","µs",2,-1],
  gcMs:["Tiempo de GC","ms",0,-1],gcCount:["Recolecciones","",0,-1],
@@ -143,6 +148,7 @@ const subsets={
  all:["Todas las parejas",()=>true],
  quiet:["Sin grabación JFR",r=>!r.jfr],
  jfr:["Con grabación JFR",r=>r.jfr],
+ measured:["Antes del ajuste de planos",r=>r.measured],
  release:["Solo JAR final",r=>r.release]
 };
 function samples(){return data[$dataset.value].rows.filter(r=>r.side===$side.value)}
@@ -175,7 +181,7 @@ function switchSide(reset){
  $metric.replaceChildren();
  for(const [id,m] of Object.entries(metrics)){
    if(seen.length && seen.every(r=>Number.isFinite(r.a[id])&&Number.isFinite(r.b[id]))){
-     if($side.value==="client" && ["workerBytesPerTick","workerCpuMsPerTick","paths"].includes(id))continue;
+     if($side.value==="client" && ["workerBytesPerTick","workerCpuMsPerTick","paths","pathRate"].includes(id))continue;
      if($side.value==="server" && ["tracked","roster","active","goals","permanent","interactions"].includes(id))continue;
      option($metric,id,m[0]);
    }
@@ -243,12 +249,18 @@ function draw(){
           cell(tr,"td",arm.hash||"Ver control");
         }
       }
-      el("pairNote").textContent=event?"La tabla de controles del bus recoge las huellas completas de ambas versiones.":"Las filas alternan la referencia y el cambio para cada pareja. JFR indica si la grabación de Java Flight Recorder estaba activa. El filtro de JAR final exige el SHA-256 de la distribución.";
+      el("pairNote").textContent=event?"La tabla de controles del bus recoge las huellas completas de ambas versiones.":"Las filas alternan la referencia y el cambio para cada pareja. JFR indica si la grabación de Java Flight Recorder estaba activa. La selección anterior al ajuste de planos usa el SHA-256 de la compilación 127ac8222187. La prueba «JAR final en dedicado» y la de nombres usan la distribución entregada.";
    }
    row.addEventListener("click",select);
    if(scene===current)select();
  }
  const messages={
+  threadBytes:"El contador del hilo suma los bytes creados durante la llamada, incluidos los objetos temporales. La RAM que permanece en uso se mide aparte.",
+  mib:"Se multiplica la asignación media por la frecuencia de cada ejecución. Un MiB equivale a 1.048.576 bytes.",
+  pathRate:"Búsquedas enviadas a los hilos de rutas por segundo de reloj. Una petición puede reemplazar un trayecto anterior.",
+  speed:"Distancia de todos los residentes en conjunto, normalizada a 20 ticks. Las posiciones se muestrean cada 10 ticks.",
+  clearedBy:"Se cuenta la primera muestra sin invasores vivos. Las muestras se toman cada 50 ticks.",
+  firstStrike:"Primer tick en que se observa una bajada de vida de un invasor.",
   blocksPerMinute:"Ritmo de colocación desde el inicio del trabajo hasta completar las cuatro obras.",
   deliveriesPerMinute:"El plazo se calcula hasta que se sirven los dos materiales a cada una de las cuatro obras.",
   rate:"El servidor tiene un límite de 20 TPS y el cliente de 90 FPS.",

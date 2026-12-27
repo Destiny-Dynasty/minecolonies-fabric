@@ -96,11 +96,64 @@ Con `-Dprobe.colony=true -Dprobe.repeat=true` escribe cada instrucción en un te
 | Colisiones | `steps`. Compara las cuatro filas `WALK_REPORT`, incluidos sus controles de desplazamiento. |
 | Inventario y planos | `queue` o `plans`. Recoge los registros de cada operación y coteja cantidades, lecturas y resultados. |
 
+### Control de la distribución y migración
+
+Para repetir [la verificación final](../../../../docs/performance/1.0.23/verificacion.csv), prepara dos veces el mismo mundo vacío, sin las fases de 0 a 50. Con el diagnóstico de IA desactivado, usa `100 idle` y `100 walk` con los 400 ticks y los dos informes de cada fase. Guarda y cierra la referencia antes de cambiar los JAR.
+
+En otro arranque del mundo de la 1.0.22, retira los agentes y las sondas y deja únicamente los seis JAR de distribución. Conserva el terreno forzado y la configuración. Anota los UUID originales en los chunks de entidades y su relación con los identificadores de colonia y habitante. Al arrancar espera a que haya 100 ciudadanos.
+
+```text
+execute if entity @e[type=minecolonies:citizen]
+execute as @e[type=minecolonies:citizen] run data get entity @s UUID
+save-all flush
+stop
+```
+
+Compara los UUID vivos, los guardados en entidades, las entradas del equipo en `data/scoreboard.dat` y el campo `residentEntity` de `data/minecolonies_colonies.dat`. Repite en un segundo arranque. El escenario usa una colonia en el supramundo y comprueba identificadores, oficios, nombres y edificios tras el cierre.
+
+### Apariciones nocturnas y paso bloqueado
+
+En una copia nueva de la pista sin paredes exteriores, usa las opciones `-Dprobe.colony=true -Dprobe.scenario=true -Dprobe.audit=true -Dprobe.server=240` y el JAR completo de la sonda. Estas dos comprobaciones se ejecutan fuera de las mediciones de población. Sirven para provocar de verdad las llamadas de aparición y para observar el comportamiento tras retirar un obstáculo.
+
+1. Para activar la aparición natural, prepara el punto de entrada con `gamerule spawnRadius 0` y `setworldspawn 6400 65 6401` antes de crear al observador. Fija `time set midnight` y `difficulty normal`. Envía `0 idle` a la sonda de colonia. Al obtener `LOAD_READY 0 false`, usa `gamemode creative BenchColony` y vuelve a fijar medianoche.
+2. Crea `measure-server`. Tras `PROBE_STARTED` activa `gamerule doMobSpawning true`. Al recibir `PROBE_FINISHED` desactívalo y cuenta las entidades que quedan en el campo con `execute if entity @e[type=!minecraft:player,x=6352,y=65,z=6352,dx=96,dy=8,dz=96]`. El CSV debe incluir comprobaciones de posición, altas y las dos fases de cada tick del servidor y de sus tres niveles.
+3. Para reproducir el ensayo de celdas, repite la preparación en otro mundo dejando el punto de entrada original. La sonda traslada al observador a la pista y no se exige que aparezcan criaturas en esa variante. Usa `difficulty peaceful` y `time set 3000`. Ejecuta `fill 6373 65 6385 6393 68 6387 minecraft:stone`. En cada X par de 6374 a 6392, abre una celda vertical con `fill X 65 6386 X 68 6386 minecraft:air`. Envía `10 walk`.
+4. Cuando aparezca `LOAD_READY 10 true`, anota las posiciones mediante `execute as @e[type=minecolonies:citizen] run data get entity @s Pos`. Retira los obstáculos con `fill 6373 65 6385 6393 68 6387 minecraft:air`. Pide `report` hasta que hayan pasado al menos 190 ticks desde la lectura inicial. Compara las posiciones por ciudadano, el avance hacia el este, la altura y los diagnósticos de ruta antes y después.
+5. Restaura la dificultad del mundo de laboratorio, guarda y cierra. Comprueba el vector `SCENARIO_AUDIT`. El observador sintético no establece una conexión de red real. La prueba con dos jugadores valida las entradas y salidas de clientes.
+
 ### Persistencia de un escenario grande
 
 Al terminar la ventana y recoger los contadores, ejecuta `save-all flush` en la consola local. Repite tres veces con al menos un segundo de separación. En cada intento usa un reloj monótono para observar el intervalo entre el envío de la orden y la confirmación de guardado. Registra también el intervalo entre las líneas «Saving the game» y «Saved the game». Este segundo intervalo incluye el mundo, los chunks y la lectura de la consola. Verifica el archivo comprimido `world/data/minecolonies_colonies.dat` después de cada confirmación. Contrasta el número de colonias, los edificios, los identificadores de ciudadano únicos por colonia y las identidades de entidad persistentes.
 
-Para comprobar una actualización, termina los recorridos de `100 trips` con la versión de referencia, guarda y cierra el servidor. Mantén el mundo y la configuración de la prueba. Cambia el conjunto de JAR por el de destino y conserva los chunks forzados. Arranca sin la sonda de población. Verifica la cantidad de entidades con `execute if entity @e[type=minecolonies:citizen]` y sus identificadores con `execute as @e[type=minecolonies:citizen] run data get entity @s UUID`. Guarda, cierra y contrasta las entidades con el campo `residentEntity` y los miembros de los equipos de la colonia en `world/data/scoreboard.dat`. Repite el arranque con los mismos JAR para comprobar que la asignación no cambia.
+Para comprobar una actualización, termina los recorridos de `100 trips` con la versión de referencia, guarda y cierra el servidor. Antes de actualizar, lee los campos `colony`, `citizen` y `UUID` de las entidades `minecolonies:citizen` en los datos Anvil de `world/entities/r.12.12.mca`. Esta región abarca la pista de la prueba. Comprueba que haya exactamente 100 pares diferentes de colonia y ciudadano y 100 UUID. Mantén el mundo y la configuración de la prueba. Cambia el conjunto de JAR por el de destino y conserva los chunks forzados. Arranca sin la sonda de población. Verifica la cantidad de entidades con `execute if entity @e[type=minecolonies:citizen]` y sus identificadores con `execute as @e[type=minecolonies:citizen] run data get entity @s UUID`. Guarda, cierra y contrasta las entidades con el campo `residentEntity` y los miembros de los equipos de la colonia en `world/data/scoreboard.dat`. Vuelve a leer la región tras cada cierre. Contrasta cada par de colonia y ciudadano contra su UUID original, y conserva solo los recuentos agregados. Repite el arranque con los mismos JAR para comprobar que la asignación no cambia.
+
+### Comprobación de los planos de distribución
+
+Con `nbtlib` instalado ejecuta `python -B tools/perf/check_huts.py build/libs/minecolonies-fabric-1.20.1-1.0.23-port.jar`. Se lee el JAR sin extraerlo. El control recorre los planos de MineColonies, verifica la posición y el bloque del ancla de cabaña y compara el nivel del nombre con el de los metadatos. El informe separa los planos que solo contienen edificios secundarios y los que requieren inferir el ancla. La comprobación de portales se ejecuta por separado con `python -B tools/perf/check_nether.py`.
+
+### Persistencia en el JAR remapeado
+
+En el servidor local desechable añade el módulo `fabric-gametest-api-v1` del entorno y activa estas propiedades de la JVM. Crea un mundo plano independiente del escenario de población.
+
+```text
+-Dfabric-api.gametest.command=true
+-Dminecolonies.persistence-tests=true
+-Dminecolonies.citizen-interaction-tests=true
+-Dminecolonies.creative-placement-tests=true
+```
+
+Usa el mismo mundo en los cuatro arranques. Espera el éxito de cada prueba antes de la siguiente. En cada fila guarda con `save-all flush`, apaga con `stop` y comprueba el cierre. Las órdenes se ejecutan desde la consola local del servidor.
+
+| Inicio | Orden o secuencia de órdenes |
+| --- | --- |
+| 1 | `execute positioned 0 80 0 run test run claims_prepare` |
+| 2 | `execute positioned 0 80 0 run test run claims_verify` y `execute positioned 32 80 0 run test run claims_mixed_roundtrip` |
+| 3 | `execute positioned 0 80 0 run test run claims_remove` |
+| 4 | `execute positioned 0 80 0 run test run claims_verify_removed` y `execute positioned 32 80 0 run test run citizen_right_click` |
+
+Para el control de colocación en el cuarto inicio ejecuta además `execute positioned 1056 80 0 run test run creative_miner_pretty`, luego `execute positioned 2080 80 0 run test run creative_miner_complete` y por último `execute positioned 4128 80 0 run test run creative_miner_pretty_2`. El modo `Pretty` protege el suelo válido y registra la mina con el estilo, plano, reflejo y nivel correspondientes. El modo `Complete` conserva el esquema en bruto y sus marcadores. Comprueba los registros de los lectores de planos además del resultado de las pruebas.
+
+Para verificar también las etiquetas, ejecuta `execute positioned 3104 80 0 run test run minecoloniesgametests.citizennametagschecktheplayerbeforeconsumption` antes del último guardado. Después del cierre busca en `world/data/minecolonies_colonies.dat` un solo residente cuyo nombre termine en ` Jr` y tenga el campo `residentEntity`.
 
 ### Rutas deterministas y aleatorias
 
@@ -147,6 +200,22 @@ Ejecuta `python -B tools/perf/test_metrics.py` para comprobar los cálculos de p
 
 Desde `project/minecolonies`, ejecuta `python -B tools/perf/report.py` para regenerar [informe.html](../../../../docs/performance/1.0.23/informe.html) con los CSV de la rama. Solo necesita la biblioteca estándar de Python y se abre directamente en el navegador. También admite una carpeta de CSV como primer argumento y `--output ruta.html` para cambiar el destino. Los enlaces a las tablas y los documentos usan rutas relativas a la carpeta del informe.
 
-Ejecuta `python -B tools/perf/medians.py` para reconstruir [las tablas de medianas](../../../../docs/performance/1.0.23/MEDIANAS.md). Ambos informes emparejan las filas por lado, escenario y número y comprueban que las condiciones disponibles coincidan. Para el ensayo de nombres exigen los mismos JAR de distribución y de medida. La selección de la versión final compara el SHA-256 completo del JAR de prueba con el manifiesto de distribución.
+Ejecuta `python -B tools/perf/medians.py` para reconstruir [las tablas de medianas](../../../../docs/performance/1.0.23/MEDIANAS.md). Ambos informes emparejan las filas por lado, escenario y número y comprueban que las condiciones disponibles coincidan. Para el ensayo de nombres exigen los mismos JAR de distribución y de medida. El filtro anterior al ajuste de planos usa el SHA-256 completo de la compilación registrada en [cambio-planos.json](../../../../docs/performance/1.0.23/cambio-planos.json). El control adicional con 100 ciudadanos y los ensayos de nombres usan el JAR distribuido.
+
+Tras regenerar los CSV, ejecuta `python -B tools/perf/verify_results.py` para comprobar los controles de esta entrega sin abrir Minecraft. Contrasta el JAR usado en cada escenario, el historial de clases distintas entre compilaciones, cuatro arranques con el JAR de distribución, las fases de Fabric y las asignaciones del bus en cada pareja admitida. Comprueba también las llegadas, las entregas, la población, el combate, las etiquetas y las identidades guardadas. La prueba de dos clientes se coteja contra los contadores recogidos antes y después del reinicio. Este control comprueba la coherencia del informe. Para detectar cambios al modificar el código hay que repetir los escenarios con los JAR nuevos.
+
+Para comprobar una copia del ZIP original de 1.0.23 sin extraerla ni instalar nada, pasa su ruta mediante `--bundle`. El verificador usa el tamaño y el SHA-256 de la distribución y de cada uno de los seis JAR. Comprueba también la lista completa de archivos en `mods/`. Si has vuelto a generar o comprimir el archivo puede cambiar el hash de la distribución.
+
+```powershell
+python -B tools/perf/verify_results.py --bundle .\build\distributions\minecolonies-fabric-1.20.1-1.0.23-port-server-mods.zip
+```
+
+Para comprobar una instalación existente en modo de solo lectura, pasa `--mods` seguido de la ruta del directorio de mods. Puedes combinarlo con `--bundle`. Por ejemplo, desde `project/minecolonies` para una instalación local de pruebas,
+
+```powershell
+python -B tools/perf/verify_results.py --mods 'C:\Minecraft\Instancia de prueba\mods'
+```
+
+El control lee los identificadores de Fabric de los JAR de primer nivel aunque hayan cambiado de nombre. Requiere los cinco JAR del port y una sola de las dos compilaciones ensayadas de Fabric API, 0.92.2 del ZIP o 0.92.12 de Destiny. Compara versiones, tamaños y SHA-256 con los archivos de esta entrega. Un resultado distinto indica que los archivos difieren de los medidos. Puede haber otras compilaciones compatibles. Se muestran aparte otros identificadores repetidos. Se omiten los respaldos en subcarpetas, las dependencias anidadas dentro de otros JAR y los archivos `.disabled`. El control no resuelve las dependencias de los demás mods ni inicia Fabric.
 
 Cada fila representa una escena. Elige un lado, una medida y luego una fila para ver los valores de cada ejecución. Cuando hay grabaciones JFR o varias compilaciones, puedes limitar las mediciones en el selector de la derecha. La prueba de la colonia de Destiny muestra por defecto las ventanas sin JFR. El generador descarta las ventanas excluidas por el protocolo y detecta duplicados, parejas incompletas o recuentos de muestras desiguales. La variación se calcula dentro de cada pareja antes de resumir sus porcentajes.
