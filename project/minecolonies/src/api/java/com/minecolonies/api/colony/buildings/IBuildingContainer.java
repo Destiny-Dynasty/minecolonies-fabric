@@ -64,6 +64,12 @@ public interface IBuildingContainer extends ISchematicProvider, ICapabilityProvi
         return List.copyOf(getContainers());
     }
 
+    /** Whether the building currently owns the supplied inventory position, including its own hut. */
+    default boolean hasContainer(final BlockPos position)
+    {
+        return getContainerSnapshot().contains(position);
+    }
+
     /**
      * Register a blockState and position. We suppress this warning since this parameter will be used in child classes which override this method.
      *

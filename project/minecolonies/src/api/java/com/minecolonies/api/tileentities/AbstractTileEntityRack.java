@@ -1,7 +1,8 @@
 package com.minecolonies.api.tileentities;
 
-import com.minecolonies.api.colony.IColony;
-import com.minecolonies.api.colony.IColonyManager;
+import net.minecraft.server.level.ServerLevel;
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingWareHouse;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.crafting.ItemStorage;
@@ -19,7 +20,6 @@ import com.minecolonies.fabric.capability.ICapabilityProvider;
 import com.minecolonies.fabric.util.LazyOptional;
 import org.jetbrains.annotations.NotNull;
 
-import org.jetbrains.annotations.NotNull;
 import java.util.function.Predicate;
 
 import static com.minecolonies.api.util.constant.Constants.DEFAULT_SIZE;
@@ -129,28 +129,20 @@ public abstract class AbstractTileEntityRack extends BlockEntity implements Menu
      */
     public void updateWarehouseIfAvailable(final ItemStack stack)
     {
-        if (stack.isEmpty() || level == null || level.isClientSide || isRemoved()
-          || !inWarehouse && buildingPos.equals(BlockPos.ZERO) && !(this instanceof TileEntityColonyBuilding))
+        if (stack.isEmpty() || !(level instanceof ServerLevel server) || isRemoved()) return;
+        // Registration, rather than a possibly stale warehouse flag in saved NBT, determines the recipient.
+        final IBuilding building = this instanceof TileEntityColonyBuilding hut
+          ? hut.getBuilding() : ContainerUpdateHooks.of(server).ownerOfRack(server, worldPosition, buildingPos);
+        if (building == null) return;
+        if (building instanceof BuildingWareHouse)
         {
-            return;
-        }
-
-        final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, worldPosition);
-        if (colony == null) return;
-
-        if (inWarehouse)
-        {
-            colony.getRequestManager().onColonyUpdate(request ->
+            building.getColony().getRequestManager().onColonyUpdate(request ->
               request.getRequest() instanceof IDeliverable deliverable && deliverable.matches(stack));
         }
         else
         {
-            final IBuilding building = colony.getBuildingManager().getBuilding(buildingPos);
-            if (building != null)
-            {
-                building.overruleNextOpenRequestWithStack(stack);
-                building.markDirty();
-            }
+            building.overruleNextOpenRequestWithStack(stack);
+            building.markDirty();
         }
     }
 
@@ -224,11 +216,9 @@ public abstract class AbstractTileEntityRack extends BlockEntity implements Menu
      */
     public void setBuildingPos(final BlockPos pos)
     {
-        if (level != null && (buildingPos == null || !buildingPos.equals(pos)))
-        {
-            setChanged();
-        }
-        this.buildingPos = pos;
+        if (pos.equals(buildingPos)) return;
+        buildingPos = pos.immutable();
+        if (level != null && !level.isClientSide) setChanged();
     }
 
     /**

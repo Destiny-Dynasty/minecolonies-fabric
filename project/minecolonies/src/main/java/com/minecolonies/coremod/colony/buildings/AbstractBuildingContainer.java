@@ -163,6 +163,12 @@ public abstract class AbstractBuildingContainer extends AbstractSchematicProvide
     }
 
     @Override
+    public boolean hasContainer(final BlockPos position)
+    {
+        return position.equals(getPosition()) || containerList.contains(position);
+    }
+
+    @Override
     public List<BlockPos> getContainerSnapshot()
     {
         if (containerSnapshot == null || !getPosition().equals(containerSnapshot.get(containerSnapshot.size() - 1)))

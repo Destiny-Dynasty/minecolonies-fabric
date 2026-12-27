@@ -158,7 +158,10 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public void setInWarehouse(final Boolean isInWarehouse)
     {
-        this.inWarehouse = isInWarehouse;
+        final boolean next = Boolean.TRUE.equals(isInWarehouse);
+        if (next == inWarehouse) return;
+        inWarehouse = next;
+        if (level != null && !level.isClientSide) setChanged();
     }
 
     @Override
@@ -342,7 +345,8 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
             if (!current.isEmpty()) addToIndex(slot, current);
         }
         notifyContentsChanged(wasEmpty);
-        if (added > 0 && level != null && !level.isClientSide && (inWarehouse || !buildingPos.equals(BlockPos.ZERO) || this instanceof TileEntityColonyBuilding))
+        if (added > 0 && level instanceof ServerLevel server
+          && (this instanceof TileEntityColonyBuilding || ContainerUpdateHooks.of(server).isRegistered(worldPosition)))
         {
             // Report only the new items, once, even when vanilla merged a stack directly.
             updateWarehouseIfAvailable(current.copyWithCount(added));
@@ -467,7 +471,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         for (int i = 0; i < inventory.getSlots(); ++i)
         {
             final CompoundTag entry = i < contents.size() ? contents.getCompound(i) : null;
-            restoreSlot(inventory, i, entry == null || entry.contains(TAG_EMPTY) ? ItemStack.EMPTY : ItemStack.of(entry));
+            restoreSlot(inventory, i, entry == null || entry.isEmpty() || entry.contains(TAG_EMPTY) ? ItemStack.EMPTY : ItemStack.of(entry));
         }
         updateContent();
         this.inWarehouse = compound.getBoolean(TAG_IN_WAREHOUSE);
@@ -488,17 +492,11 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
         while (end > 0 && inventory.getStackInSlot(end - 1).isEmpty()) --end;
         for (int slot = 0; slot < end; ++slot)
         {
-            @NotNull final CompoundTag inventoryCompound = new CompoundTag();
+            // Empty compounds preserve slot indices and are understood by the previous reader.
             final ItemStack stack = inventory.getStackInSlot(slot);
-            if (stack.isEmpty())
-            {
-                inventoryCompound.putBoolean(TAG_EMPTY, true);
-            }
-            else
-            {
-                stack.save(inventoryCompound);
-            }
-            inventoryTagList.add(inventoryCompound);
+            final CompoundTag entry = new CompoundTag();
+            if (!stack.isEmpty()) stack.save(entry);
+            inventoryTagList.add(entry);
         }
         compound.put(TAG_INVENTORY, inventoryTagList);
         compound.putBoolean(TAG_IN_WAREHOUSE, inWarehouse);

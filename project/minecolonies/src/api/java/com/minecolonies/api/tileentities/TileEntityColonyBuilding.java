@@ -1,5 +1,7 @@
 package com.minecolonies.api.tileentities;
 
+import net.minecraft.server.level.ServerLevel;
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
 import net.minecraft.world.level.block.Rotation;
 import java.util.Objects;
 import com.ldtteam.structurize.blockentities.interfaces.IBlueprintDataProviderBE;
@@ -25,7 +27,6 @@ import com.minecolonies.api.util.WorldUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.resources.ResourceLocation;
@@ -76,6 +77,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
      * The colony id.
      */
     private int colonyId = 0;
+    private long nextClaimCheck = Long.MIN_VALUE;
 
     /**
      * The colony.
@@ -215,7 +217,8 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
      */
     private void updateColonyReferences()
     {
-        if (colony == null && getLevel() != null)
+        if (level == null || level.isClientSide || isRemoved()) return;
+        if (colony == null)
         {
             if (colonyId == 0)
             {
@@ -226,18 +229,17 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
                 colony = IColonyManager.getInstance().getColonyByWorld(colonyId, getLevel());
             }
 
-            // It's most probably previewed building, please don't spam it here.
-            if (colony == null && !getLevel().isClientSide)
+            if (colony != null && colonyId == 0)
             {
-                //log on the server
-                //Log.getLogger().info(String.format("TileEntityColonyBuilding at %s:[%d,%d,%d] had colony.",getWorld().getWorldInfo().getWorldName(), pos.getX(), pos.getY(), pos.getZ()));
+                colonyId = colony.getID();
+                setChanged();
             }
         }
 
         if (building == null && colony != null)
         {
             building = colony.getBuildingManager().getBuilding(getPosition());
-            if (building != null && (getLevel() == null || !getLevel().isClientSide))
+            if (building != null)
             {
                 registryName = building.getBuildingType().getRegistryName();
                 building.setTileEntity(this);
@@ -301,7 +303,11 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public void setColony(final IColony c)
     {
-        if (colony != c) invalidateContainers();
+        if (colony != c)
+        {
+            invalidateContainers();
+            building = null;
+        }
         colony = c;
         colonyId = c.getID();
         setChanged();
@@ -334,13 +340,6 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     public void handleUpdateTag(final CompoundTag tag)
     {
         this.load(tag);
-    }
-
-    public void onDataPacket(final Connection net, final ClientboundBlockEntityDataPacket packet)
-    {
-        final CompoundTag compound = packet.getTag();
-        colonyId = compound.getInt(TAG_COLONY);
-        super.onDataPacket(net, packet);
     }
 
     public void onLoad()
@@ -409,7 +408,15 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
                                        : getSchematicName();
         if (compound.contains(TAG_COLONY))
         {
-            colonyId = compound.getInt(TAG_COLONY);
+            final int id = compound.getInt(TAG_COLONY);
+            if (id != colonyId)
+            {
+                invalidateContainers();
+                colony = null;
+                building = null;
+                nextClaimCheck = Long.MIN_VALUE;
+                colonyId = id;
+            }
         }
         mirror = compound.getBoolean(TAG_MIRROR);
 
@@ -500,18 +507,16 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     public void tick()
     {
         if (incompleteInventory) invalidateContainers();
-        if (!getLevel().isClientSide && colonyId == 0)
-        {
-            final IColony tempColony = IColonyManager.getInstance().getColonyByPosFromWorld(getLevel(), this.getPosition());
-            if (tempColony != null)
-            {
-                colonyId = tempColony.getID();
-            }
-        }
-
-        if (!getLevel().isClientSide && colonyId != 0 && colony == null)
+        // Unclaimed huts can stay in loaded chunks indefinitely. Placement, registration and
+        // explicit queries still resolve immediately, so only the idle retry needs a delay.
+        if (colony == null && level != null && !level.isClientSide && level.getGameTime() >= nextClaimCheck)
         {
             updateColonyReferences();
+            if (colony == null)
+            {
+                final long now = level.getGameTime();
+                nextClaimCheck = now + 20 - Math.floorMod(now + worldPosition.hashCode(), 20);
+            }
         }
 
         final Future<Blueprint> request = pendingBlueprintFuture;
@@ -549,7 +554,8 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     public boolean hasAccessPermission(final Player player)
     {
         // TODO This is called every tick the GUI is open. Is that bad?
-        return building == null || building.getColony().getPermissions().hasPermission(player, Action.ACCESS_HUTS);
+        final IBuilding current = getBuilding();
+        return current == null || current.getColony().getPermissions().hasPermission(player, Action.ACCESS_HUTS);
     }
 
     /**
@@ -661,20 +667,23 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
         if (world == null) return LazyOptional.empty();
         final List<BlockPos> positions = building.getContainerSnapshot();
         final List<IItemHandlerModifiable> handlers = new ArrayList<>(positions.size());
-        boolean incomplete = world.isClientSide;
+        // Reprobe uncached client/unregistered views. A missing server-side container has a
+        // lifecycle subscription, so no new combined handler is needed until it appears.
+        final ContainerUpdateHooks lifecycle = world instanceof ServerLevel server ? ContainerUpdateHooks.of(server) : null;
+        boolean incomplete = lifecycle == null;
         for (final BlockPos pos : positions)
         {
             if (pos.equals(worldPosition)) continue;
             if (!WorldUtil.isBlockLoaded(world, pos))
             {
-                incomplete = true;
+                if (!incomplete && !lifecycle.tracks(building, pos)) incomplete = true;
                 continue;
             }
 
             final BlockEntity te = world.getBlockEntity(pos);
             if (te == null || te.isRemoved())
             {
-                incomplete = true;
+                if (!incomplete && !lifecycle.tracks(building, pos)) incomplete = true;
                 continue;
             }
             if (te instanceof AbstractTileEntityRack rack)

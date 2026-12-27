@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.inventory;
 
+import org.jetbrains.annotations.Nullable;
 import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerBlockEntityEvents;
 import com.minecolonies.coremod.colony.buildings.modules.WarehouseModule;
@@ -121,6 +122,41 @@ public final class ContainerUpdateHooks
     }
 
     /** A warehouse upgrade may have occurred while this rack was unloaded. Runs on its block tick. */
+    /** Registered huts get load/unload and replacement notifications even for a currently missing inventory. */
+    public boolean tracks(final IBuilding building, final BlockPos pos)
+    {
+        final List<Owner> registered = owners.get(pos.asLong());
+        if (registered == null) return false;
+        for (final Owner owner : registered)
+        {
+            if (owner.colonyId() == building.getColony().getID() && owner.building().equals(building.getID())) return true;
+        }
+        return false;
+    }
+
+    /** Also covers a registered rack at the edge of the claimed area or with an old saved position. */
+    @Nullable
+    public IBuilding ownerOfRack(final ServerLevel level, final BlockPos pos, final BlockPos preferred)
+    {
+        final List<Owner> registered = owners.get(pos.asLong());
+        if (registered == null) return null;
+        IBuilding fallback = null;
+        for (final Owner owner : registered)
+        {
+            final IColony colony = IColonyManager.getInstance().getColonyByWorld(owner.colonyId(), level);
+            final IBuilding building = colony == null ? null : colony.getBuildingManager().getBuilding(owner.building());
+            if (building == null || !building.hasContainer(pos)) continue;
+            if (owner.building().equals(preferred)) return building;
+            if (fallback == null) fallback = building;
+        }
+        return fallback;
+    }
+
+    public boolean isRegistered(final BlockPos pos)
+    {
+        return owners.containsKey(pos.asLong());
+    }
+
     public void applyRackUpgrade(final ServerLevel level, final TileEntityRack rack)
     {
         final BlockPos pos = rack.getBlockPos();
@@ -130,8 +166,9 @@ public final class ContainerUpdateHooks
         {
             final IColony colony = IColonyManager.getInstance().getColonyByWorld(owner.colonyId(), level);
             if (colony != null && colony.getBuildingManager().getBuilding(owner.building()) instanceof BuildingWareHouse warehouse
-              && warehouse.getContainerSnapshot().contains(pos))
+              && warehouse.hasContainer(pos))
             {
+                rack.setBuildingPos(warehouse.getID());
                 rack.setInWarehouse(true);
                 rack.expandTo(warehouse.getFirstModuleOccurance(WarehouseModule.class).getStorageUpgrade());
             }
@@ -162,7 +199,7 @@ public final class ContainerUpdateHooks
                 final IColony colony = IColonyManager.getInstance().getColonyByWorld(owner.colonyId(), level);
                 if (colony == null) continue;
                 final IBuilding building = colony.getBuildingManager().getBuilding(owner.building());
-                if (building == null || !building.getContainerSnapshot().contains(pos)) continue;
+                if (building == null || !building.hasContainer(pos)) continue;
                 notifyBuilding(colony, building, inventory);
             }
         }
