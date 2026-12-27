@@ -20,6 +20,7 @@
       "com.minecolonies.fabric.gametest.MineColoniesPathStartGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesConfigurationGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesFloristGameTests",
+      "com.minecolonies.fabric.gametest.MineColoniesWorkerGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesCombatGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesLogisticsGameTests",
       "com.minecolonies.fabric.gametest.MineColoniesStructureGameTests",
