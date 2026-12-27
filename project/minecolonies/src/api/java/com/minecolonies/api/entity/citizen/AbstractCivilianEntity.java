@@ -10,7 +10,6 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.npc.Npc;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -97,19 +96,8 @@ public abstract class AbstractCivilianEntity extends AbstractFastMinecoloniesEnt
     @Override
     public boolean checkBedExists()
     {
-        if (tickCount % 5 == randomVariance % 5)
-        {
-            return true;
-        }
-
-        if (getSleepingPos().isPresent())
-        {
-            final BlockPos pos = getSleepingPos().get();
-            final BlockState state = level().getBlockState(getSleepingPos().get());
-            return com.minecolonies.fabric.compat.FabricVanillaCompat.isBed(state, level(), pos, this);
-        }
-
-        return false;
+        final BlockPos pos = getSleepingPos().orElse(null);
+        return pos != null && com.minecolonies.fabric.compat.FabricVanillaCompat.isBed(level().getBlockState(pos), level(), pos, this);
     }
 
     @Override

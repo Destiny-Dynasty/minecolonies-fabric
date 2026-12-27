@@ -1,5 +1,12 @@
 package com.minecolonies.api.entity;
 
+import net.minecraft.world.level.chunk.LevelChunk;
+import java.util.function.Predicate;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
 import com.minecolonies.api.entity.pathfinding.IStuckHandlerEntity;
 import com.minecolonies.api.util.EntityUtils;
 import com.minecolonies.api.util.LookHandler;
@@ -45,10 +52,9 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
      */
     private boolean onFire = false;
 
-    /**
-     * Entity push cache.
-     */
-    private List<Entity> entityPushCache = new ArrayList<>();
+    private static final EntityTypeTest<Entity, Entity> ALL_ENTITIES = EntityTypeTest.forClass(Entity.class);
+    private static final Predicate<Entity> PUSHABLE = EntityUtils.pushableBy();
+    private final List<Entity> entityPushCache = new ArrayList<>();
 
     /**
      * Create a new instance.
@@ -131,22 +137,86 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
     @Override
     public void pushEntities()
     {
-        if (this.level().isClientSide())
+        final AABB box = getBoundingBox();
+        if (level().isClientSide)
         {
-            this.level().getEntities(EntityTypeTest.forClass(Player.class), this.getBoundingBox(), EntityUtils.pushableBy()).forEach(this::doPush);
+            final List<? extends Player> players = level().players();
+            for (int i = 0; i < players.size(); i++)
+            {
+                final Player player = players.get(i);
+                if (player.isLocalPlayer() && !player.isRemoved() && box.intersects(player.getBoundingBox()) && PUSHABLE.test(player))
+                {
+                    doPush(player);
+                    return;
+                }
+            }
+            return;
         }
-        else
+
+        if (tickCount % 10 == randomVariance % 10)
         {
-            if (this.tickCount % 10 == randomVariance % 10)
+            entityPushCache.clear();
+            level().getEntities(ALL_ENTITIES, box, PUSHABLE, entityPushCache);
+        }
+
+        // A neighbor may have moved, died or changed worlds since the last broad-phase query.
+        // Some push handlers also transmit disease or interact with inventories.
+        for (int i = 0; i < entityPushCache.size(); ++i)
+        {
+            final Entity other = entityPushCache.get(i);
+            if (other != this && !other.isRemoved() && other.level() == level() && box.intersects(other.getBoundingBox()) && PUSHABLE.test(other))
             {
-                entityPushCache.clear();
-                entityPushCache = this.level().getEntities(this, this.getBoundingBox(), EntityUtils.pushableBy());
-            }
-            for (Entity entity : entityPushCache)
-            {
-                this.doPush(entity);
+                doPush(other);
             }
         }
+    }
+
+    /**
+     * Gravity repeatedly tests a stationary mob against the same floor. Re-read the actual
+     * block on each check so breaking a floor takes effect immediately. Edges, partial shapes,
+     * context-sensitive blocks and moving entities keep the normal collision solver.
+     */
+    private boolean standingOnFullBlock()
+    {
+        final BlockPos floor = mainSupportingBlockPos.orElse(null);
+        if (floor == null || getBoundingBox().minY != floor.getY() + 1.0
+              || getX() <= floor.getX() || getX() >= floor.getX() + 1.0
+              || getZ() <= floor.getZ() || getZ() >= floor.getZ() + 1.0)
+        {
+            return false;
+        }
+        final BlockState state = level().getBlockState(floor);
+        return !state.getBlock().hasDynamicShape() && state.getCollisionShape(level(), floor) == Shapes.block();
+    }
+
+    @Override
+    protected Vec3 collide(final Vec3 motion)
+    {
+        if (motion.x == 0.0 && motion.z == 0.0 && motion.y < 0.0 && onGround() && standingOnFullBlock())
+        {
+            return Vec3.ZERO;
+        }
+        return super.collide(motion);
+    }
+
+    @Override
+    protected void checkSupportingBlock(final boolean grounded, @Nullable final Vec3 movement)
+    {
+        // The full cube below the center is still the nearest support. Keep the existing
+        // Optional and block position. Vanilla clears both flags when leaving the ground.
+        if (grounded && standingOnFullBlock()) return;
+        super.checkSupportingBlock(grounded, movement);
+    }
+
+    @Override
+    protected BlockPos getOnPos(final float offset)
+    {
+        final BlockPos floor = mainSupportingBlockPos.orElse(null);
+        if (floor != null && (offset <= 1.0E-5F || floor.getY() == Mth.floor(getY() - offset)))
+        {
+            return floor;
+        }
+        return super.getOnPos(offset);
     }
 
     /**
@@ -176,12 +246,40 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
     @Override
     protected boolean updateInWaterStateAndDoFluidPushing()
     {
-        if (tickCount % 10 == randomVariance % 10)
+        // A dry bounding box needs no current calculation. Active fluids, transitions
+        // out of a fluid, and chunk boundaries always use the full vanilla update.
+        if (!isInFluid && !wasTouchingWater && hasDryBounds())
         {
-            isInFluid = super.updateInWaterStateAndDoFluidPushing();
+            return false;
         }
-
+        isInFluid = super.updateInWaterStateAndDoFluidPushing();
         return isInFluid;
+    }
+
+    private boolean hasDryBounds()
+    {
+        // Match Entity.updateFluidHeightAndDoFluidPushing's inset without allocating a new box.
+        final AABB box = getBoundingBox();
+        final int minX = Mth.floor(box.minX + 0.001);
+        final int maxX = Mth.ceil(box.maxX - 0.001);
+        final int minZ = Mth.floor(box.minZ + 0.001);
+        final int maxZ = Mth.ceil(box.maxZ - 0.001);
+        if ((minX >> 4) != ((maxX - 1) >> 4) || (minZ >> 4) != ((maxZ - 1) >> 4)) return false;
+        final LevelChunk chunk = level().getChunkSource().getChunkNow(minX >> 4, minZ >> 4);
+        if (chunk == null) return false;
+        final int minY = Mth.floor(box.minY + 0.001);
+        final int maxY = Mth.ceil(box.maxY - 0.001);
+        for (int x = minX; x < maxX; ++x)
+        {
+            for (int z = minZ; z < maxZ; ++z)
+            {
+                for (int y = minY; y < maxY; ++y)
+                {
+                    if (!chunk.getFluidState(x, y, z).isEmpty()) return false;
+                }
+            }
+        }
+        return true;
     }
 
     @Override
@@ -221,7 +319,7 @@ public abstract class AbstractFastMinecoloniesEntity extends PathfinderMob imple
     public boolean isInWaterRainOrBubble()
     {
         // Used to extinguish fire, only check if on fire
-        if (getRemainingFireTicks() > 0 || level().isClientSide)
+        if (isInWater() || getRemainingFireTicks() > 0 || level().isClientSide)
         {
             return super.isInWaterRainOrBubble();
         }

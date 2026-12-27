@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.entity.Entity;
 import com.ldtteam.structurize.storage.StructurePacks;
 import com.minecolonies.api.blocks.ModBlocks;
 import com.minecolonies.api.colony.ICitizenData;
@@ -42,6 +45,84 @@ import java.util.List;
 
 public final class MineColoniesCombatGameTests implements FabricGameTest
 {
+    private static final class ContactCitizen extends EntityCitizen
+    {
+        int pushes;
+
+        ContactCitizen(final ServerLevel level)
+        {
+            super(ModEntities.CITIZEN, level);
+        }
+
+        @Override
+        protected void doPush(final Entity other)
+        {
+            ++pushes;
+        }
+
+        boolean inFluid()
+        {
+            return updateInWaterStateAndDoFluidPushing();
+        }
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
+    public void floorChangesInvalidateRestingSupport(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final ContactCitizen mob = new ContactCitizen(level);
+        final BlockPos floor = helper.absolutePos(new BlockPos(2, 2, 2));
+        final Vec3 at = Vec3.atBottomCenterOf(floor.above());
+        level.setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
+        mob.setPos(at);
+        mob.setOnGround(true);
+        final Vec3 gravity = new Vec3(0, -0.0784, 0);
+        for (int i = 0; i < 4; ++i) mob.move(MoverType.SELF, gravity);
+        helper.assertTrue(mob.isSupportedBy(floor) && mob.onGround() && mob.getY() == at.y, "Lost stationary support");
+        level.setBlockAndUpdate(floor, Blocks.STONE_SLAB.defaultBlockState());
+        mob.move(MoverType.SELF, new Vec3(0, -0.8, 0));
+        helper.assertTrue(mob.isSupportedBy(floor) && mob.getY() == at.y - 0.5, "Ignored a replacement slab");
+        level.setBlockAndUpdate(floor, Blocks.AIR.defaultBlockState());
+        mob.move(MoverType.SELF, gravity);
+        helper.assertTrue(!mob.onGround() && mob.getY() < at.y - 0.5 && !mob.isSupportedBy(floor), "Floated over a removed floor");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
+    public void waterAtRestIsDetectedAndClearedImmediately(final GameTestHelper helper)
+    {
+        final ServerLevel level = helper.getLevel();
+        final ContactCitizen mob = new ContactCitizen(level);
+        final BlockPos feet = helper.absolutePos(new BlockPos(2, 2, 2));
+        mob.setPos(Vec3.atBottomCenterOf(feet));
+        mob.tickCount = mob.randomVariance + 1;
+        helper.assertTrue(!mob.inFluid(), "Started in water");
+        level.setBlockAndUpdate(feet, Blocks.WATER.defaultBlockState());
+        helper.assertTrue(mob.inFluid() && mob.isInWater() && mob.isInWaterRainOrBubble(), "Missed water between periodic updates");
+        level.setBlockAndUpdate(feet, Blocks.AIR.defaultBlockState());
+        helper.assertTrue(!mob.inFluid() && !mob.isInWater(), "Water flag persisted on dry ground");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_movement")
+    public void staleCollisionCandidatesCannotPushAtADistance(final GameTestHelper helper)
+    {
+        final ContactCitizen mob = new ContactCitizen(helper.getLevel());
+        final Zombie target = helper.spawn(EntityType.ZOMBIE, new BlockPos(2, 2, 2));
+        mob.setPos(target.position());
+        mob.tickCount = mob.randomVariance;
+        mob.pushEntities();
+        helper.assertTrue(mob.pushes == 1, "Missing initial collision or included self");
+        ++mob.tickCount;
+        target.setPos(mob.position().add(2.0, 0, 0));
+        mob.pushEntities();
+        target.setPos(mob.position());
+        target.discard();
+        mob.pushEntities();
+        helper.assertTrue(mob.pushes == 1, "Pushed a distant or removed entity");
+        helper.succeed();
+    }
+
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_roster")
     public void rosterSnapshotsFollowAdmissionsAndReusedIds(final GameTestHelper helper)
     {

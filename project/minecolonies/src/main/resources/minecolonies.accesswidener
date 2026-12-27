@@ -14,3 +14,5 @@ accessible field net/minecraft/world/level/BaseSpawner nextSpawnData Lnet/minecr
 accessible field net/minecraft/server/level/DistanceManager tickets Lit/unimi/dsi/fastutil/longs/Long2ObjectOpenHashMap;
 accessible field net/minecraft/server/level/ServerLevel navigatingMobs Ljava/util/Set;
 accessible method net/minecraft/world/level/block/entity/BeehiveBlockEntity releaseAllOccupants (Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/entity/BeehiveBlockEntity$BeeReleaseStatus;)Ljava/util/List;
+# Let MineColonies mobs specialize vertical collision without a hook on every vanilla entity.
+extendable method net/minecraft/world/entity/Entity collide (Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;
