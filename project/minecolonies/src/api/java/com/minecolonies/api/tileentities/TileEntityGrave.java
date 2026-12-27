@@ -3,32 +3,23 @@ package com.minecolonies.api.tileentities;
 import com.minecolonies.api.blocks.AbstractBlockMinecoloniesGrave;
 import com.minecolonies.api.blocks.types.GraveType;
 import com.minecolonies.api.colony.GraveData;
-import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.inventory.container.ContainerGrave;
 import com.minecolonies.api.util.InventoryUtils;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.WorldUtil;
-import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
 import net.minecraft.network.Connection;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.network.chat.Component;
-import com.minecolonies.fabric.inventory.ItemStackHandler;
 import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
-import java.util.HashMap;
-import java.util.Map;
 
 import static com.minecolonies.api.util.constant.Constants.*;
 import static com.minecolonies.api.util.constant.NbtTagConstants.*;
@@ -38,14 +29,6 @@ import static com.minecolonies.api.util.constant.NbtTagConstants.*;
  */
 public class TileEntityGrave extends AbstractTileEntityGrave
 {
-    /**
-     * The content of the chest.
-     */
-    private final Map<ItemStorage, Integer> content = new HashMap<>();
-
-    /**
-     * NBTTag to store grave data.
-     */
     private static final String TAG_GRAVE_DATA = "gravedata";
 
     public TileEntityGrave(final BlockEntityType<? extends TileEntityGrave> type, final BlockPos pos, final BlockState state)
@@ -56,57 +39,6 @@ public class TileEntityGrave extends AbstractTileEntityGrave
     public TileEntityGrave(final BlockPos pos, final BlockState state)
     {
         super(MinecoloniesTileEntities.GRAVE.get(), pos, state);
-    }
-
-    /**
-     * Gets the content of the gave
-     *
-     * @return the map of content.
-     */
-    public Map<ItemStorage, Integer> getAllContent()
-    {
-        return content;
-    }
-
-    @Override
-    public void updateItemStorage()
-    {
-        if (level != null && !level.isClientSide)
-        {
-            final boolean empty = content.isEmpty();
-            updateContent();
-
-            if ((empty && !content.isEmpty()) || !empty && content.isEmpty())
-            {
-                updateBlockState();
-            }
-            setChanged();
-        }
-    }
-
-    /**
-     * Just do the content update.
-     */
-    private void updateContent()
-    {
-        content.clear();
-        for (int slot = 0; slot < inventory.getSlots(); slot++)
-        {
-            final ItemStack stack = inventory.getStackInSlot(slot);
-
-            if (ItemStackUtils.isEmpty(stack))
-            {
-                continue;
-            }
-
-            final ItemStorage storage = new ItemStorage(stack.copy());
-            int amount = ItemStackUtils.getSize(stack);
-            if (content.containsKey(storage))
-            {
-                amount += content.remove(storage);
-            }
-            content.put(storage, amount);
-        }
     }
 
     @Override
@@ -120,19 +52,6 @@ public class TileEntityGrave extends AbstractTileEntityGrave
                 level.setBlockAndUpdate(worldPosition, state);
             }
         }
-    }
-
-    @Override
-    public ItemStackHandler createInventory(final int slots)
-    {
-        return new RackInventory(slots);
-    }
-
-    @Override
-    public boolean isEmpty()
-    {
-        updateContent();
-        return content.isEmpty();
     }
 
     @Override
@@ -203,10 +122,7 @@ public class TileEntityGrave extends AbstractTileEntityGrave
     @Override
     public AbstractContainerMenu createMenu(final int id, @NotNull final Inventory inv, @NotNull final Player player)
     {
-        final FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
-        buffer.writeBlockPos(this.getBlockPos());
-
-        return new ContainerGrave(id, inv, buffer);
+        return new ContainerGrave(id, inv, this, 0);
     }
 
     @NotNull

@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.blocks;
 
+import com.minecolonies.fabric.inventory.ContainerUpdateHooks;
+import net.minecraft.world.level.chunk.LevelChunk;
 import com.ldtteam.domumornamentum.block.IMateriallyTexturedBlock;
 import com.ldtteam.domumornamentum.block.IMateriallyTexturedBlockComponent;
 import com.minecolonies.api.blocks.AbstractBlockMinecoloniesRack;
@@ -12,8 +14,6 @@ import com.minecolonies.api.tileentities.AbstractTileEntityRack;
 import com.minecolonies.api.tileentities.TileEntityRack;
 import com.minecolonies.api.util.InventoryUtils;
 import com.minecolonies.api.util.constant.Constants;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.*;
@@ -41,7 +41,6 @@ import org.jetbrains.annotations.NotNull;
 
 import org.jetbrains.annotations.Nullable;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
@@ -52,17 +51,6 @@ import net.minecraft.world.InteractionResult;
  */
 public class BlockMinecoloniesRack extends AbstractBlockMinecoloniesRack<BlockMinecoloniesRack>  implements IMateriallyTexturedBlock
 {
-    /**
-     * Normal translation we use.
-     */
-    private static final  Long2ObjectMap<Direction> BY_NORMAL      = Arrays.stream(Direction.values()).collect(Collectors.toMap((p_235679_) -> {
-        return (new BlockPos(p_235679_.getNormal())).asLong();
-    }, (p_235675_) -> {
-        return p_235675_;
-    }, (p_235670_, p_235671_) -> {
-        throw new IllegalArgumentException("Duplicate keys");
-    }, Long2ObjectOpenHashMap::new));
-
     /**
      * The hardness this block has.
      */
@@ -177,32 +165,21 @@ public class BlockMinecoloniesRack extends AbstractBlockMinecoloniesRack<BlockMi
       @NotNull final BlockPos pos1,
       @NotNull final BlockPos pos2)
     {
-        final BlockEntity bEntity1 = level.getBlockEntity(pos1);
-        final BlockEntity bEntity2 = level.getBlockEntity(pos2);
-
-        if (pos1.subtract(pos2).getY() != 0)
+        if (!dir.getAxis().isHorizontal()) return super.updateShape(state, dir, state2, level, pos1, pos2);
+        final boolean doubleRack = state.getValue(VARIANT).isDoubleVariant();
+        final boolean facingBack = state2.is(ModBlocks.blockRack) && state2.getValue(VARIANT).isDoubleVariant()
+          && state2.getValue(FACING) == dir.getOpposite();
+        if (doubleRack && dir == state.getValue(FACING) && !facingBack && level.getBlockEntity(pos1) instanceof TileEntityRack rack)
         {
-            return super.updateShape(state, dir, state2, level, pos1, pos2);
+            return state.setValue(VARIANT, rack.isEmpty() ? RackType.DEFAULT : RackType.FULL);
         }
-
-        // Is this a double chest and our connection is being removed.
-        if (bEntity1 instanceof TileEntityRack)
+        if (!doubleRack && facingBack && level.getBlockEntity(pos1) instanceof TileEntityRack rack
+          && level.getBlockEntity(pos2) instanceof TileEntityRack other)
         {
-            if (bEntity2 == null && state.getValue(VARIANT).isDoubleVariant() && pos1.relative(state.getValue(FACING)).equals(pos2))
-            {
-                // Reset to single
-                return state.setValue(VARIANT, ((TileEntityRack) bEntity1).isEmpty() ? RackType.DEFAULT : RackType.FULL);
-            }
-            // If its not a double variant and the new neighbor is neither, then connect.
-            else if (bEntity2 instanceof TileEntityRack && !state.getValue(VARIANT).isDoubleVariant() && state2.hasProperty(VARIANT) && state2.getValue(VARIANT).isDoubleVariant() && state2.getValue(FACING).equals(BY_NORMAL.get(((pos2.subtract(pos1)).asLong())).getOpposite()))
-            {
-                // An owner placed after its hidden half must not create a second
-                // visible owner. Blueprint placement can encounter either half first.
-                final RackType variant = state2.getValue(VARIANT) == RackType.EMPTYAIR
-                  ? (((TileEntityRack) bEntity1).isEmpty() && ((TileEntityRack) bEntity2).isEmpty() ? RackType.DEFAULTDOUBLE : RackType.FULLDOUBLE)
-                  : RackType.EMPTYAIR;
-                return state.setValue(VARIANT, variant).setValue(FACING, BY_NORMAL.get(pos2.subtract(pos1).asLong()));
-            }
+            final RackType variant = state2.getValue(VARIANT) == RackType.EMPTYAIR
+              ? (rack.isEmpty() && other.isEmpty() ? RackType.DEFAULTDOUBLE : RackType.FULLDOUBLE)
+              : RackType.EMPTYAIR;
+            return state.setValue(VARIANT, variant).setValue(FACING, dir);
         }
         return super.updateShape(state, dir, state2, level, pos1, pos2);
     }
@@ -220,7 +197,35 @@ public class BlockMinecoloniesRack extends AbstractBlockMinecoloniesRack<BlockMi
     @Override
     public void tick(final BlockState state, final ServerLevel level, final BlockPos pos, final RandomSource random)
     {
-        normalizeDoubleRack(level, pos);
+        if (level.getBlockEntity(pos) instanceof TileEntityRack rack)
+        {
+            ContainerUpdateHooks.of(level).applyRackUpgrade(level, rack);
+            if (state.getValue(VARIANT).isDoubleVariant()) normalizeDoubleRack(level, pos);
+        }
+    }
+
+    /**
+     * Visit the two existing maps without constructing a union of their keys. Pending NBT has no
+     * block entity instance yet. Inspect only its block state and leave unpacking to the block tick.
+     */
+    public static void scheduleLoadedRacks(final ServerLevel level, final LevelChunk chunk)
+    {
+        if (!chunk.getBlockEntities().isEmpty())
+        {
+            for (final BlockEntity entity : chunk.getBlockEntities().values())
+            {
+                if (entity instanceof TileEntityRack && !entity.isRemoved() && entity.getBlockState().getBlock() instanceof BlockMinecoloniesRack block)
+                    level.scheduleTick(entity.getBlockPos(), block, 1);
+            }
+        }
+        if (!chunk.pendingBlockEntities.isEmpty())
+        {
+            for (final BlockPos pos : chunk.pendingBlockEntities.keySet())
+            {
+                if (chunk.getBlockState(pos).getBlock() instanceof BlockMinecoloniesRack block)
+                    level.scheduleTick(pos, block, 1);
+            }
+        }
     }
 
     /**
@@ -246,15 +251,17 @@ public class BlockMinecoloniesRack extends AbstractBlockMinecoloniesRack<BlockMi
         if (otherState.getBlock() != ModBlocks.blockRack
               || !otherState.getValue(VARIANT).isDoubleVariant()
               || otherState.getValue(FACING) != state.getValue(FACING).getOpposite()
-              || (state.getValue(VARIANT) == RackType.EMPTYAIR) != (otherState.getValue(VARIANT) == RackType.EMPTYAIR)
               || !(level.getBlockEntity(pos) instanceof TileEntityRack rack)
               || !(level.getBlockEntity(otherPos) instanceof TileEntityRack otherRack))
         {
             return;
         }
 
-        final boolean ownerHere = pos.compareTo(otherPos) < 0;
+        final boolean hidden = state.getValue(VARIANT) == RackType.EMPTYAIR;
+        final boolean otherHidden = otherState.getValue(VARIANT) == RackType.EMPTYAIR;
+        final boolean ownerHere = hidden == otherHidden ? pos.compareTo(otherPos) < 0 : !hidden;
         final RackType ownerVariant = rack.isEmpty() && otherRack.isEmpty() ? RackType.DEFAULTDOUBLE : RackType.FULLDOUBLE;
+        if (hidden != otherHidden && (ownerHere ? state : otherState).getValue(VARIANT) == ownerVariant) return;
         level.setBlockAndUpdate(pos, state.setValue(VARIANT, ownerHere ? ownerVariant : RackType.EMPTYAIR));
         level.setBlockAndUpdate(otherPos, otherState.setValue(VARIANT, ownerHere ? RackType.EMPTYAIR : ownerVariant));
         rack.invalidateCap();
@@ -291,9 +298,18 @@ public class BlockMinecoloniesRack extends AbstractBlockMinecoloniesRack<BlockMi
             final TileEntityRack rack = (TileEntityRack) tileEntity;
             if (!worldIn.isClientSide)
             {
-                NetworkHooks.openScreen((ServerPlayer) player,
-                  rack,
-                  buf -> buf.writeBlockPos(rack.getBlockPos()).writeBlockPos(rack.getOtherChest() == null ? BlockPos.ZERO : rack.getOtherChest().getBlockPos()));
+                final AbstractTileEntityRack other = rack.getOtherChest();
+                int size = rack.getInventory().getSlots();
+                if (other != null)
+                {
+                    final IColony adjacent = IColonyManager.getInstance().getColonyByPosFromWorld(worldIn, other.getBlockPos());
+                    if (adjacent != null && adjacent != colony && !adjacent.getPermissions().hasPermission(player, Action.ACCESS_HUTS))
+                        return InteractionResult.FAIL;
+                    size += other.getInventory().getSlots();
+                }
+                final int slots = size;
+                NetworkHooks.openScreen((ServerPlayer) player, rack,
+                  buf -> buf.writeBlockPos(pos).writeBlockPos(other == null ? BlockPos.ZERO : other.getBlockPos()).writeVarInt(slots));
             }
             return InteractionResult.SUCCESS;
         }

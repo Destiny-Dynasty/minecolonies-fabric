@@ -1,7 +1,5 @@
 package com.minecolonies.coremod.client.gui.containers;
 
-import com.minecolonies.api.blocks.AbstractBlockMinecoloniesRack;
-import com.minecolonies.api.blocks.types.RackType;
 import com.minecolonies.api.inventory.container.ContainerRack;
 import com.minecolonies.api.util.constant.Constants;
 import net.minecraft.client.gui.GuiGraphics;
@@ -11,8 +9,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.network.chat.Component;
 import com.minecolonies.fabric.dist.Dist;
 import com.minecolonies.fabric.dist.OnlyIn;
-import com.minecolonies.fabric.inventory.IItemHandler;
-import com.minecolonies.fabric.inventory.CombinedInvWrapper;
 import org.jetbrains.annotations.NotNull;
 
 import static com.minecolonies.api.util.constant.InventoryConstants.*;
@@ -55,10 +51,7 @@ public class WindowRack extends AbstractContainerScreen<ContainerRack>
      */
     private static final int TEXTURE_OFFSET = 126 * 2 - 17;
 
-    /**
-     * The upper chest inventory.
-     */
-    private final IItemHandler jointChestInventory;
+    private final ResourceLocation texture;
 
     /**
      * Used to calculate the window height.
@@ -68,24 +61,9 @@ public class WindowRack extends AbstractContainerScreen<ContainerRack>
     public WindowRack(final ContainerRack container, final Inventory playerInventory, final Component iTextComponent)
     {
         super(container, playerInventory, iTextComponent);
-        if (container.neighborRack != null)
-        {
-            if (container.rack.getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) != RackType.EMPTYAIR)
-            {
-                this.jointChestInventory = new CombinedInvWrapper(container.rack.getInventory(), container.neighborRack.getInventory());
-            }
-            else
-            {
-                this.jointChestInventory = new CombinedInvWrapper(container.neighborRack.getInventory(), container.rack.getInventory());
-            }
-        }
-        else
-        {
-            this.jointChestInventory = container.rack.getInventory();
-        }
-
-        final int size = jointChestInventory.getSlots();
+        final int size = container.getRackSlots();
         this.inventoryRows = size / INVENTORY_COLUMNS;
+        this.texture = getCorrectTextureForSlots(inventoryRows);
         final int rows = Math.min(this.inventoryRows, INVENTORY_BAR_SIZE);
         final int columns = this.inventoryRows <= INVENTORY_BAR_SIZE ? INVENTORY_COLUMNS : ((size / INVENTORY_BAR_SIZE) + 1);
 
@@ -102,8 +80,8 @@ public class WindowRack extends AbstractContainerScreen<ContainerRack>
     @Override
     protected void renderLabels(@NotNull final GuiGraphics stack, int mouseX, int mouseY)
     {
-        stack.drawString(this.font, this.title.getString(), 8, 6, 4210752, false);
-        stack.drawString(this.font, this.playerInventoryTitle.getString(), 8, (this.imageHeight - 94), 4210752, false);
+        stack.drawString(this.font, this.title, 8, 6, 4210752, false);
+        stack.drawString(this.font, this.playerInventoryTitle, 8, (this.imageHeight - 94), 4210752, false);
     }
 
     /**
@@ -112,18 +90,17 @@ public class WindowRack extends AbstractContainerScreen<ContainerRack>
     @Override
     protected void renderBg(@NotNull final GuiGraphics stack, final float partialTicks, final int mouseX, final int mouseY)
     {
-        final ResourceLocation loc = getCorrectTextureForSlots(inventoryRows);
 
         if (inventoryRows <= GOOD_SIZE)
         {
             final int rowsHeight = this.inventoryRows * PLAYER_INVENTORY_OFFSET_EACH + PLAYER_INVENTORY_OFFSET_EACH - 1;
-            stack.blit(loc, this.leftPos, this.topPos, 0, 0, this.imageWidth, rowsHeight, TEXTURE_SIZE, TEXTURE_SIZE);
-            stack.blit(loc, this.leftPos, this.topPos + rowsHeight, 0,
+            stack.blit(texture, this.leftPos, this.topPos, 0, 0, this.imageWidth, rowsHeight, TEXTURE_SIZE, TEXTURE_SIZE);
+            stack.blit(texture, this.leftPos, this.topPos + rowsHeight, 0,
               TEXTURE_OFFSET, this.imageWidth, TEXTURE_HEIGHT, TEXTURE_SIZE, TEXTURE_SIZE);
         }
         else
         {
-            stack.blit(loc, this.leftPos, this.topPos, 0, 0, this.imageWidth, this.imageHeight, TEXTURE_SIZE, TEXTURE_SIZE);
+            stack.blit(texture, this.leftPos, this.topPos, 0, 0, this.imageWidth, this.imageHeight, TEXTURE_SIZE, TEXTURE_SIZE);
         }
     }
 

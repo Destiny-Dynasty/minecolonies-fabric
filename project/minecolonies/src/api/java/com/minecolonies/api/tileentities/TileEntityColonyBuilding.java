@@ -181,6 +181,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     public TileEntityColonyBuilding(final BlockEntityType<? extends AbstractTileEntityColonyBuilding> type, final BlockPos pos, final BlockState state)
     {
         super(type, pos, state);
+        buildingPos = worldPosition;
     }
 
     /**
@@ -698,7 +699,7 @@ public class TileEntityColonyBuilding extends AbstractTileEntityColonyBuilding i
     @Override
     public AbstractContainerMenu createMenu(final int id, @NotNull final Inventory inv, @NotNull final Player player)
     {
-        return new ContainerBuildingInventory(id, inv, colonyId, getBlockPos());
+        return new ContainerBuildingInventory(id, inv, colonyId, this, 0);
     }
 
     /**

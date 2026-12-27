@@ -178,7 +178,7 @@ public class BlockMinecoloniesGrave extends AbstractBlockMinecoloniesGrave<Block
             {
                 NetworkHooks.openScreen((ServerPlayer) player,
                   grave,
-                  buf -> buf.writeBlockPos(grave.getBlockPos()));
+                  buf -> buf.writeBlockPos(grave.getBlockPos()).writeVarInt(grave.getInventory().getSlots()));
             }
             return InteractionResult.SUCCESS;
         }

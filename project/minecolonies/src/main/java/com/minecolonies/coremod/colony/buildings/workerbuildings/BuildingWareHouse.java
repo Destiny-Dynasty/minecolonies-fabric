@@ -1,5 +1,7 @@
 package com.minecolonies.coremod.colony.buildings.workerbuildings;
 
+import com.minecolonies.api.blocks.ModBlocks;
+import com.minecolonies.api.util.WorldUtil;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.ldtteam.blockui.views.BOWindow;
@@ -27,7 +29,6 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.jetbrains.annotations.NotNull;
 
-import static com.ldtteam.structurize.placement.handlers.placement.PlacementHandlers.handleTileEntityPlacement;
 
 /**
  * Class of the warehouse building.
@@ -47,7 +48,7 @@ public class BuildingWareHouse extends AbstractBuilding implements IWareHouse
     /**
      * Max storage upgrades.
      */
-    public static final int MAX_STORAGE_UPGRADE = 3;
+    public static final int MAX_STORAGE_UPGRADE = TileEntityRack.MAX_STORAGE_UPGRADE;
 
     /**
      * Instantiates a new warehouse building.
@@ -119,17 +120,10 @@ public class BuildingWareHouse extends AbstractBuilding implements IWareHouse
     @Override
     public void registerBlockPosition(@NotNull final Block block, @NotNull final BlockPos pos, @NotNull final Level world)
     {
-        if (block instanceof BlockMinecoloniesRack)
+        if (block instanceof BlockMinecoloniesRack && WorldUtil.isBlockLoaded(world, pos) && world.getBlockEntity(pos) instanceof TileEntityRack rack)
         {
-            final BlockEntity entity = world.getBlockEntity(pos);
-            if (entity instanceof TileEntityRack)
-            {
-                ((AbstractTileEntityRack) entity).setInWarehouse(true);
-                while (((TileEntityRack) entity).getUpgradeSize() < getFirstModuleOccurance(WarehouseModule.class).getStorageUpgrade())
-                {
-                    ((TileEntityRack) entity).upgradeRackSize();
-                }
-            }
+            rack.setInWarehouse(true);
+            rack.expandTo(getFirstModuleOccurance(WarehouseModule.class).getStorageUpgrade());
         }
         super.registerBlockPosition(block, pos, world);
     }
@@ -163,17 +157,16 @@ public class BuildingWareHouse extends AbstractBuilding implements IWareHouse
     @Override
     public void upgradeContainers(final Level world)
     {
-        if (getFirstModuleOccurance(WarehouseModule.class).getStorageUpgrade() < MAX_STORAGE_UPGRADE)
+        final WarehouseModule module = getFirstModuleOccurance(WarehouseModule.class);
+        if (module.getStorageUpgrade() >= MAX_STORAGE_UPGRADE) return;
+        module.incrementStorageUpgrade();
+        for (final BlockPos pos : getContainerSnapshot())
         {
-            for (final BlockPos pos : getContainerSnapshot())
+            if (WorldUtil.isBlockLoaded(world, pos) && world.getBlockEntity(pos) instanceof TileEntityRack rack
+              && rack.getBlockState().is(ModBlocks.blockRack))
             {
-                final BlockEntity entity = world.getBlockEntity(pos);
-                if (entity instanceof TileEntityRack && !(entity instanceof TileEntityColonyBuilding))
-                {
-                    ((AbstractTileEntityRack) entity).upgradeRackSize();
-                }
+                rack.expandTo(module.getStorageUpgrade());
             }
-            getFirstModuleOccurance(WarehouseModule.class).incrementStorageUpgrade();
         }
         markDirty();
     }

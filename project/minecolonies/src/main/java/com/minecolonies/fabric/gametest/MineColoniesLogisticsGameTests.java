@@ -1,5 +1,14 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import com.minecolonies.coremod.util.ChunkDataHelper;
+import com.minecolonies.fabric.capability.ForgeCapabilities;
+import com.minecolonies.coremod.blocks.BlockMinecoloniesRack;
+import com.minecolonies.api.inventory.container.ContainerRack;
+import com.minecolonies.api.tileentities.TileEntityRack;
+import com.minecolonies.api.blocks.types.RackType;
+import com.minecolonies.api.blocks.AbstractBlockMinecoloniesRack;
+import com.minecolonies.api.blocks.ModBlocks;
 import net.minecraft.tags.ItemTags;
 import com.minecolonies.api.colony.requestsystem.requestable.crafting.PublicCrafting;
 import com.minecolonies.api.colony.requestsystem.requestable.StackList;
@@ -74,6 +83,112 @@ import java.util.Set;
 public final class MineColoniesLogisticsGameTests implements FabricGameTest
 {
     private static final String BATCH = "minecolonies_logistics";
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void rackTracksSlotChangesSimulationsAndLoadedStacks(final GameTestHelper helper)
+    {
+        final var level = helper.getLevel();
+        final BlockPos pos = helper.absolutePos(new BlockPos(2, 1, 2));
+        level.setBlockAndUpdate(pos, ModBlocks.blockRack.defaultBlockState());
+        final TileEntityRack rack = (TileEntityRack) level.getBlockEntity(pos);
+        final var inv = rack.getInventory();
+        final ItemStack first = new ItemStack(Items.TIPPED_ARROW, 16);
+        first.getOrCreateTag().putString("Potion", "minecraft:healing");
+        final ItemStack second = first.copy();
+        second.getOrCreateTag().putString("Potion", "minecraft:poison");
+        inv.setStackInSlot(0, first);
+        inv.setStackInSlot(5, second);
+        inv.setStackInSlot(10, first);
+        helper.assertTrue(inv.insertItem(0, first, true).isEmpty() && inv.extractItem(5, 16, true).getCount() == 16
+          && rack.getFreeSlots() == 24 && rack.getCount(first, false, false) == 32 && rack.getCount(second, false, false) == 16
+          && rack.getCount(first, true, true) == 48, "Simulation or compatibility key changed rack contents");
+        final CompoundTag saved = rack.saveWithFullMetadata();
+        inv.extractItem(0, 16, false);
+        inv.extractItem(10, 3, false);
+        inv.insertItem(5, second, false);
+        helper.assertTrue(rack.getFreeSlots() == 25 && rack.getCount(first, false, false) == 13 && rack.getCount(second, false, false) == 32,
+          "Partial transfer broke duplicate storage keys");
+        inv.getStackInSlot(10).getOrCreateTag().putString("Potion", "minecraft:poison");
+        inv.setStackInSlot(10, inv.getStackInSlot(10));
+        helper.assertTrue(rack.getAllContent().size() == 1 && rack.getCount(second, false, false) == 45, "In-place NBT edits were lost");
+        rack.load(saved);
+        helper.assertTrue(inv == rack.getInventory() && rack.getFreeSlots() == 24 && rack.getCount(first, false, false) == 32
+          && rack.getCount(second, false, false) == 16, "Loaded rack or slot identity mismatch");
+        for (int slot = 0; slot < inv.getSlots(); ++slot) inv.extractItem(slot, 64, false);
+        helper.assertTrue(rack.getFreeSlots() == 27 && rack.isEmpty()
+          && rack.getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) == RackType.DEFAULT, "Empty rack retained contents");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = "minecolonies_double_rack", setupTicks = 4)
+    public void doubleRackRefreshesBothViewsAndRejectsStaleClicks(final GameTestHelper helper)
+    {
+        final var level = helper.getLevel();
+        final BlockPos pos = helper.absolutePos(new BlockPos(2, 1, 2));
+        final var player = helper.makeMockServerPlayerInLevel();
+        player.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 2.5);
+        final var colony = IColonyManager.getInstance().createColony(level, pos, player, "Rack menu", Constants.DEFAULT_STYLE);
+        ChunkDataHelper.staticClaimInRange(colony.getID(), true, pos, 1, level, true);
+        level.setBlockAndUpdate(pos, ModBlocks.blockRack.defaultBlockState());
+        level.setBlockAndUpdate(pos.east(), ModBlocks.blockRack.defaultBlockState()
+          .setValue(AbstractBlockMinecoloniesRack.FACING, Direction.WEST).setValue(AbstractBlockMinecoloniesRack.VARIANT, RackType.EMPTYAIR));
+        final TileEntityRack rack = (TileEntityRack) level.getBlockEntity(pos);
+        final TileEntityRack other = (TileEntityRack) level.getBlockEntity(pos.east());
+        helper.assertTrue(rack.getOtherChest() == other && other.getOtherChest() == rack, "Racks failed to join");
+        final var left = rack.getCapability(ForgeCapabilities.ITEM_HANDLER, null);
+        final var right = other.getCapability(ForgeCapabilities.ITEM_HANDLER, null);
+        helper.assertTrue(left.isPresent() && right.isPresent() && left.orElseThrow().getSlots() == 54
+          && right.orElseThrow().getSlots() == 54, "Double rack returned a single inventory");
+        final var inv = player.getInventory();
+        inv.clearContent();
+        final var menu = (ContainerRack) other.createMenu(1, inv, player);
+        rack.getInventory().setStackInSlot(0, new ItemStack(Items.STONE, 60));
+        inv.setItem(9, new ItemStack(Items.STONE, 12));
+        helper.assertTrue(menu.getRackSlots() == 54 && menu.stillValid(player) && menu.quickMoveStack(player, 54).getCount() == 12
+          && inv.getItem(9).isEmpty() && rack.getCount(new ItemStack(Items.STONE), false, false) == 72 && other.isEmpty()
+          && rack.getFreeSlots() == 25 && left.isPresent() && right.isPresent(), "Shift-click missed a direct merge or reordered rack halves");
+        for (int i = 0; i < 36; ++i) inv.setItem(i, new ItemStack(Items.DIRT, 64));
+        inv.setItem(0, new ItemStack(Items.STONE, 61));
+        helper.assertTrue(menu.quickMoveStack(player, 0).getCount() == 64 && inv.getItem(0).getCount() == 64
+          && rack.getInventory().getStackInSlot(0).getCount() == 61 && rack.getCount(new ItemStack(Items.STONE), false, false) == 69,
+          "Partial shift-click lost items");
+        other.expandTo(3);
+        helper.assertTrue(!left.isPresent() && !right.isPresent() && !menu.stillValid(player) && menu.quickMoveStack(player, 54).isEmpty(),
+          "An open menu or capability survived a rack resize");
+        final var resized = rack.getCapability(ForgeCapabilities.ITEM_HANDLER, null);
+        final var reopened = (ContainerRack) rack.createMenu(2, inv, player);
+        helper.assertTrue(resized.orElseThrow().getSlots() == 81 && reopened.getRackSlots() == 81 && reopened.stillValid(player),
+          "Expanded rack did not expose the new capacity");
+        level.removeBlock(pos.east(), false);
+        helper.assertTrue(!reopened.stillValid(player) && !resized.isPresent() && rack.getOtherChest() == null
+          && rack.getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) == RackType.FULL && rack.getFreeSlots() == 25,
+          "Removing one rack lost the other rack or left a stale view");
+        helper.succeed();
+    }
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void chunkScanSchedulesActiveAndPendingRacksWithoutUnpacking(final GameTestHelper helper)
+    {
+        final var level = helper.getLevel();
+        final BlockPos active = helper.absolutePos(new BlockPos(2, 1, 2));
+        final BlockPos pending = (active.getX() & 15) == 15 ? active.west() : active.east();
+        level.setBlockAndUpdate(active, ModBlocks.blockRack.defaultBlockState());
+        level.setBlockAndUpdate(pending, ModBlocks.blockRack.defaultBlockState());
+        final var chunk = level.getChunkAt(active);
+        final CompoundTag saved = level.getBlockEntity(pending).saveWithFullMetadata();
+        chunk.removeBlockEntity(pending);
+        chunk.setBlockEntityNbt(saved);
+        level.getBlockTicks().clearArea(BoundingBox.fromCorners(active, pending));
+        helper.assertTrue(!level.getBlockTicks().hasScheduledTick(active, ModBlocks.blockRack)
+          && !level.getBlockTicks().hasScheduledTick(pending, ModBlocks.blockRack), "Rack scan fixture already had ticks");
+        BlockMinecoloniesRack.scheduleLoadedRacks(level, chunk);
+        helper.assertTrue(level.getBlockTicks().hasScheduledTick(active, ModBlocks.blockRack)
+          && level.getBlockTicks().hasScheduledTick(pending, ModBlocks.blockRack)
+          && chunk.pendingBlockEntities.containsKey(pending) && !chunk.getBlockEntities().containsKey(pending),
+          "Chunk scan lost a rack or instantiated pending data");
+        helper.assertTrue(level.getBlockEntity(pending) instanceof TileEntityRack, "Scheduled rack could not be restored");
+        helper.succeed();
+    }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
     public void partialOrdersPreserveOptionsAndKeysAfterReload(final GameTestHelper helper)

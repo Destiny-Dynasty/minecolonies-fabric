@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.api.inventory.container.ContainerBuildingInventory;
 import net.minecraft.world.item.SuspiciousStewItem;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.entity.animal.Sheep;
@@ -10606,7 +10607,31 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(!channel.hasPendingMessage(communicationId),
               "OpenInventory envelope remained in the split-packet cache");
             owner.closeContainer();
-            helper.succeed();
+            // A delayed citizen packet may refer to another kind of entity.
+            final var cow = helper.spawn(EntityType.COW, new BlockPos(1, 1, 1));
+            dispatchServerMessage(channel, server, owner, messageId, communicationId + 1,
+              new OpenInventoryMessage(colony.getDimension(), colony.getID(), "stale", cow.getId()));
+            final BlockPos rackPos = townHall.east();
+            level.setBlockAndUpdate(rackPos, ModBlocks.blockRack.defaultBlockState());
+            dispatchServerMessage(channel, server, owner, messageId, communicationId + 2,
+              new OpenInventoryMessage(colony.getDimension(), colony.getID(), rackPos));
+            helper.runAfterDelay(2, () ->
+            {
+                helper.assertTrue(owner.containerMenu == owner.inventoryMenu, "Unregistered rack opened as a remote hut");
+                owner.setPos(townHall.getX() + 25.5, townHall.getY(), townHall.getZ() + 0.5);
+                dispatchServerMessage(channel, server, owner, messageId, communicationId + 3,
+                  new OpenInventoryMessage(colony.getDimension(), colony.getID(), townHall));
+                helper.runAfterDelay(2, () ->
+                {
+                    helper.assertTrue(owner.containerMenu instanceof ContainerBuildingInventory menu && menu.stillValid(owner)
+                      && menu.getRackSlots() == townHallHut.getInventory().getSlots(), "Registered remote hut inventory did not open");
+                    final var opened = owner.containerMenu;
+                    level.removeBlock(townHall, false);
+                    helper.assertTrue(!opened.stillValid(owner), "Removed hut retained an active menu");
+                    owner.closeContainer();
+                    helper.succeed();
+                });
+            });
         });
     }
 

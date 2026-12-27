@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.colony.buildings.modules;
 
+import com.minecolonies.api.tileentities.TileEntityRack;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IPersistentModule;
 import net.minecraft.nbt.CompoundTag;
@@ -32,7 +33,7 @@ public class WarehouseModule extends AbstractBuildingModule implements IPersiste
     @Override
     public void deserializeNBT(final CompoundTag compound)
     {
-        storageUpgrade = compound.getInt(TAG_STORAGE);
+        storageUpgrade = Math.max(0, Math.min(TileEntityRack.MAX_STORAGE_UPGRADE, compound.getInt(TAG_STORAGE)));
     }
 
     @Override

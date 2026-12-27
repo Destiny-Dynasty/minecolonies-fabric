@@ -229,13 +229,7 @@ public final class MineColoniesFabric implements ModInitializer
             MinecraftForge.EVENT_BUS.post(new ChunkEvent.Load(chunk, level));
             // Defer until block entities and adjacent loaded chunks are available.
             // This also repairs existing malformed racks after installing the update.
-            for (final net.minecraft.core.BlockPos pos : chunk.getBlockEntitiesPos())
-            {
-                if (chunk.getBlockState(pos).getBlock() instanceof BlockMinecoloniesRack rack)
-                {
-                    level.scheduleTick(pos, rack, 1);
-                }
-            }
+            BlockMinecoloniesRack.scheduleLoadedRacks(level, chunk);
         });
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) ->
             MinecraftForge.EVENT_BUS.post(new ChunkEvent.Unload(chunk, level)));

@@ -1,5 +1,8 @@
 package com.minecolonies.fabric.inventory;
 
+import com.minecolonies.coremod.colony.buildings.modules.WarehouseModule;
+import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingWareHouse;
+import com.minecolonies.api.tileentities.TileEntityRack;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -87,6 +90,24 @@ public final class ContainerUpdateHooks
             final long pos = entity.getBlockPos().asLong();
             if (level.getServer().isSameThread()) of(level).queue(pos);
             else level.getServer().execute(() -> of(level).queue(pos));
+        }
+    }
+
+    /** A warehouse upgrade may have occurred while this rack was unloaded. Runs on its block tick. */
+    public void applyRackUpgrade(final ServerLevel level, final TileEntityRack rack)
+    {
+        final BlockPos pos = rack.getBlockPos();
+        final List<Owner> registered = owners.get(pos.asLong());
+        if (registered == null) return;
+        for (final Owner owner : registered)
+        {
+            final IColony colony = IColonyManager.getInstance().getColonyByWorld(owner.colonyId(), level);
+            if (colony != null && colony.getBuildingManager().getBuilding(owner.building()) instanceof BuildingWareHouse warehouse
+              && warehouse.getContainerSnapshot().contains(pos))
+            {
+                rack.setInWarehouse(true);
+                rack.expandTo(warehouse.getFirstModuleOccurance(WarehouseModule.class).getStorageUpgrade());
+            }
         }
     }
 

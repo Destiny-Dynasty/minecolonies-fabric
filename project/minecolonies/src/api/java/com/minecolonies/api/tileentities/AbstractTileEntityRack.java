@@ -5,7 +5,6 @@ import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.crafting.ItemStorage;
-import com.minecolonies.api.util.ItemStackUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.MenuProvider;
@@ -88,10 +87,16 @@ public abstract class AbstractTileEntityRack extends BlockEntity implements Menu
             super(defaultSize);
         }
 
+        /** For a full load or resize. Caller owns this stack and rebuilds the index once. */
+        final void restore(final int slot, final ItemStack stack)
+        {
+            stacks[slot] = stack;
+        }
+
         @Override
         protected void onContentsChanged(final int slot)
         {
-            updateItemStorage();
+            if (this == inventory) updateItemStorage(slot);
             super.onContentsChanged(slot);
         }
 
@@ -102,25 +107,10 @@ public abstract class AbstractTileEntityRack extends BlockEntity implements Menu
             {
                 return;
             }
-            final boolean changed = !ItemStack.matches(stack, this.stacks[slot]);
-            this.stacks[slot] = stack.copy();
-            if (changed)
-            {
-                onContentsChanged(slot);
-            }
-            updateWarehouseIfAvailable(stack);
-        }
-
-        @NotNull
-        @Override
-        public ItemStack insertItem(final int slot, @NotNull final ItemStack stack, final boolean simulate)
-        {
-            final ItemStack result = super.insertItem(slot, stack, simulate);
-            if ((result.isEmpty() || result.getCount() < stack.getCount()) && !simulate)
-            {
-                updateWarehouseIfAvailable(stack);
-            }
-            return result;
+            if (!ItemStack.matches(stack, stacks[slot])) stacks[slot] = stack.copy();
+            // Vanilla may already have modified our stack in place. The per-slot snapshot
+            // distinguishes a real change from a redundant Slot.setChanged after a click.
+            onContentsChanged(slot);
         }
     }
 
@@ -139,33 +129,27 @@ public abstract class AbstractTileEntityRack extends BlockEntity implements Menu
      */
     public void updateWarehouseIfAvailable(final ItemStack stack)
     {
-        if (!ItemStackUtils.isEmpty(stack) && level != null && !level.isClientSide)
+        if (stack.isEmpty() || level == null || level.isClientSide || isRemoved()
+          || !inWarehouse && buildingPos.equals(BlockPos.ZERO) && !(this instanceof TileEntityColonyBuilding))
         {
-            if (inWarehouse || !buildingPos.equals(BlockPos.ZERO))
-            {
-                if (IColonyManager.getInstance().isCoordinateInAnyColony(level, worldPosition))
-                {
-                    final IColony colony = IColonyManager.getInstance().getClosestColony(level, worldPosition);
-                    if (colony == null)
-                    {
-                        return;
-                    }
+            return;
+        }
 
-                    if (inWarehouse)
-                    {
-                        colony.getRequestManager().onColonyUpdate(request ->
-                                                                    request.getRequest() instanceof IDeliverable && ((IDeliverable) request.getRequest()).matches(stack));
-                    }
-                    else
-                    {
-                        final IBuilding building = colony.getBuildingManager().getBuilding(buildingPos);
-                        if (building != null)
-                        {
-                            building.overruleNextOpenRequestWithStack(stack);
-                            building.markDirty();
-                        }
-                    }
-                }
+        final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, worldPosition);
+        if (colony == null) return;
+
+        if (inWarehouse)
+        {
+            colony.getRequestManager().onColonyUpdate(request ->
+              request.getRequest() instanceof IDeliverable deliverable && deliverable.matches(stack));
+        }
+        else
+        {
+            final IBuilding building = colony.getBuildingManager().getBuilding(buildingPos);
+            if (building != null)
+            {
+                building.overruleNextOpenRequestWithStack(stack);
+                building.markDirty();
             }
         }
     }
@@ -264,6 +248,13 @@ public abstract class AbstractTileEntityRack extends BlockEntity implements Menu
      * Scans through the whole storage and updates it.
      */
     public abstract void updateItemStorage();
+
+    /** Notify the rack of a live slot change. Returns false if its indexed value was already current. */
+    public boolean updateItemStorage(final int slot)
+    {
+        updateItemStorage();
+        return true;
+    }
 
     /**
      * Update the blockState of the rack. Switch between connected, single, full and empty texture.

@@ -12,7 +12,6 @@ import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.inventory.api.CombinedItemHandler;
 import com.minecolonies.api.inventory.container.ContainerRack;
 import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.ItemStackUtils;
 import com.minecolonies.api.util.WorldUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -30,7 +29,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import com.minecolonies.fabric.client.model.data.ModelData;
@@ -59,6 +57,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
      * All Racks current version id
      */
     private static final byte VERSION = 2;
+    public static final int MAX_STORAGE_UPGRADE = 3;
 
     /**
      * The racks version
@@ -80,10 +79,16 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
      */
     private int freeSlots = inventory.getSlots();
 
+    /** Previous values must survive in-place changes by vanilla slots. Empty racks allocate no array. */
+    @Nullable
+    private ItemStorage[] indexedSlots;
+
     /**
      * Last optional we created.
      */
     private LazyOptional<IItemHandler> lastOptional;
+    @Nullable
+    private TileEntityRack paired;
 
     /**
      * Static texture mappings
@@ -170,7 +175,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     {
         final ItemStorage checkItem = new ItemStorage(stack, ignoreDamageValue);
 
-        return content.getOrDefault(checkItem, 0) >= count;
+        return getCount(checkItem) >= count;
     }
 
     @Override
@@ -178,12 +183,6 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     {
         final ItemStorage checkItem = new ItemStorage(stack, ignoreDamageValue, ignoreNBT);
         return getCount(checkItem);
-    }
-
-    @Override
-    protected void updateBlockState()
-    {
-
     }
 
     @Override
@@ -256,18 +255,24 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public void upgradeRackSize()
     {
-        ++size;
-        final RackInventory tempInventory = new RackInventory(DEFAULT_SIZE + size * SLOT_PER_LINE);
-        for (int slot = 0; slot < inventory.getSlots(); slot++)
-        {
-            tempInventory.setStackInSlot(slot, inventory.getStackInSlot(slot));
-        }
+        expandTo(size + 1);
+    }
 
-        inventory = tempInventory;
-        updateContent();
-        final BlockState state = level.getBlockState(worldPosition);
-        level.sendBlockUpdated(worldPosition, state, state, 0x03);
+    /** Apply missing warehouse tiers in a single pass. Never shrink existing player storage. */
+    public void expandTo(final int upgrade)
+    {
+        if (upgrade <= size) return;
+        final ItemStackHandler expanded = createInventory(DEFAULT_SIZE + upgrade * SLOT_PER_LINE);
+        for (int slot = 0; slot < inventory.getSlots(); ++slot)
+        {
+            final ItemStack stack = inventory.getStackInSlot(slot);
+            if (!stack.isEmpty()) restoreSlot(expanded, slot, stack.copy());
+        }
+        size = upgrade;
+        inventory = expanded;
         invalidateCap();
+        updateContent();
+        setChanged();
     }
 
     @Override
@@ -287,89 +292,117 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public void updateItemStorage()
     {
-        if (level != null && !level.isClientSide)
-        {
-            final boolean beforeEmpty = content.isEmpty();
-            updateContent();
-            if (getBlockState().getBlock() == ModBlocks.blockRack)
-            {
-                boolean afterEmpty = content.isEmpty();
-                @Nullable final BlockEntity potentialNeighbor = getOtherChest();
-                if (potentialNeighbor instanceof TileEntityRack && !((TileEntityRack) potentialNeighbor).isEmpty())
-                {
-                    afterEmpty = false;
-                }
-
-                if ((beforeEmpty && !afterEmpty) || (!beforeEmpty && afterEmpty))
-                {
-                    level.setBlockAndUpdate(getBlockPos(),
-                      getBlockState().setValue(AbstractBlockMinecoloniesRack.VARIANT,
-                        getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT).getInvBasedVariant(afterEmpty)));
-
-
-                    if (potentialNeighbor != null)
-                    {
-                        level.setBlockAndUpdate(potentialNeighbor.getBlockPos(),
-                          potentialNeighbor.getBlockState()
-                            .setValue(AbstractBlockMinecoloniesRack.VARIANT,
-                              potentialNeighbor.getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT).getInvBasedVariant(afterEmpty)));
-                    }
-                }
-            }
-            setChanged();
-        }
-    }
-
-    /**
-     * Just do the content update.
-     */
-    private void updateContent()
-    {
-        content.clear();
-        freeSlots = 0;
-        for (int slot = 0; slot < inventory.getSlots(); slot++)
-        {
-            final ItemStack stack = inventory.getStackInSlot(slot);
-
-            if (ItemStackUtils.isEmpty(stack))
-            {
-                freeSlots++;
-                continue;
-            }
-
-            final ItemStorage storage = new ItemStorage(stack.copy());
-            int amount = ItemStackUtils.getSize(stack);
-            if (content.containsKey(storage))
-            {
-                amount += content.remove(storage);
-            }
-            content.put(storage, amount);
-        }
+        final boolean wasEmpty = content.isEmpty();
+        updateContent();
+        notifyContentsChanged(wasEmpty);
     }
 
     @Override
+    public boolean updateItemStorage(final int slot)
+    {
+        if (slot < 0 || slot >= inventory.getSlots()) return false;
+        final boolean wasEmpty = content.isEmpty();
+        final ItemStack current = inventory.getStackInSlot(slot);
+        final ItemStorage old = indexedSlots == null ? null : indexedSlots[slot];
+        int added = current.getCount();
+        if (old == null && current.isEmpty()) return false;
+        if (old != null && ItemStack.isSameItemSameTags(old.getItemStack(), current))
+        {
+            final int change = current.getCount() - old.getAmount();
+            if (change == 0) return false;
+            added = change;
+            old.setAmount(current.getCount());
+            old.getItemStack().setCount(current.getCount());
+            content.merge(old, change, Integer::sum);
+        }
+        else
+        {
+            if (old != null)
+            {
+                final int remaining = content.getOrDefault(old, 0) - old.getAmount();
+                if (remaining <= 0) content.remove(old);
+                else content.put(old, remaining);
+                indexedSlots[slot] = null;
+                ++freeSlots;
+            }
+            if (!current.isEmpty()) addToIndex(slot, current);
+        }
+        notifyContentsChanged(wasEmpty);
+        if (added > 0 && (inWarehouse || !buildingPos.equals(BlockPos.ZERO) || this instanceof TileEntityColonyBuilding))
+        {
+            // Report only the new items, once, even when vanilla merged a stack directly.
+            updateWarehouseIfAvailable(current.copyWithCount(added));
+        }
+        return true;
+    }
+
+    private void notifyContentsChanged(final boolean wasEmpty)
+    {
+        if (level == null || level.isClientSide) return;
+        // An insertion into a nonempty half or a partial extraction cannot change the rack variant.
+        if (wasEmpty != content.isEmpty()) updateBlockState();
+        setChanged();
+    }
+
+    @Override
+    protected void updateBlockState()
+    {
+        if (getBlockState().is(ModBlocks.blockRack))
+        {
+            final AbstractTileEntityRack neighbor = getOtherChest();
+            final boolean empty = content.isEmpty() && (neighbor == null || neighbor.isEmpty());
+            setFillState(this, empty);
+            if (neighbor != null) setFillState(neighbor, empty);
+        }
+    }
+
+    private void setFillState(final AbstractTileEntityRack rack, final boolean empty)
+    {
+        final BlockState state = rack.getBlockState();
+        final RackType type = state.getValue(AbstractBlockMinecoloniesRack.VARIANT);
+        final RackType next = type.getInvBasedVariant(empty);
+        if (next != type) level.setBlockAndUpdate(rack.getBlockPos(), state.setValue(AbstractBlockMinecoloniesRack.VARIANT, next));
+    }
+
+    private void addToIndex(final int slot, final ItemStack stack)
+    {
+        if (indexedSlots == null) indexedSlots = new ItemStorage[inventory.getSlots()];
+        final ItemStorage key = new ItemStorage(stack.copy());
+        indexedSlots[slot] = key;
+        content.merge(key, stack.getCount(), Integer::sum);
+        --freeSlots;
+    }
+
+    private void updateContent()
+    {
+        content.clear();
+        indexedSlots = null;
+        freeSlots = inventory.getSlots();
+        for (int slot = 0; slot < inventory.getSlots(); ++slot)
+        {
+            final ItemStack stack = inventory.getStackInSlot(slot);
+            if (!stack.isEmpty()) addToIndex(slot, stack);
+        }
+    }
+
+    private static void restoreSlot(final ItemStackHandler target, final int slot, final ItemStack stack)
+    {
+        if (target instanceof RackInventory rack) rack.restore(slot, stack);
+        else target.setStackInSlot(slot, stack);
+    }
+
+    @Nullable
+    @Override
     public AbstractTileEntityRack getOtherChest()
     {
-        if (getBlockState().getBlock() != ModBlocks.blockRack)
-        {
-            return null;
-        }
-
-        final RackType type = getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT);
-        if (!type.isDoubleVariant())
-        {
-            return null;
-        }
-
-        final BlockPos neighbor = worldPosition.relative(getBlockState().getValue(AbstractBlockMinecoloniesRack.FACING));
-        if (level == null || !WorldUtil.isBlockLoaded(level, neighbor)) return null;
-        final BlockEntity tileEntity = level.getBlockEntity(neighbor);
-        if (tileEntity instanceof TileEntityRack && !(tileEntity instanceof AbstractTileEntityColonyBuilding))
-        {
-            return (AbstractTileEntityRack) tileEntity;
-        }
-
-        return null;
+        final BlockState state = getBlockState();
+        if (level == null || isRemoved() || !state.is(ModBlocks.blockRack) || !state.getValue(AbstractBlockMinecoloniesRack.VARIANT).isDoubleVariant()) return null;
+        final Direction facing = state.getValue(AbstractBlockMinecoloniesRack.FACING);
+        final BlockPos neighbor = worldPosition.relative(facing);
+        if (!WorldUtil.isBlockLoaded(level, neighbor) || !(level.getBlockEntity(neighbor) instanceof TileEntityRack other) || other.isRemoved()) return null;
+        final BlockState adjacent = other.getBlockState();
+        return adjacent.is(ModBlocks.blockRack) && adjacent.getValue(AbstractBlockMinecoloniesRack.VARIANT).isDoubleVariant()
+          && adjacent.getValue(AbstractBlockMinecoloniesRack.FACING) == facing.getOpposite() ? other : null;
     }
 
     @Override
@@ -388,38 +421,31 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     public void load(final CompoundTag compound)
     {
         super.load(compound);
-        if (compound.contains(TAG_SIZE))
+        final ListTag contents = compound.getList(TAG_INVENTORY, TAG_COMPOUND);
+        // Never discard present slots if legacy size metadata is stale. A corrupt size alone
+        // cannot demand more memory than the supported tiers or the actual saved list.
+        final int rows = Math.max(0, (contents.size() - DEFAULT_SIZE + SLOT_PER_LINE - 1) / SLOT_PER_LINE);
+        final int saved = compound.contains(TAG_SIZE) ? compound.getInt(TAG_SIZE) : size;
+        size = Math.max(rows, Math.min(MAX_STORAGE_UPGRADE, saved));
+        final int slots = DEFAULT_SIZE + size * SLOT_PER_LINE;
+        if (inventory.getSlots() != slots)
         {
-            size = compound.getInt(TAG_SIZE);
-            inventory = createInventory(DEFAULT_SIZE + size * SLOT_PER_LINE);
+            inventory = createInventory(slots);
+            invalidateCap();
         }
 
-        final ListTag inventoryTagList = compound.getList(TAG_INVENTORY, TAG_COMPOUND);
-        for (int i = 0; i < inventoryTagList.size(); i++)
+        // Restore into the existing handler when possible. Client screens may still use it.
+        // Loading saved stacks must not fulfill requests or generate stash pickup events.
+        for (int i = 0; i < inventory.getSlots(); ++i)
         {
-            final CompoundTag inventoryCompound = inventoryTagList.getCompound(i);
-            if (!inventoryCompound.contains(TAG_EMPTY))
-            {
-                final ItemStack stack = ItemStack.of(inventoryCompound);
-                inventory.setStackInSlot(i, stack);
-            }
+            final CompoundTag entry = i < contents.size() ? contents.getCompound(i) : null;
+            restoreSlot(inventory, i, entry == null || entry.contains(TAG_EMPTY) ? ItemStack.EMPTY : ItemStack.of(entry));
         }
-
         updateContent();
-
         this.inWarehouse = compound.getBoolean(TAG_IN_WAREHOUSE);
-        if (compound.contains(TAG_POS))
-        {
-            this.buildingPos = BlockPosUtil.read(compound, TAG_POS);
-        }
+        this.buildingPos = compound.contains(TAG_POS) ? BlockPosUtil.read(compound, TAG_POS) : BlockPos.ZERO;
         version = compound.getByte(TAG_VERSION);
-
-        invalidateCap();
-
-        if (level != null && level.isClientSide)
-        {
-            refreshTextureCache();
-        }
+        if (level != null && level.isClientSide) refreshTextureCache();
     }
 
     @Override
@@ -474,75 +500,34 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @NotNull
     public <T> LazyOptional<T> getCapability(@NotNull final Capability<T> capability, final Direction dir)
     {
-        if (version != VERSION)
+        if (isRemoved() || capability != ForgeCapabilities.ITEM_HANDLER) return LazyOptional.empty();
+        version = VERSION;
+        final TileEntityRack other = getOtherChest() instanceof TileEntityRack rack ? rack : null;
+        if (paired != other)
         {
-            version = VERSION;
-        }
-
-        if (!remove && capability == ForgeCapabilities.ITEM_HANDLER)
-        {
-            if (lastOptional != null && lastOptional.isPresent())
+            invalidateCap();
+            if (other != null)
             {
-                return lastOptional.cast();
-            }
-
-            if (getBlockState().getBlock() != ModBlocks.blockRack)
-            {
-                lastOptional = LazyOptional.of(() ->
-                {
-                    if (this.isRemoved())
-                    {
-                        return new RackInventory(0);
-                    }
-
-                    return new CombinedItemHandler(RACK, getInventory());
-                });
-                return lastOptional.cast();
-            }
-
-            final RackType type = getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT);
-            if (!type.isDoubleVariant())
-            {
-                lastOptional = LazyOptional.of(() ->
-                {
-                    if (this.isRemoved())
-                    {
-                        return new RackInventory(0);
-                    }
-
-                    return new CombinedItemHandler(RACK, getInventory());
-                });
-                return lastOptional.cast();
-            }
-            else
-            {
-                lastOptional = LazyOptional.of(() ->
-                {
-                    if (this.isRemoved())
-                    {
-                        return new RackInventory(0);
-                    }
-
-                    final AbstractTileEntityRack other = getOtherChest();
-                    if (other == null)
-                    {
-                        return new CombinedItemHandler(RACK, getInventory());
-                    }
-
-                    if (type != RackType.EMPTYAIR)
-                    {
-                        return new CombinedItemHandler(RACK, getInventory(), other.getInventory());
-                    }
-                    else
-                    {
-                        return new CombinedItemHandler(RACK, other.getInventory(), getInventory());
-                    }
-                });
-
-                return lastOptional.cast();
+                other.invalidateCap();
+                paired = other;
+                other.paired = this;
             }
         }
-        return LazyOptional.empty();
+        if (lastOptional != null && lastOptional.isPresent()) return lastOptional.cast();
+
+        final IItemHandler handler;
+        if (other == null)
+        {
+            handler = new CombinedItemHandler(RACK, getInventory());
+        }
+        else
+        {
+            final boolean second = getBlockState().getValue(AbstractBlockMinecoloniesRack.VARIANT) == RackType.EMPTYAIR;
+            handler = second ? new CombinedItemHandler(RACK, other.getInventory(), getInventory())
+              : new CombinedItemHandler(RACK, getInventory(), other.getInventory());
+        }
+        lastOptional = LazyOptional.of(() -> handler);
+        return lastOptional.cast();
     }
 
 
@@ -566,8 +551,7 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
     @Override
     public AbstractContainerMenu createMenu(final int id, @NotNull final Inventory inv, @NotNull final Player player)
     {
-        refreshTextureCache();
-        return new ContainerRack(id, inv, getBlockPos(), getOtherChest() == null ? BlockPos.ZERO : getOtherChest().getBlockPos());
+        return new ContainerRack(id, inv, this, 0);
     }
 
     @NotNull
@@ -589,12 +573,41 @@ public class TileEntityRack extends AbstractTileEntityRack implements IMateriall
      */
     public void invalidateCap()
     {
-        if (lastOptional != null && lastOptional.isPresent())
+        final TileEntityRack previous = paired;
+        paired = null;
+        invalidateLocal();
+        if (previous != null && previous.paired == this)
         {
-            lastOptional.invalidate();
+            previous.paired = null;
+            previous.invalidateLocal();
         }
+    }
 
+    private void invalidateLocal()
+    {
+        final LazyOptional<IItemHandler> old = lastOptional;
         lastOptional = null;
+        if (old != null) old.invalidate();
+    }
+
+    @Override
+    public void setBlockState(final BlockState state)
+    {
+        final BlockState old = getBlockState();
+        super.setBlockState(state);
+        if (old == state || (lastOptional == null && paired == null)) return;
+        if (!old.is(ModBlocks.blockRack) || !state.is(ModBlocks.blockRack))
+        {
+            if (old.getBlock() != state.getBlock()) invalidateCap();
+            return;
+        }
+        final RackType from = old.getValue(AbstractBlockMinecoloniesRack.VARIANT);
+        final RackType to = state.getValue(AbstractBlockMinecoloniesRack.VARIANT);
+        if (old.getValue(AbstractBlockMinecoloniesRack.FACING) != state.getValue(AbstractBlockMinecoloniesRack.FACING)
+          || from.isDoubleVariant() != to.isDoubleVariant() || (from == RackType.EMPTYAIR) != (to == RackType.EMPTYAIR))
+        {
+            invalidateCap();
+        }
     }
 
     @Override

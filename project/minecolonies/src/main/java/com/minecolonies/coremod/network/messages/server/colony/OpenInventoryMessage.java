@@ -1,26 +1,22 @@
 package com.minecolonies.coremod.network.messages.server.colony;
 
+import com.minecolonies.api.colony.permissions.Action;
+import com.minecolonies.api.tileentities.TileEntityColonyBuilding;
+import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
-import com.minecolonies.api.tileentities.TileEntityGrave;
-import com.minecolonies.api.tileentities.TileEntityRack;
-import com.minecolonies.api.util.BlockPosUtil;
-import com.minecolonies.api.util.CompatibilityUtils;
 import com.minecolonies.coremod.network.messages.server.AbstractColonyServerMessage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.StringUtil;
-import net.minecraft.world.MenuProvider;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import com.minecolonies.fabric.network.NetworkEvent;
 import com.minecolonies.fabric.network.NetworkHooks;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * Message sent to open an inventory.
@@ -153,14 +149,14 @@ public class OpenInventoryMessage extends AbstractColonyServerMessage
     protected void onExecute(final NetworkEvent.Context ctxIn, final boolean isLogicalServer, final IColony colony)
     {
         final ServerPlayer player = ctxIn.getSender();
-        if (player == null)
+        if (player == null || player.level() != colony.getWorld())
         {
             return;
         }
         switch (inventoryType)
         {
             case INVENTORY_CITIZEN:
-                doCitizenInventory(player);
+                doCitizenInventory(player, colony);
                 break;
             case INVENTORY_CHEST:
                 doHutInventory(player, colony);
@@ -170,28 +166,24 @@ public class OpenInventoryMessage extends AbstractColonyServerMessage
         }
     }
 
-    private void doCitizenInventory(final ServerPlayer player)
+    private void doCitizenInventory(final ServerPlayer player, final IColony colony)
     {
-        @Nullable final AbstractEntityCitizen citizen = (AbstractEntityCitizen) CompatibilityUtils.getWorldFromEntity(player).getEntity(entityID);
-        if (citizen != null)
-        {
-            if (!StringUtil.isNullOrEmpty(name))
-            {
-                citizen.getInventoryCitizen().setCustomName(name);
-            }
+        if (!(player.level().getEntity(entityID) instanceof AbstractEntityCitizen citizen)
+          || !citizen.isAlive() || citizen.getCitizenColonyHandler().getColony() != colony) return;
 
-            NetworkHooks.openScreen(player, citizen, packetBuffer -> packetBuffer.writeVarInt(citizen.getCitizenColonyHandler().getColonyId()).writeVarInt(citizen.getCivilianID()));
-        }
+        if (!StringUtil.isNullOrEmpty(name)) citizen.getInventoryCitizen().setCustomName(name);
+        NetworkHooks.openScreen(player, citizen, buf -> buf.writeVarInt(colony.getID()).writeVarInt(citizen.getCivilianID()));
     }
 
     private void doHutInventory(final ServerPlayer player, final IColony colony)
     {
-        final BlockEntity tileEntity = BlockPosUtil.getTileEntity(player.level(), tePos);
+        if (!colony.getPermissions().hasPermission(player, Action.ACCESS_HUTS)
+          || !WorldUtil.isBlockLoaded(player.level(), tePos)
+          || colony.getBuildingManager().getBuilding(tePos) == null
+          || !(player.level().getBlockEntity(tePos) instanceof TileEntityColonyBuilding hut)
+          || hut.isRemoved() || hut.getColony() != colony || !hut.isUsableByPlayer(player)) return;
 
-        if(tileEntity instanceof TileEntityRack || tileEntity instanceof TileEntityGrave)
-        {
-            NetworkHooks.openScreen(player, (MenuProvider) tileEntity, packetBuffer -> packetBuffer.writeVarInt(colony.getID()).writeBlockPos(tileEntity.getBlockPos()));
-        }
+        NetworkHooks.openScreen(player, hut, buf -> buf.writeVarInt(colony.getID()).writeBlockPos(tePos).writeVarInt(hut.getInventory().getSlots()));
     }
 
     /**
