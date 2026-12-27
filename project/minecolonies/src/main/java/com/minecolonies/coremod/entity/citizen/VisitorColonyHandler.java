@@ -51,4 +51,15 @@ public class VisitorColonyHandler extends CitizenColonyHandler
         colony.getVisitorManager().registerCivilian(citizen);
         registered = true;
     }
+
+    @Override
+    public void onCitizenRemoved()
+    {
+        final var data = citizen.getCitizenData();
+        if (data != null && registered && colony != null && data.getEntity().orElse(null) == citizen)
+        {
+            data.setLastPosition(citizen.blockPosition());
+            colony.getVisitorManager().unregisterCivilian(citizen);
+        }
+    }
 }

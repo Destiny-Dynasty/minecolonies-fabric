@@ -58,7 +58,7 @@ public class VisitorData extends CitizenData implements IVisitorData
     {
         CompoundTag compoundNBT = super.serializeNBT();
         CompoundTag item = new CompoundTag();
-        recruitCost.save(item);
+        priceItem().save(item);
         compoundNBT.put(TAG_RECRUIT_COST, item);
         compoundNBT.putInt(TAG_RECRUIT_COST_QTY, recruitCost.getCount());
         BlockPosUtil.write(compoundNBT, TAG_SITTING, sittingPosition);
@@ -73,9 +73,19 @@ public class VisitorData extends CitizenData implements IVisitorData
     public void deserializeNBT(final CompoundTag nbtTagCompound)
     {
         super.deserializeNBT(nbtTagCompound);
+        textureUUID = null;
         sittingPosition = BlockPosUtil.read(nbtTagCompound, TAG_SITTING);
-        recruitCost = ItemStack.of(nbtTagCompound.getCompound(TAG_RECRUIT_COST));
-        recruitCost.setCount(nbtTagCompound.getInt(TAG_RECRUIT_COST_QTY));
+        final int quantity = nbtTagCompound.getInt(TAG_RECRUIT_COST_QTY);
+        final CompoundTag item = nbtTagCompound.getCompound(TAG_RECRUIT_COST);
+        // Older saves also wrote quantity as a signed byte and can wrap at 128.
+        if (quantity > Byte.MAX_VALUE && item.getByte("Count") <= 0)
+        {
+            final CompoundTag repaired = item.copy();
+            repaired.putByte("Count", (byte) 1);
+            recruitCost = ItemStack.of(repaired);
+        }
+        else recruitCost = ItemStack.of(item);
+        if (!recruitCost.isEmpty() && nbtTagCompound.contains(TAG_RECRUIT_COST_QTY)) recruitCost.setCount(Math.max(0, quantity));
         if (nbtTagCompound.contains(TAG_TEXTURE_UUID))
         {
             this.textureUUID = nbtTagCompound.getUUID(TAG_TEXTURE_UUID);
@@ -92,6 +102,12 @@ public class VisitorData extends CitizenData implements IVisitorData
     public ItemStack getRecruitCost()
     {
         return recruitCost;
+    }
+
+    /** Both NBT and vanilla's item packet use a signed byte. The actual price travels separately. */
+    private ItemStack priceItem()
+    {
+        return recruitCost.getCount() > Byte.MAX_VALUE ? recruitCost.copyWithCount(1) : recruitCost;
     }
 
     /**
@@ -112,7 +128,7 @@ public class VisitorData extends CitizenData implements IVisitorData
     public void serializeViewNetworkData(@NotNull final FriendlyByteBuf buf)
     {
         super.serializeViewNetworkData(buf);
-        buf.writeItem(recruitCost);
+        buf.writeItem(priceItem());
         buf.writeInt(recruitCost.getCount());
         if (textureUUID == null)
         {
@@ -140,17 +156,10 @@ public class VisitorData extends CitizenData implements IVisitorData
     @Override
     public void updateEntityIfNecessary()
     {
-        if (getEntity().isPresent())
-        {
-            final Entity entity = getEntity().get();
-            if (entity.isAlive() && WorldUtil.isEntityBlockLoaded(entity.level(), entity.blockPosition()))
-            {
-                return;
-            }
-        }
-
-        if (getLastPosition() != BlockPos.ZERO && (getLastPosition().getX() != 0 && getLastPosition().getZ() != 0) && WorldUtil.isEntityBlockLoaded(getColony().getWorld(),
-          getLastPosition()))
+        final Entity current = getEntity().orElse(null);
+        if (current != null && current.isAlive()) return;
+        if (getColony().getWorld() == null) return;
+        if (!BlockPos.ZERO.equals(getLastPosition()) && WorldUtil.isEntityBlockLoaded(getColony().getWorld(), getLastPosition()))
         {
             getColony().getVisitorManager().spawnOrCreateCivilian(this, getColony().getWorld(), getLastPosition(), true);
         }

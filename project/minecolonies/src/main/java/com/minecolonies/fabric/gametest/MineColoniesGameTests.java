@@ -1,5 +1,6 @@
 package com.minecolonies.fabric.gametest;
 
+import com.minecolonies.coremod.colony.VisitorData;
 import com.minecolonies.coremod.colony.CitizenData;
 import com.minecolonies.coremod.entity.ai.citizen.healer.Patient;
 import net.minecraft.world.effect.MobEffects;
@@ -1877,7 +1878,9 @@ public final class MineColoniesGameTests implements FabricGameTest
         roster.spawnOrCreateCivilian(data, level, original.blockPosition(), true);
         helper.assertTrue(data.getEntity().orElseThrow() == original, "Spawning twice replaced a live worker");
 
-        original.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        original.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+        helper.assertTrue(data.getEntity().isEmpty() && level.getScoreboard().getPlayersTeam(original.getScoreboardName()) == null,
+          "Direct section unload retained the worker or its scoreboard entry");
         final var reloaded = (EntityCitizen) ModEntities.CITIZEN.create(level);
         reloaded.load(saved.copy());
         helper.assertTrue(!reloaded.isRemoved() && data.getEntity().orElse(null) == reloaded
@@ -8144,6 +8147,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(resolvedColony == colony && resolvedColony.hasBuilding("tavern", 1, false),
               "Visitor conversion chunk no longer resolves to its tavern colony: " + resolvedColony);
 
+            checkCureWithoutPrices(helper, previous, colony);
             final AtomicBoolean conversionCanceled = new AtomicBoolean(false);
             final Object conversionProbe = new Object()
             {
@@ -8178,8 +8182,75 @@ public final class MineColoniesGameTests implements FabricGameTest
               "Converted visitor was not assigned to the registered tavern");
             helper.assertTrue(visitorData.getEntity().isPresent() && visitorData.getEntity().get() instanceof VisitorCitizen,
               "Tavern conversion did not spawn a VisitorCitizen entity");
+            final var guests = colony.getVisitorManager();
+            final var module = tavern.getModule(BuildingModules.TAVERN_VISITOR);
+            final var visitor = visitorData.getEntity().orElseThrow();
+            final ServerPlayer stranger = new ServerPlayer(level.getServer(), level, new GameProfile(UUID.randomUUID(), "visitorprobe"));
+            final float health = visitor.getHealth();
+            helper.assertTrue(!colony.getPermissions().hasPermission(stranger, Action.HURT_VISITOR)
+              && !visitor.hurt(level.damageSources().playerAttack(stranger), 4)
+              && visitor.getHealth() == health && visitor.getLastHurtByMob() == null,
+              "A denied attack injured or provoked a visitor");
+            final var savedGuest = visitor.saveWithoutId(new CompoundTag());
+            guests.spawnOrCreateCivilian(visitorData, level, conversionPos, true);
+            helper.assertTrue(visitorData.getEntity().orElse(null) == visitor && visitor.isAlive(),
+              "Double spawn replaced a live guest");
+            visitor.setRemoved(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            helper.assertTrue(visitorData.getEntity().isEmpty(), "Section unload retained a guest");
+            visitorData.updateEntityIfNecessary();
+            final var replacement = visitorData.getEntity().orElseThrow();
+            final var staleGuest = ModEntities.VISITOR.create(level);
+            staleGuest.load(savedGuest);
+            helper.assertTrue(staleGuest.isRemoved() && replacement.isAlive() && visitorData.getEntity().orElse(null) == replacement,
+              "Loading a previous visit replaced a current guest");
+            replacement.die(level.damageSources().generic());
+            final var afterDeath = new CompoundTag();
+            module.serializeNBT(afterDeath);
+            helper.assertTrue(guests.getVisitor(visitorId) == null && !module.getExternalCitizens().contains(visitorId)
+              && afterDeath.getInt("novisit") >= 30000, "Visitor death did not release the correct tavern slot and apply the delay");
+            module.getExternalCitizens().add(visitorId);
+            for (int i = 0; i < 2; i++)
+            {
+                final IVisitorData remaining = (IVisitorData) guests.createAndRegisterCivilianData();
+                remaining.setHomeBuilding(tavern);
+                module.getExternalCitizens().add(remaining.getId());
+            }
+            module.onDestroyed();
+            helper.assertTrue(module.getExternalCitizens().isEmpty() && visitorsBefore.equals(guests.getCivilianDataMap().keySet()),
+              "Destroying the tavern leaked a visitor or removed an unrelated one");
             helper.succeed();
         });
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void checkCureWithoutPrices(final GameTestHelper helper, final Mob patient, final IColony colony)
+    {
+        final var catalog = IColonyManager.getInstance().getCompatibilityManager();
+        final int guests = colony.getVisitorManager().getCivilianDataMap().size();
+        try
+        {
+            final var field = catalog.getClass().getDeclaredField("recruitmentCostsWeights");
+            field.setAccessible(true);
+            final List costs = (List) field.get(catalog);
+            final List saved = List.copyOf(costs);
+            try
+            {
+                costs.clear();
+                final var conversion = new LivingConversionEvent.Pre(patient, EntityType.VILLAGER);
+                MinecraftForge.EVENT_BUS.post(conversion);
+                helper.assertTrue(!conversion.isCanceled() && !patient.isRemoved()
+                  && colony.getVisitorManager().getCivilianDataMap().size() == guests, "An empty price list blocked a normal cure");
+            }
+            finally
+            {
+                costs.clear();
+                costs.addAll(saved);
+            }
+        }
+        catch (final ReflectiveOperationException failure)
+        {
+            throw new IllegalStateException("Cannot isolate the recruitment catalog", failure);
+        }
     }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = TEST_BATCH, timeoutTicks = 200)
@@ -9571,7 +9642,15 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(colonyView != null, "S2C visitor-view fixture did not install its colony view");
 
             visitor = (IVisitorData) colony.getVisitorManager().createAndRegisterCivilianData();
-            visitor.setRecruitCosts(new ItemStack(Items.EMERALD, 2));
+            visitor.setRecruitCosts(new ItemStack(Items.EMERALD, 132));
+            final var price = visitor.serializeNBT();
+            final var reloadedPrice = VisitorData.loadVisitorFromNBT(colony, price);
+            helper.assertTrue(reloadedPrice.getRecruitCost().is(Items.EMERALD) && reloadedPrice.getRecruitCost().getCount() == 132,
+              "Large recruitment price was truncated on save");
+            price.getCompound("rcost").putByte("Count", (byte) 132);
+            final var oldPrice = VisitorData.loadVisitorFromNBT(colony, price);
+            helper.assertTrue(oldPrice.getRecruitCost().is(Items.EMERALD) && oldPrice.getRecruitCost().getCount() == 132,
+              "An old price with a wrapped byte was lost");
             visitor.setSittingPosition(townHall.above());
             final int visitorId = visitor.getId();
             helper.assertTrue(colonyView.getVisitor(visitorId) == null,
@@ -9606,7 +9685,7 @@ public final class MineColoniesGameTests implements FabricGameTest
             helper.assertTrue(visitorView instanceof IVisitorViewData
                 && visitor.getName().equals(visitorView.getName())
                 && ((IVisitorViewData) visitorView).getRecruitCost().is(Items.EMERALD)
-                && ((IVisitorViewData) visitorView).getRecruitCost().getCount() == 2,
+                && ((IVisitorViewData) visitorView).getRecruitCost().getCount() == 132,
               "S2C ColonyVisitorViewDataMessage did not apply the visitor name and recruitment cost");
 
             final int refreshCommunicationId = 0x4D435557;

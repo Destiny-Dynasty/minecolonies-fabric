@@ -1899,15 +1899,6 @@ public class EntityCitizen extends AbstractEntityCitizen implements IThreatTable
         return super.getCapability(capability, facing);
     }
 
-    // Keep vanilla entity identity. The colony and roster slot change after insertion
-    // into level collections and can also be reused by later residents.
-    @Override
-    public void remove(final RemovalReason reason)
-    {
-        citizenColonyHandler.onCitizenRemoved();
-        super.remove(reason);
-    }
-
     /** Vanilla processes name tags before mobInteract. Validate the actual player before it spends the tag. */
     public boolean applyNameTag(final Player player, final Component name)
     {

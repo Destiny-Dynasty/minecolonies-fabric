@@ -619,22 +619,31 @@ public class EventHandler
             final IColony colony = IColonyManager.getInstance().getIColony(world, entity.blockPosition());
             if (colony != null && colony.hasBuilding("tavern", 1, false))
             {
-                event.setCanceled(true);
+                final var recruitCosts = IColonyManager.getInstance().getCompatibilityManager().getRecruitmentCostsWeights();
+                if (recruitCosts.isEmpty()) return;
+                final BlockPos tavernPos = colony.getBuildingManager().getRandomBuilding(
+                  b -> b.getBuildingLevel() > 0 && b.hasModule(TavernBuildingModule.class));
+                final IBuilding tavern = tavernPos == null ? null : colony.getBuildingManager().getBuilding(tavernPos);
+                if (tavern == null || !tavern.hasModule(TavernBuildingModule.class)) return;
                 if (ForgeEventFactory.canLivingConvert(entity, ModEntities.VISITOR, null))
                 {
                     IVisitorData visitorData = (IVisitorData) colony.getVisitorManager().createAndRegisterCivilianData();
-                    BlockPos tavernPos = colony.getBuildingManager().getRandomBuilding(b -> !b.getModuleSnapshot(TavernBuildingModule.class).isEmpty());
-                    IBuilding tavern = colony.getBuildingManager().getBuilding(tavernPos);
 
                     visitorData.setHomeBuilding(tavern);
                     visitorData.setBedPos(tavernPos);
                     tavern.getModuleSnapshot(TavernBuildingModule.class).forEach(mod -> mod.getExternalCitizens().add(visitorData.getId()));
 
                     int recruitLevel = world.random.nextInt(10 * tavern.getBuildingLevel()) + 15;
-                    List<com.minecolonies.api.util.Tuple<Item, Integer>> recruitCosts = IColonyManager.getInstance().getCompatibilityManager().getRecruitmentCostsWeights();
+
 
                     visitorData.getCitizenSkillHandler().init(recruitLevel);
                     colony.getVisitorManager().spawnOrCreateCivilian(visitorData, world, entity.blockPosition(), false);
+                    if (visitorData.getEntity().isEmpty())
+                    {
+                        colony.getVisitorManager().removeCivilian(visitorData);
+                        return;
+                    }
+                    event.setCanceled(true);
                     colony.getEventDescriptionManager().addEventDescription(new VisitorSpawnedEvent(entity.blockPosition(), visitorData.getName()));
 
                     if (visitorData.getEntity().isPresent())
@@ -657,7 +666,7 @@ public class EventHandler
 
                     entity.remove(Entity.RemovalReason.DISCARDED);
                     Tuple<Item, Integer> cost = recruitCosts.get(world.random.nextInt(recruitCosts.size()));
-                    visitorData.setRecruitCosts(new ItemStack(cost.getA(), (int)(recruitLevel * 3.0 / cost.getB())));
+                    visitorData.setRecruitCosts(new ItemStack(cost.getA(), Math.max(1, recruitLevel * 3 / cost.getB())));
                     visitorData.triggerInteraction(new RecruitmentInteraction(Component.translatable(
                             "com.minecolonies.coremod.gui.chat.recruitstorycured", visitorData.getName().split(" ")[0]), ChatPriority.IMPORTANT));
                 }

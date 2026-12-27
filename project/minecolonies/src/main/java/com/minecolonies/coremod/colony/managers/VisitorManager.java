@@ -1,6 +1,6 @@
 package com.minecolonies.coremod.colony.managers;
 
-import com.minecolonies.api.colony.ICitizenData;
+import com.minecolonies.coremod.colony.buildings.modules.TavernBuildingModule;
 import com.minecolonies.api.colony.ICivilianData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IVisitorData;
@@ -68,51 +68,35 @@ public class VisitorManager implements IVisitorManager
     @Override
     public void registerCivilian(final AbstractCivilianEntity visitor)
     {
-        if (visitor.getCivilianID() == 0 || visitorMap.get(visitor.getCivilianID()) == null)
+        final IVisitorData data = visitorMap.get(visitor.getCivilianID());
+        final AbstractEntityCitizen existing = data == null ? null : data.getEntity().orElse(null);
+        if (visitor.getCivilianID() == 0 || data == null || !visitor.isAlive() || visitor.level() != colony.getWorld()
+              || (existing != null && existing != visitor && existing.isAlive())
+              || (data instanceof VisitorData guest && !guest.acceptsEntity(visitor.getUUID())))
         {
             visitor.remove(Entity.RemovalReason.DISCARDED);
             return;
         }
-
-        final ICitizenData data = visitorMap.get(visitor.getCivilianID());
-        final Optional<AbstractEntityCitizen> existingCitizen = data.getEntity();
-
-        if (!existingCitizen.isPresent())
-        {
-            data.setEntity(visitor);
-            visitor.setCivilianData(data);
-            return;
-        }
-
-        if (existingCitizen.get() == visitor)
-        {
-            return;
-        }
-
-        if (visitor.isAlive())
-        {
-            existingCitizen.get().remove(Entity.RemovalReason.DISCARDED);
-            data.setEntity(visitor);
-            visitor.setCivilianData(data);
-            return;
-        }
-
-        visitor.remove(Entity.RemovalReason.DISCARDED);
+        // setEntity initializes the visitor as well.
+        if (existing != visitor) data.setEntity(visitor);
     }
 
     @Override
     public void unregisterCivilian(final AbstractCivilianEntity entity)
     {
-        final ICitizenData data = visitorMap.get(entity.getCivilianID());
-        if (data != null && data.getEntity().isPresent() && data.getEntity().get() == entity)
-        {
-            visitorMap.get(entity.getCivilianID()).setEntity(null);
-        }
+        final IVisitorData data = visitorMap.get(entity.getCivilianID());
+        if (data != null && data.getEntity().orElse(null) == entity) data.setEntity(null);
     }
 
     @Override
     public void read(@NotNull final CompoundTag compound)
     {
+        for (final IVisitorData previous : visitorMap.values())
+        {
+            previous.getEntity().ifPresent(entity -> entity.remove(Entity.RemovalReason.DISCARDED));
+        }
+        visitorMap.clear();
+        nextVisitorID = -1;
         if (compound.contains(TAG_VISIT_MANAGER))
         {
             final CompoundTag visitorManagerNBT = compound.getCompound(TAG_VISIT_MANAGER);
@@ -120,10 +104,14 @@ public class VisitorManager implements IVisitorManager
             for (final Tag citizen : citizenList)
             {
                 final IVisitorData data = VisitorData.loadVisitorFromNBT(colony, (CompoundTag) citizen);
-                visitorMap.put(data.getId(), data);
+                if (data.getId() < 0)
+                {
+                    visitorMap.put(data.getId(), data);
+                    nextVisitorID = Math.min(nextVisitorID, data.getId() - 1);
+                }
             }
 
-            nextVisitorID = visitorManagerNBT.getInt(TAG_NEXTID);
+            nextVisitorID = Math.min(nextVisitorID, visitorManagerNBT.getInt(TAG_NEXTID));
         }
         markDirty();
     }
@@ -195,7 +183,9 @@ public class VisitorManager implements IVisitorManager
     @Override
     public IVisitorData spawnOrCreateCivilian(ICivilianData data, final Level world, final BlockPos spawnPos, final boolean force)
     {
-        if (!WorldUtil.isEntityBlockLoaded(world, spawnPos))
+        if (world == null || world != colony.getWorld()
+              || (data != null && (visitorMap.get(data.getId()) != data || data.getEntity().filter(Entity::isAlive).isPresent()))
+              || !WorldUtil.isEntityBlockLoaded(world, spawnPos))
         {
             return (IVisitorData) data;
         }
@@ -213,7 +203,8 @@ public class VisitorManager implements IVisitorManager
         }
 
         citizenEntity.setPos(spawnPos.getX() + HALF_A_BLOCK, spawnPos.getY() + SLIGHTLY_UP, spawnPos.getZ() + HALF_A_BLOCK);
-        world.addFreshEntity(citizenEntity);
+        if (!world.addFreshEntity(citizenEntity) || !citizenEntity.isAlive()) return (IVisitorData) data;
+        if (data instanceof VisitorData guest) guest.authorizeSpawn(citizenEntity.getUUID());
 
         citizenEntity.getCitizenColonyHandler().registerWithColony(data.getColony().getID(), data.getId());
 
@@ -233,11 +224,16 @@ public class VisitorManager implements IVisitorManager
     @Override
     public void removeCivilian(@NotNull final ICivilianData citizen)
     {
+        if (citizen == null || visitorMap.get(citizen.getId()) != citizen) return;
         final IVisitorData data = visitorMap.remove(citizen.getId());
-        if (data != null && data.getEntity().isPresent())
+        data.getEntity().ifPresent(entity -> entity.remove(Entity.RemovalReason.DISCARDED));
+        data.setEntity(null);
+        final var home = data.getHomeBuilding();
+        if (home != null && home.hasModule(TavernBuildingModule.class))
         {
-            data.getEntity().get().remove(Entity.RemovalReason.DISCARDED);
+            home.getFirstModuleOccurance(TavernBuildingModule.class).removeCitizen(data.getId());
         }
+        markDirty();
     }
 
     @Override

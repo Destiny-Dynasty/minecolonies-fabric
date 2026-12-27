@@ -888,16 +888,22 @@ public class CompatibilityManager implements ICompatibilityManager
                     continue;
                 }
 
-                final Item item = FabricRegistries.ITEMS.getValue(new ResourceLocation(split[0]));
+                final ResourceLocation key = ResourceLocation.tryParse(split[0].trim());
+                final Item item = key == null ? null : FabricRegistries.ITEMS.getValue(key);
                 if (item == null || item == Items.AIR)
                 {
-                    Log.getLogger().warn("Invalid recruitment item: " + item);
+                    Log.getLogger().warn("Invalid recruitment item: " + itemString);
                     continue;
                 }
 
                 try
                 {
-                    final int rarity = Integer.parseInt(split[split.length - 1]);
+                    final int rarity = Integer.parseInt(split[split.length - 1].trim());
+                    if (rarity <= 0)
+                    {
+                        Log.getLogger().warn("Invalid recruitment weight for: " + itemString);
+                        continue;
+                    }
                     recruitmentCostsWeights.add(new Tuple<>(item, rarity));
                 }
                 catch (final NumberFormatException ex)

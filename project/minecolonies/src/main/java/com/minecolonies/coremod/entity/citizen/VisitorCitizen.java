@@ -27,7 +27,6 @@ import com.minecolonies.coremod.network.messages.server.colony.OpenInventoryMess
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.syncher.EntityDataAccessor;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.InteractionHand;
@@ -171,41 +170,31 @@ VisitorCitizen extends AbstractEntityCitizen
     @Override
     public boolean hurt(@NotNull final DamageSource damageSource, final float damage)
     {
-        if (!(damageSource.getEntity() instanceof EntityCitizen) && super.hurt(damageSource, damage))
+        final Entity source = damageSource.getEntity();
+        if (source instanceof EntityCitizen) return false;
+        if (source instanceof Player player)
         {
-            if (damageSource.getEntity() instanceof LivingEntity && damage > 1.01f)
+            final var colony = level().isClientSide
+              ? IColonyManager.getInstance().getColonyView(citizenColonyHandler.getColonyId(), level().dimension())
+              : citizenData == null ? null : citizenData.getColony();
+            if (colony != null && !colony.getPermissions().hasPermission(player, Action.HURT_VISITOR)) return false;
+        }
+        if (!super.hurt(damageSource, damage)) return false;
+        if (!level().isClientSide && source instanceof LivingEntity attacker && damage > 1.01f && citizenData != null)
+        {
+            final IBuilding home = citizenData.getHomeBuilding();
+            if (home != null && home.hasModule(BuildingModules.TAVERN_VISITOR))
             {
-                final IBuilding home = getCitizenData().getHomeBuilding();
-                if (home.hasModule(BuildingModules.TAVERN_VISITOR))
+                final var visitors = citizenData.getColony().getVisitorManager();
+                for (final Integer id : home.getModule(BuildingModules.TAVERN_VISITOR).getExternalCitizens())
                 {
-                    final TavernBuildingModule module = home.getModule(BuildingModules.TAVERN_VISITOR);
-                    for (final Integer id : module.getExternalCitizens())
-                    {
-                        ICitizenData data = citizenColonyHandler.getColony().getVisitorManager().getCivilian(id);
-                        if (data != null && data.getEntity().isPresent() && data.getEntity().get().getLastHurtByMob() == null)
-                        {
-                            data.getEntity().get().setLastHurtByMob((LivingEntity) damageSource.getEntity());
-                        }
-                    }
-                }
-
-                final Entity sourceEntity = damageSource.getEntity();
-                if (sourceEntity instanceof Player)
-                {
-                    if (sourceEntity instanceof ServerPlayer)
-                    {
-                        return damage <= 1 || getCitizenColonyHandler().getColony().getPermissions().hasPermission((Player) sourceEntity, Action.HURT_VISITOR);
-                    }
-                    else
-                    {
-                        final IColonyView colonyView = IColonyManager.getInstance().getColonyView(getCitizenColonyHandler().getColonyId(), level().dimension());
-                        return damage <= 1 || colonyView == null || colonyView.getPermissions().hasPermission((Player) sourceEntity, Action.HURT_VISITOR);
-                    }
+                    final var data = visitors.getVisitor(id);
+                    final var ally = data == null ? null : data.getEntity().orElse(null);
+                    if (ally != null && ally.isAlive() && ally.getLastHurtByMob() == null) ally.setLastHurtByMob(attacker);
                 }
             }
-            return true;
         }
-        return false;
+        return true;
     }
 
     /**
@@ -621,6 +610,7 @@ VisitorCitizen extends AbstractEntityCitizen
     public void readAdditionalSaveData(final CompoundTag compound)
     {
         super.readAdditionalSaveData(compound);
+        citizenDiseaseHandler.read(compound);
 
         if (compound.contains(TAG_COLONY_ID))
         {
@@ -632,7 +622,6 @@ VisitorCitizen extends AbstractEntityCitizen
             }
         }
 
-        citizenDiseaseHandler.read(compound);
     }
 
     @Override
@@ -645,9 +634,10 @@ VisitorCitizen extends AbstractEntityCitizen
             if (colony != null && getCitizenData() != null)
             {
                 colony.getVisitorManager().removeCivilian(getCitizenData());
-                if (getCitizenData().getHomeBuilding() instanceof TavernBuildingModule)
+                final var home = getCitizenData().getHomeBuilding();
+                if (home != null && home.hasModule(TavernBuildingModule.class))
                 {
-                    TavernBuildingModule tavern = (TavernBuildingModule) getCitizenData().getHomeBuilding();
+                    final TavernBuildingModule tavern = home.getFirstModuleOccurance(TavernBuildingModule.class);
                     tavern.setNoVisitorTime(level().getRandom().nextInt(5000) + 30000);
                 }
 

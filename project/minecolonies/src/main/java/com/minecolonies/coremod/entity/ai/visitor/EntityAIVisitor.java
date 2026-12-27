@@ -9,10 +9,8 @@ import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.DamageSourceKeys;
 import com.minecolonies.api.util.Log;
 import com.minecolonies.api.util.WorldUtil;
-import com.minecolonies.coremod.colony.VisitorData;
-import com.minecolonies.coremod.colony.buildings.DefaultBuildingInstance;
+import com.minecolonies.api.colony.IVisitorData;
 import com.minecolonies.coremod.colony.buildings.modules.BuildingModules;
-import com.minecolonies.coremod.colony.buildings.modules.TavernBuildingModule;
 import com.minecolonies.coremod.entity.SittingEntity;
 import com.minecolonies.coremod.entity.citizen.VisitorCitizen;
 import net.minecraft.core.BlockPos;
@@ -50,7 +48,7 @@ public class EntityAIVisitor implements IState
     /**
      * The tavern building for the citizen
      */
-    private DefaultBuildingInstance tavern;
+    private IBuilding tavern;
 
     /**
      * Times out entity action going back to a deciding state
@@ -74,15 +72,15 @@ public class EntityAIVisitor implements IState
 
         ITickRateStateMachine<IState> stateMachine = entity.getEntityStateController();
         stateMachine.addTransition(new TickingTransition<>(EntityState.INIT, this::isEntityLoaded, () -> VisitorState.IDLE, 50));
-        stateMachine.addTransition(new TickingTransition<>(VisitorState.IDLE, () -> true, this::decide, 50));
-        stateMachine.addTransition(new TickingTransition<>(VisitorState.WANDERING, this::wander, () -> VisitorState.IDLE, 200));
-        stateMachine.addTransition(new TickingTransition<>(VisitorState.WANDERING, this::shouldFight, () -> VisitorState.COMBAT, 200));
-        stateMachine.addTransition(new TickingTransition<>(VisitorState.SITTING, this::sit, () -> VisitorState.IDLE, 50));
-        stateMachine.addTransition(new TickingTransition<>(VisitorState.SITTING, this::shouldFight, () -> VisitorState.COMBAT, 50));
-        stateMachine.addTransition(new TickingTransition<>(VisitorState.COMBAT, this::doFight, () -> VisitorState.IDLE, COMBAT_UPDATE_RATE));
         stateMachine.addTransition(new TickingTransition<>(VisitorState.IDLE, this::reduceTime, stateMachine::getState, 50));
         stateMachine.addTransition(new TickingTransition<>(VisitorState.WANDERING, this::reduceTime, stateMachine::getState, 50));
         stateMachine.addTransition(new TickingTransition<>(VisitorState.SITTING, this::reduceTime, stateMachine::getState, 50));
+        stateMachine.addTransition(new TickingTransition<>(VisitorState.IDLE, () -> true, this::decide, 50));
+        stateMachine.addTransition(new TickingTransition<>(VisitorState.WANDERING, this::shouldFight, () -> VisitorState.COMBAT, 50));
+        stateMachine.addTransition(new TickingTransition<>(VisitorState.WANDERING, this::wander, () -> VisitorState.IDLE, 200));
+        stateMachine.addTransition(new TickingTransition<>(VisitorState.SITTING, this::shouldFight, () -> VisitorState.COMBAT, 50));
+        stateMachine.addTransition(new TickingTransition<>(VisitorState.SITTING, this::sit, () -> VisitorState.IDLE, 50));
+        stateMachine.addTransition(new TickingTransition<>(VisitorState.COMBAT, this::doFight, () -> VisitorState.IDLE, COMBAT_UPDATE_RATE));
     }
 
     /**
@@ -97,10 +95,6 @@ public class EntityAIVisitor implements IState
         if (citizen.getCitizenData().getSaturation() <= 0)
         {
             citizen.getCitizenColonyHandler().getColony().getVisitorManager().removeCivilian(citizen.getCitizenData());
-            if (tavern != null)
-            {
-                tavern.getFirstModuleOccurance(TavernBuildingModule.class).removeCitizen(citizen.getCivilianID());
-            }
             return true;
         }
         return false;
@@ -113,7 +107,7 @@ public class EntityAIVisitor implements IState
      */
     private boolean doFight()
     {
-        if (target == null || !target.isAlive() || (actionTimeoutCounter -= COMBAT_UPDATE_RATE) <= 0)
+        if (target == null || !target.isAlive() || target.level() != citizen.level() || (actionTimeoutCounter -= COMBAT_UPDATE_RATE) <= 0)
         {
             target = null;
             citizen.setLastHurtByMob(null);
@@ -137,7 +131,7 @@ public class EntityAIVisitor implements IState
      */
     private boolean wander()
     {
-        if ((actionTimeoutCounter -= 50) <= 0)
+        if ((actionTimeoutCounter -= 200) <= 0)
         {
             return true;
         }
@@ -150,6 +144,14 @@ public class EntityAIVisitor implements IState
     {
         if (getTarget() != null)
         {
+            if (!target.isAlive() || target.level() != citizen.level())
+            {
+                target = null;
+                citizen.setTarget(null);
+                citizen.setLastHurtByMob(null);
+                return false;
+            }
+            resetLogic();
             actionTimeoutCounter = 30 * 20;
             return true;
         }
@@ -174,7 +176,7 @@ public class EntityAIVisitor implements IState
             final BlockPos pos = tavern.getModule(BuildingModules.TAVERN_VISITOR).getFreeSitPosition();
             if (pos != null)
             {
-                ((VisitorData) citizen.getCitizenData()).setSittingPosition(pos);
+                ((IVisitorData) citizen.getCitizenData()).setSittingPosition(pos);
                 citizen.isWorkerAtSiteWithMove(pos, 1);
                 actionTimeoutCounter = citizen.getRandom().nextInt(2500) + 3000;
                 return VisitorState.SITTING;
@@ -199,7 +201,7 @@ public class EntityAIVisitor implements IState
     {
         if ((actionTimeoutCounter -= 50) <= 0)
         {
-            ((VisitorData) citizen.getCitizenData()).setSittingPosition(BlockPos.ZERO);
+            resetLogic();
             return true;
         }
 
@@ -208,7 +210,7 @@ public class EntityAIVisitor implements IState
             return false;
         }
 
-        final BlockPos moveTo = ((VisitorData) citizen.getCitizenData()).getSittingPosition();
+        final BlockPos moveTo = ((IVisitorData) citizen.getCitizenData()).getSittingPosition();
         if (citizen.isWorkerAtSiteWithMove(moveTo, 1))
         {
             SittingEntity.sitDown(moveTo, citizen, actionTimeoutCounter);
@@ -231,10 +233,10 @@ public class EntityAIVisitor implements IState
         IBuilding building = citizen.getCitizenData().getHomeBuilding();
         if (building.hasModule(BuildingModules.TAVERN_VISITOR))
         {
-            tavern = (DefaultBuildingInstance) building;
+            tavern = building;
         }
 
-        ((VisitorData) citizen.getCitizenData()).setSittingPosition(BlockPos.ZERO);
+        ((IVisitorData) citizen.getCitizenData()).setSittingPosition(BlockPos.ZERO);
 
         return WorldUtil.isEntityBlockLoaded(citizen.level(), citizen.blockPosition());
     }
@@ -272,7 +274,8 @@ public class EntityAIVisitor implements IState
      */
     private void resetLogic()
     {
-        ((VisitorData) citizen.getCitizenData()).setSittingPosition(BlockPos.ZERO);
+        if (citizen.getVehicle() instanceof SittingEntity) citizen.stopRiding();
+        if (citizen.getCitizenData() instanceof IVisitorData guest) guest.setSittingPosition(BlockPos.ZERO);
     }
 
     /**

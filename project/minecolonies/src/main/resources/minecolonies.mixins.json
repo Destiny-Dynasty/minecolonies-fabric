@@ -10,6 +10,7 @@
     "LevelChunkMixin",
     "FarmBlockMixin",
     "EntityDimensionTravelMixin",
+    "EntityRemovalMixin",
     "ExplosionMixin",
     "ItemEntityMixin",
     "NameTagItemMixin",

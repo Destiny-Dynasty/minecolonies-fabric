@@ -64,7 +64,8 @@ public class VisitorDataView extends CitizenDataView implements IVisitorViewData
     {
         super.deserialize(buf);
         recruitmentCosts = buf.readItem();
-        recruitmentCosts.setCount(buf.readInt());
+        final int quantity = buf.readInt();
+        if (!recruitmentCosts.isEmpty()) recruitmentCosts.setCount(Math.max(0, quantity));
         final UUID next = buf.readBoolean() ? buf.readUUID() : null;
         if (!java.util.Objects.equals(textureUUID, next))
         {

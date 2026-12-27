@@ -172,6 +172,8 @@ public class TavernBuildingModule extends AbstractBuildingModule implements IDef
      */
     private void spawnVisitor()
     {
+        final List<com.minecolonies.api.util.Tuple<Item, Integer>> recruitCosts = IColonyManager.getInstance().getCompatibilityManager().getRecruitmentCostsWeights();
+        if (recruitCosts.isEmpty()) return;
         IVisitorData newCitizen = (IVisitorData) building.getColony().getVisitorManager().createAndRegisterCivilianData();
         externalCitizens.add(newCitizen.getId());
 
@@ -179,7 +181,6 @@ public class TavernBuildingModule extends AbstractBuildingModule implements IDef
         newCitizen.setHomeBuilding(building);
 
         int recruitLevel = building.getColony().getWorld().random.nextInt(10 * building.getBuildingLevel()) + 15;
-        List<com.minecolonies.api.util.Tuple<Item, Integer>> recruitCosts = IColonyManager.getInstance().getCompatibilityManager().getRecruitmentCostsWeights();
 
         if (newCitizen.getName().contains("Ray"))
         {
@@ -226,7 +227,7 @@ public class TavernBuildingModule extends AbstractBuildingModule implements IDef
             boots = new ItemStack(Items.DIAMOND_BOOTS);
         }
 
-        newCitizen.setRecruitCosts(new ItemStack(cost.getA(), (int) (recruitLevel * 3.0 / cost.getB())));
+        newCitizen.setRecruitCosts(new ItemStack(cost.getA(), Math.max(1, recruitLevel * 3 / cost.getB())));
 
         if (!CustomVisitorListener.chanceCustomVisitors(newCitizen))
         {
@@ -261,12 +262,13 @@ public class TavernBuildingModule extends AbstractBuildingModule implements IDef
     @Override
     public void deserializeNBT(final CompoundTag nbt)
     {
+        externalCitizens.clear();
         final ListTag visitorlist = nbt.getList(TAG_VISITORS, TAG_COMPOUND);
         for (final Tag data : visitorlist)
         {
             final int id = ((CompoundTag) data).getInt(TAG_VISITOR_ID);
             final ICitizenData citizenData = building.getColony().getVisitorManager().getCivilian(id);
-            if (citizenData != null)
+            if (citizenData != null && !externalCitizens.contains(id))
             {
                 externalCitizens.add(id);
                 citizenData.setHomeBuilding(building);
@@ -309,10 +311,13 @@ public class TavernBuildingModule extends AbstractBuildingModule implements IDef
     @Override
     public void onDestroyed()
     {
-        for (final Integer id : externalCitizens)
+        final var manager = building.getColony().getVisitorManager();
+        for (final Integer id : List.copyOf(externalCitizens))
         {
-            building.getColony().getVisitorManager().removeCivilian(building.getColony().getVisitorManager().getVisitor(id));
+            final IVisitorData guest = manager.getVisitor(id);
+            if (guest != null && guest.getHomeBuilding() == building) manager.removeCivilian(guest);
         }
+        externalCitizens.clear();
     }
 
     /**
@@ -397,8 +402,7 @@ public class TavernBuildingModule extends AbstractBuildingModule implements IDef
      */
     public boolean removeCitizen(final Integer id)
     {
-        externalCitizens.remove(id);
-        return false;
+        return externalCitizens.remove(id);
     }
 
     /**

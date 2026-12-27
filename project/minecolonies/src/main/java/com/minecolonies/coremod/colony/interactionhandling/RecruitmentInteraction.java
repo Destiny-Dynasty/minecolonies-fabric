@@ -16,7 +16,6 @@ import com.minecolonies.api.util.MessageUtils;
 import com.minecolonies.api.util.Tuple;
 import com.minecolonies.api.util.constant.Constants;
 import com.minecolonies.coremod.MineColonies;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.resources.ResourceLocation;
@@ -151,6 +150,7 @@ public class RecruitmentInteraction extends ServerCitizenInteraction
         if (response.equals(recruitAnswer.getA()) && data instanceof IVisitorData)
         {
             IColony colony = data.getColony();
+            if (colony.getVisitorManager().getVisitor(data.getId()) != data) return;
             if (colony.getCitizenManager().getCurrentCitizenCount() < colony.getCitizenManager().getPotentialMaxCitizens())
             {
                 if (player.isCreative() || InventoryUtils.attemptReduceStackInItemHandler(new InvWrapper(player.getInventory()),
@@ -162,7 +162,7 @@ public class RecruitmentInteraction extends ServerCitizenInteraction
                     data.setHomeBuilding(null);
                     data.setJob(null);
 
-                    if (colony.getWorld().random.nextInt(100) <= MineColonies.getConfig().getServer().badVisitorsChance.get())
+                    if (colony.getWorld().random.nextInt(100) < MineColonies.getConfig().getServer().badVisitorsChance.get())
                     {
                         MessageUtils.format(MESSAGE_RECRUITMENT_RAN_OFF, data.getName()).sendTo(colony).forAllPlayers();
                         return;
@@ -175,7 +175,6 @@ public class RecruitmentInteraction extends ServerCitizenInteraction
 
                     // Exchange entities
                     newCitizen.updateEntityIfNecessary();
-                    data.getEntity().ifPresent(e -> e.remove(Entity.RemovalReason.DISCARDED));
 
                     if (data.hasCustomTexture())
                     {
