@@ -167,7 +167,7 @@ public class RequestTag implements IDeliverable
     @Override
     public IDeliverable copyWithCount(final int newCount)
     {
-        return new RequestTag(theTag, result, newCount, minCount);
+        return new RequestTag(theTag, result.copy(), newCount, Math.min(minCount, newCount));
     }
 
     @Override
@@ -185,15 +185,15 @@ public class RequestTag implements IDeliverable
         return getCount() == tag1.getCount() &&
                  getMinimumCount() == tag1.getMinimumCount() &&
                  getTag().equals(tag1.getTag()) &&
-                 getResult().equals(tag1.getResult());
+                 ItemStack.matches(getResult(), tag1.getResult());
     }
 
     @Override
     public int hashCode()
     {
-        int result1 = theTag.location().toString().hashCode();
-        result1 = 31 * result1 + getResult().hashCode();
-        return result1;
+        int hash = 31 * theTag.hashCode() + count;
+        hash = 31 * hash + minCount;
+        return 31 * hash + result.getItem().hashCode();
     }
 
     /**

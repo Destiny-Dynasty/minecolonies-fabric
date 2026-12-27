@@ -1,8 +1,7 @@
 package com.minecolonies.coremod.entity.ai.basic;
 
-import com.google.common.collect.ImmutableList;
+import com.minecolonies.api.colony.requestsystem.requestable.StackList;
 import com.google.common.collect.Lists;
-import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.interactionhandling.ChatPriority;
@@ -283,38 +282,25 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     private IAIState getNeededItem()
     {
-        if (needsCurrently == null)
+        if (needsCurrently == null) return getStateAfterPickUp();
+        if (walkTo == null)
         {
+            final var hut = building.getTileEntity();
+            walkTo = hut == null ? null : hut.getPositionOfChestWithItemStack(needsCurrently.getA());
+            if (walkTo == null) return getStateAfterPickUp();
+        }
+        if (!WorldUtil.isBlockLoaded(world, walkTo) || walkToBlock(walkTo))
+        {
+            if (++pickUpCounter < PICKUP_ATTEMPTS) return getState();
+            // Re-evaluate the container without reaching through an unloaded chunk.
+            pickUpCounter = 0;
+            walkTo = null;
             return getStateAfterPickUp();
         }
-        else
-        {
-            if (walkTo == null)
-            {
-                final BlockPos pos = building.getTileEntity().getPositionOfChestWithItemStack(needsCurrently.getA());
-                if (pos == null)
-                {
-                    return getStateAfterPickUp();
-                }
-                walkTo = pos;
-            }
-
-            if (walkToBlock(walkTo) && pickUpCounter++ < PICKUP_ATTEMPTS)
-            {
-                return getState();
-            }
-
-            pickUpCounter = 0;
-
-            if (!tryTransferFromPosToWorkerIfNeeded(walkTo, needsCurrently))
-            {
-                walkTo = null;
-                return getState();
-            }
-        }
-
+        pickUpCounter = 0;
+        final BlockPos container = walkTo;
         walkTo = null;
-        return getStateAfterPickUp();
+        return tryTransferFromPosToWorkerIfNeeded(container, needsCurrently) ? getStateAfterPickUp() : getState();
     }
 
     /**
@@ -825,29 +811,15 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
 
     protected boolean checkForToolOrWeapon(@NotNull final IToolType toolType, final int minimalLevel)
     {
-        final ImmutableList<IRequest<? extends Tool>> openToolRequests =
-          building.getOpenRequestsOfTypeFiltered(
-            worker.getCitizenData(),
-            TypeToken.of(Tool.class),
-            r -> r.getRequest().getToolClass().equals(toolType) && r.getRequest().getMinLevel() >= minimalLevel);
-        final ImmutableList<IRequest<? extends Tool>> completedToolRequests =
-          building.getCompletedRequestsOfTypeFiltered(
-            worker.getCitizenData(),
-            TypeToken.of(Tool.class),
-            r -> r.getRequest().getToolClass().equals(toolType) && r.getRequest().getMinLevel() >= minimalLevel);
-
-        if (checkForNeededTool(toolType, minimalLevel))
+        if (!checkForNeededTool(toolType, minimalLevel)) return false;
+        final var citizen = worker.getCitizenData();
+        if (!building.hasWorkerRequest(citizen, r -> r.getRequest() instanceof Tool tool
+          && tool.getToolClass().equals(toolType) && tool.getMinLevel() >= minimalLevel))
         {
-            if (openToolRequests.isEmpty() && completedToolRequests.isEmpty())
-            {
-                final Tool request = new Tool(toolType, minimalLevel, building.getMaxToolLevel() < minimalLevel ? minimalLevel : building.getMaxToolLevel());
-                worker.getCitizenData().createRequest(request);
-            }
-            delay = 0;
-            return true;
+            citizen.createRequest(new Tool(toolType, minimalLevel, Math.max(minimalLevel, building.getMaxToolLevel())));
         }
-
-        return false;
+        delay = 0;
+        return true;
     }
 
     /**
@@ -859,21 +831,11 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     protected void checkForToolorWeaponASync(@NotNull final IToolType toolType, final int minimalLevel, final int maximalLevel)
     {
-        final ImmutableList<IRequest<? extends Tool>> openToolRequests =
-          building.getOpenRequestsOfTypeFiltered(
-            worker.getCitizenData(),
-            TypeToken.of(Tool.class),
-            r -> r.getRequest().getToolClass().equals(toolType) && r.getRequest().getMinLevel() >= minimalLevel);
-        final ImmutableList<IRequest<? extends Tool>> completedToolRequests =
-          building.getCompletedRequestsOfTypeFiltered(
-            worker.getCitizenData(),
-            TypeToken.of(Tool.class),
-            r -> r.getRequest().getToolClass().equals(toolType) && r.getRequest().getMinLevel() >= minimalLevel);
-
-        if (openToolRequests.isEmpty() && completedToolRequests.isEmpty() && !hasOpenToolRequest(toolType))
+        final var citizen = worker.getCitizenData();
+        if (!building.hasWorkerRequest(citizen, r -> r.getRequest() instanceof Tool tool && tool.getToolClass().equals(toolType)
+              && (tool.getMinLevel() >= minimalLevel || r.getState() != RequestState.COMPLETED)))
         {
-            final Tool request = new Tool(toolType, minimalLevel, maximalLevel);
-            worker.getCitizenData().createRequestAsync(request);
+            citizen.createRequestAsync(new Tool(toolType, minimalLevel, maximalLevel));
         }
     }
 
@@ -890,18 +852,6 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
         {
             worker.getCitizenColonyHandler().getColony().getRequestManager().updateRequestState(token.getId(), RequestState.CANCELLED);
         }
-    }
-
-    /**
-     * Check if there is an open request for a certain tooltype.
-     *
-     * @param key the tooltype.
-     * @return true if so.
-     */
-    private boolean hasOpenToolRequest(final IToolType key)
-    {
-        return building.hasWorkerOpenRequestsFiltered(worker.getCitizenData().getId(),
-          iRequest -> iRequest.getRequest() instanceof Tool && ((Tool) iRequest.getRequest()).getToolClass() == key);
     }
 
     /**
@@ -940,6 +890,7 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
             final Predicate<ItemStack> toolPredicate = stack -> ItemStackUtils.hasToolLevel(stack, toolType, minimalLevel, building.getMaxToolLevel());
             for (final BlockPos pos : building.getContainerSnapshot())
             {
+                if (!WorldUtil.isBlockLoaded(world, pos)) continue;
                 final BlockEntity entity = world.getBlockEntity(pos);
                 if (entity instanceof TileEntityRack)
                 {
@@ -1442,22 +1393,27 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     public boolean checkIfRequestForItemExistOrCreate(@NotNull final ItemStack stack, final int count, final int minCount)
     {
-        if (InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(),
-          s -> ItemStackUtils.compareItemStacksIgnoreStackSize(s, stack)))
+        if (stack.isEmpty() || count <= 0 || InventoryUtils.hasItemInItemHandler(getInventory(),
+          candidate -> ItemStackUtils.compareItemStacksIgnoreStackSize(candidate, stack))) return true;
+        if (!hasDeliveryFor(stack))
         {
-            return true;
+            worker.getCitizenData().createRequest(new Stack(stack, count, Math.min(count, minCount)));
         }
-
-        if (building.getOpenRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> r.getRequest().matches(stack)).isEmpty()
-              && building.getCompletedRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> r.getRequest().matches(stack)).isEmpty())
-        {
-            final Stack stackRequest = new Stack(stack, count, minCount);
-            worker.getCitizenData().createRequest(stackRequest);
-        }
-
         return false;
+    }
+
+    private boolean hasDeliveryFor(final ItemStack stack)
+    {
+        return building.hasWorkerRequest(worker.getCitizenData(), r -> r.getRequest() instanceof IDeliverable item && item.matches(stack));
+    }
+
+    /** Transfer what fits and calculate the shortfall from the actual transfer result. */
+    private int collectAvailable(final Predicate<ItemStack> accepts, final int count)
+    {
+        final var inventory = getInventory();
+        final int needed = count - InventoryUtils.getItemCountInItemHandler(inventory, accepts);
+        if (needed <= 0) return 0;
+        return InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandlerWithResult(building, accepts, needed, inventory);
     }
 
     /**
@@ -1517,37 +1473,13 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     public boolean checkIfRequestForItemExistOrCreateAsync(@NotNull final ItemStack stack, final int count, final int minCount, final boolean matchNBT)
     {
-        if (stack.isEmpty())
+        if (stack.isEmpty() || count <= 0) return true;
+        final int missing = collectAvailable(candidate -> ItemStackUtils.compareItemStacksIgnoreStackSize(candidate, stack, true, matchNBT), count);
+        if (missing == 0) return true;
+        if (!hasDeliveryFor(stack))
         {
-            return true;
+            worker.getCitizenData().createRequestAsync(new Stack(stack, missing, Math.min(missing, minCount), matchNBT));
         }
-
-        final int invCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), s -> ItemStackUtils.compareItemStacksIgnoreStackSize(s, stack));
-        if (invCount >= count)
-        {
-            return true;
-        }
-        final int updatedCount = count - invCount;
-        final int updatedMinCount = Math.min(updatedCount, minCount);
-
-        if (InventoryUtils.hasBuildingEnoughElseCount(building, new ItemStorage(stack, true, matchNBT), updatedMinCount) >= updatedMinCount &&
-              InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandler(
-                building, itemStack -> ItemStackUtils.compareItemStacksIgnoreStackSize(itemStack, stack, true, matchNBT),
-                updatedCount,
-                worker.getInventoryCitizen()))
-        {
-            return true;
-        }
-
-        if (building.getOpenRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> r.getRequest().matches(stack)).isEmpty()
-            && building.getCompletedRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> r.getRequest().matches(stack)).isEmpty())
-        {
-            final Stack stackRequest = new Stack(stack, updatedCount, updatedMinCount, matchNBT);
-            worker.getCitizenData().createRequestAsync(stackRequest);
-        }
-
         return false;
     }
 
@@ -1558,33 +1490,22 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     public boolean checkIfRequestForItemExistOrCreate(@NotNull final IDeliverable deliverable)
     {
-        final int invCount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), deliverable::matches);
-        if (invCount >= deliverable.getCount())
+        final int missing = collectAvailable(deliverable::matches, deliverable.getCount());
+        if (missing == 0) return true;
+        final boolean pending = deliverable instanceof Stack stack ? hasDeliveryFor(stack.getStack())
+          : building.hasWorkerRequest(worker.getCitizenData(), r -> sameDelivery(r.getRequest(), deliverable));
+        if (!pending)
         {
-            return true;
+            worker.getCitizenData().createRequestAsync(missing == deliverable.getCount() ? deliverable : deliverable.copyWithCount(missing));
         }
-        final int updatedCount = deliverable.getCount() - invCount;
-        final int updatedMinCount = Math.min(updatedCount, deliverable.getMinimumCount());
-
-        if (InventoryUtils.hasBuildingEnoughElseCount(building,
-          deliverable::matches, updatedMinCount) >= updatedMinCount &&
-              InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandler(
-                building, deliverable::matches,
-                updatedCount,
-                worker.getInventoryCitizen()))
-        {
-            return true;
-        }
-
-        if (building.getOpenRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> r.getRequest().getClass().equals(deliverable.getClass())).isEmpty()
-              && building.getCompletedRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.DELIVERABLE,
-          (IRequest<? extends IDeliverable> r) -> r.getRequest().getClass().equals(deliverable.getClass())).isEmpty())
-        {
-            worker.getCitizenData().createRequestAsync(deliverable);
-        }
-
         return false;
+    }
+
+    private static boolean sameDelivery(final Object existing, final IDeliverable requested)
+    {
+        if (existing instanceof RequestTag tag && requested instanceof RequestTag wanted) return tag.getTag().equals(wanted.getTag());
+        if (existing instanceof StackList list && requested instanceof StackList wanted) return list.hasSameOptions(wanted);
+        return existing != null && existing.getClass() == requested.getClass();
     }
 
     /**
@@ -1595,30 +1516,12 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
      */
     public boolean checkIfRequestForTagExistOrCreateAsync(@NotNull final TagKey<Item> tag, final int count)
     {
-        if (InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(), stack -> stack.is(tag) && stack.getCount() >= count))
+        final int missing = collectAvailable(stack -> stack.is(tag), count);
+        if (missing == 0) return true;
+        if (!building.hasWorkerRequest(worker.getCitizenData(), r -> r.getRequest() instanceof RequestTag item && item.getTag().equals(tag)))
         {
-            return true;
+            worker.getCitizenData().createRequestAsync(new RequestTag(tag, missing));
         }
-
-        if (InventoryUtils.hasBuildingEnoughElseCount(building,
-          itemStack -> itemStack.is(tag), count) >= count &&
-              InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandler(
-                building, itemStack -> itemStack.is(tag),
-                count,
-                worker.getInventoryCitizen()))
-        {
-            return true;
-        }
-
-        if (building.getOpenRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.TAG_REQUEST,
-          (IRequest<? extends RequestTag> r) -> r.getRequest().getTag().equals(tag)).isEmpty()
-            && building.getCompletedRequestsOfTypeFiltered(worker.getCitizenData(), TypeConstants.TAG_REQUEST,
-          (IRequest<? extends RequestTag> r) -> r.getRequest().getTag().equals(tag)).isEmpty())
-        {
-            final IDeliverable tagRequest = new RequestTag(tag, count);
-            worker.getCitizenData().createRequestAsync(tagRequest);
-        }
-
         return false;
     }
 
@@ -1633,26 +1536,13 @@ public abstract class AbstractEntityAIBasic<J extends AbstractJob<?, J>, B exten
     private boolean tryTransferFromPosToWorkerIfNeeded(final BlockPos pos, @NotNull final Tuple<Predicate<ItemStack>, Integer> predicate)
     {
         final BlockEntity entity = world.getBlockEntity(pos);
-        if (entity == null)
-        {
-            return true;
-        }
-
-        int existingAmount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), predicate.getA());
-        int amount;
-        if (predicate.getB() > existingAmount)
-        {
-            amount = predicate.getB() - existingAmount;
-        }
-        else
-        {
-            return true; // has already needed transfers...
-        }
-
-        InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandlerWithResult(entity, predicate.getA(), amount, worker.getInventoryCitizen());
-        existingAmount = InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), predicate.getA());
-        // has already needed transfers...
-        return existingAmount >= predicate.getB();
+        if (entity == null) return true;
+        final int needed = predicate.getB() - InventoryUtils.getItemCountInItemHandler(getInventory(), predicate.getA());
+        if (needed <= 0) return true;
+        final int missing = InventoryUtils.transferXOfFirstSlotInProviderWithIntoNextFreeSlotInItemHandlerWithResult(
+          entity, predicate.getA(), needed, getInventory());
+        // A partial transfer can continue from another chest. If nothing moved, recheck the task and available space.
+        return missing == 0 || missing == needed;
     }
 
     /**

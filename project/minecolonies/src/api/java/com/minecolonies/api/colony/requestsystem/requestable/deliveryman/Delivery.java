@@ -163,7 +163,7 @@ public class Delivery extends AbstractDeliverymanRequestable
         int result = super.hashCode();
         result = 31 * result + getStart().hashCode();
         result = 31 * result + getTarget().hashCode();
-        result = 31 * result + getStack().hashCode();
+        result = 31 * result + getStack().getItem().hashCode();
         return result;
     }
 

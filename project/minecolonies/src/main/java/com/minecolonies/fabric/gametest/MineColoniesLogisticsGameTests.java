@@ -1,5 +1,10 @@
 package com.minecolonies.fabric.gametest;
 
+import net.minecraft.tags.ItemTags;
+import com.minecolonies.api.colony.requestsystem.requestable.crafting.PublicCrafting;
+import com.minecolonies.api.colony.requestsystem.requestable.StackList;
+import com.minecolonies.api.colony.requestsystem.requestable.RequestTag;
+import com.minecolonies.api.colony.requestsystem.requestable.Food;
 import com.minecolonies.api.colony.requestsystem.requestable.Stack;
 import com.minecolonies.api.util.CraftingUtils;
 import com.minecolonies.coremod.colony.buildings.workerbuildings.BuildingCrusher;
@@ -69,6 +74,37 @@ import java.util.Set;
 public final class MineColoniesLogisticsGameTests implements FabricGameTest
 {
     private static final String BATCH = "minecolonies_logistics";
+
+    @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
+    public void partialOrdersPreserveOptionsAndKeysAfterReload(final GameTestHelper helper)
+    {
+        final ItemStack oak = new ItemStack(Items.OAK_LOG);
+        final ItemStack birch = new ItemStack(Items.BIRCH_LOG);
+        final var tags = new RequestTag(ItemTags.LOGS, oak, 20, 10);
+        final var partial = tags.copyWithCount(2);
+        helper.assertTrue(partial.getMinimumCount() == 2 && partial.getResult() != oak
+          && partial.matches(birch) && !partial.matches(new ItemStack(Items.STONE)), "A split tag request kept an impossible minimum");
+        final var first = new StackList(List.of(oak, birch), "test", 20, 10, 2);
+        final var reordered = new StackList(List.of(birch.copy(), oak.copy(), oak.copy()), "test", 20, 10, 2);
+        helper.assertTrue(first.equals(reordered) && first.hashCode() == reordered.hashCode()
+          && !first.hasSameOptions(new StackList(List.of(birch), "test", 20, 10, 2))
+          && first.copyWithCount(2).getMinimumCount() == 2, "Alternative stacks depend on order or duplicates");
+        final Food food = new Food(6, new ItemStack(Items.APPLE), List.of(new ItemStorage(new ItemStack(Items.CARROT))), 2);
+        final var controller = StandardFactoryController.getInstance();
+        final var copy = Food.deserialize(controller, Food.serialize(controller, food));
+        helper.assertTrue(copy.equals(food) && copy.hashCode() == food.hashCode() && !copy.equals(new Food(6, 3))
+          && copy.copyWithCount(3).getResult().is(Items.APPLE), "Food filters or results were lost across save and split");
+        final StaticLocation origin = new StaticLocation(helper.absolutePos(BlockPos.ZERO), helper.getLevel().dimension());
+        final var delivery = new Delivery(origin, origin, oak, 1);
+        final var other = new Delivery(origin, origin, oak.copy(), 1);
+        helper.assertTrue(delivery.equals(other) && delivery.hashCode() == other.hashCode(), "Delivery keys used stack identity");
+        final IToken<?> id = controller.getNewInstance(TypeConstants.ITOKEN);
+        final var task = new PublicCrafting(birch, 3, id);
+        final var reloaded = new PublicCrafting(birch.copy(), 3, id);
+        helper.assertTrue(task.equals(reloaded) && task.hashCode() == reloaded.hashCode()
+          && !task.equals(new PublicCrafting(birch, 3, controller.getNewInstance(TypeConstants.ITOKEN))), "Workshop keys lost the recipe or used stack identity");
+        helper.succeed();
+    }
 
     @GameTest(template = FabricGameTest.EMPTY_STRUCTURE, batch = BATCH)
     public void repeatedRequirementsNeverDoubleSpendTheSameSlot(final GameTestHelper helper)
@@ -759,6 +795,14 @@ public final class MineColoniesLogisticsGameTests implements FabricGameTest
         helper.assertTrue(toolRecipe.fullFillRecipe(world, two) && two.getStackInSlot(0).is(Items.IRON_AXE)
           && two.getStackInSlot(0).getDamageValue() == 1 && two.getStackInSlot(1).is(Items.OAK_PLANKS),
           "Tool disappeared or skipped durability cost");
+        helper.assertTrue(toolRecipe.getCraftingToolsAndSecondaryOutputs() == toolRecipe.getCraftingToolsAndSecondaryOutputs()
+            && toolRecipe.canFullFillRecipe(1, Map.of(), two) && toolRecipe.fullFillRecipe(world, two)
+            && two.getStackInSlot(0).getDamageValue() == 2 && two.getStackInSlot(1).getCount() == 2, "A tool could not be reused after one craft");
+        final var lastUse = two.getStackInSlot(0).copy();
+        lastUse.setDamageValue(lastUse.getMaxDamage() - 1);
+        two.setStackInSlot(0, lastUse);
+        helper.assertTrue(toolRecipe.fullFillRecipe(world, two) && two.getStackInSlot(0).isEmpty()
+            && two.getStackInSlot(1).getCount() == 3 && !toolRecipe.fullFillRecipe(world, two), "Final durability duplicated a tool or skipped the last craft");
         helper.succeed();
     }
 

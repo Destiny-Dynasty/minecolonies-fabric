@@ -1564,7 +1564,27 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public boolean hasWorkerOpenRequestsFiltered(final int citizenId, @NotNull final Predicate<IRequest<?>> selectionPredicate)
     {
-        return getOpenRequests(citizenId).stream().anyMatch(selectionPredicate);
+        final var tokens = getOpenRequestsByCitizen().get(citizenId);
+        if (tokens == null || tokens.isEmpty()) return false;
+        final var manager = colony.getRequestManager();
+        for (final IToken<?> token : tokens)
+        {
+            final IRequest<?> request = manager.getRequestForToken(token);
+            if (request != null && selectionPredicate.test(request)) return true;
+        }
+        return false;
+    }
+
+    /** Query both outstanding orders and delivered materials still waiting for collection. */
+    public boolean hasWorkerRequest(final ICitizenData citizen, final Predicate<IRequest<?>> matches)
+    {
+        if (hasWorkerOpenRequestsFiltered(citizen.getId(), matches)) return true;
+        if (!hasCitizenCompletedRequests(citizen)) return false;
+        for (final IRequest<?> request : getCompletedRequests(citizen))
+        {
+            if (matches.test(request)) return true;
+        }
+        return false;
     }
 
     @Override
@@ -1594,7 +1614,7 @@ public abstract class AbstractBuilding extends AbstractBuildingContainer
     @Override
     public <R> boolean hasWorkerOpenRequestsOfType(final int citizenId, final TypeToken<R> requestType)
     {
-        return !getOpenRequestsOfType(citizenId, requestType).isEmpty();
+        return hasWorkerOpenRequestsFiltered(citizenId, request -> request.getType().isSubtypeOf(requestType));
     }
 
     @Override

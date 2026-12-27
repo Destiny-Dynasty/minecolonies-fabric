@@ -180,10 +180,14 @@ public class Food implements IDeliverable
     @Override
     public boolean matches(@NotNull final ItemStack stack)
     {
-        return ItemStackUtils.ISFOOD.test(stack)
-                 && !exclusionList.contains(new ItemStorage(stack))
-                 && !(ItemStackUtils.ISCOOKABLE.test(stack) && exclusionList.contains(new ItemStorage(MinecoloniesAPIProxy.getInstance().getFurnaceRecipes().getSmeltingResult(stack))))
-                 && (ItemStackUtils.ISCOOKABLE.test(stack) || stack.getItem().getFoodProperties().getNutrition() >= minNutrition);
+        if (!ItemStackUtils.ISFOOD.test(stack)) return false;
+        final boolean cookable = ItemStackUtils.ISCOOKABLE.test(stack);
+        if (!exclusionList.isEmpty())
+        {
+            if (exclusionList.contains(new ItemStorage(stack))) return false;
+            if (cookable && exclusionList.contains(new ItemStorage(MinecoloniesAPIProxy.getInstance().getFurnaceRecipes().getSmeltingResult(stack)))) return false;
+        }
+        return cookable || stack.getItem().getFoodProperties() != null && stack.getItem().getFoodProperties().getNutrition() >= minNutrition;
     }
 
     @Override
@@ -195,7 +199,7 @@ public class Food implements IDeliverable
     @Override
     public IDeliverable copyWithCount(final int newCount)
     {
-        return new Food(newCount, exclusionList, minNutrition);
+        return new Food(newCount, result.copy(), exclusionList, minNutrition);
     }
 
     @Override
@@ -236,7 +240,7 @@ public class Food implements IDeliverable
 
         final Food food = (Food) o;
 
-        if (getCount() != food.getCount())
+        if (count != food.count || minNutrition != food.minNutrition || !exclusionList.equals(food.exclusionList))
         {
             return false;
         }
@@ -246,9 +250,8 @@ public class Food implements IDeliverable
     @Override
     public int hashCode()
     {
-        int result1 = getCount();
-        result1 = 31 * result1 + getResult().hashCode();
-        return result1;
+        final int hash = 31 * (31 * count + minNutrition) + exclusionList.hashCode();
+        return 31 * hash + result.getItem().hashCode();
     }
 
     @Override

@@ -103,21 +103,19 @@ public abstract class AbstractCrafting implements IRequestable
     @Override
     public boolean equals(final Object o)
     {
-        if (this == o)
-        {
-            return true;
-        }
-        if (!(o instanceof AbstractCrafting))
-        {
-            return false;
-        }
-        final AbstractCrafting that = (AbstractCrafting) o;
-        return getCount() == that.getCount() && getMinCount() == that.getMinCount() && theStack.equals(that.theStack);
+        if (o == this) return true;
+        if (o == null || o.getClass() != getClass()) return false;
+        final AbstractCrafting other = (AbstractCrafting) o;
+        return count == other.count && minCount == other.minCount && Objects.equals(recipeToken, other.recipeToken)
+                 && ItemStack.matches(theStack, other.theStack);
     }
 
     @Override
     public int hashCode()
     {
-        return Objects.hash(theStack, getCount(), getMinCount());
+        int hash = 31 * theStack.getItem().hashCode() + theStack.getCount();
+        hash = 31 * hash + count;
+        hash = 31 * hash + minCount;
+        return 31 * hash + Objects.hashCode(recipeToken);
     }
 }

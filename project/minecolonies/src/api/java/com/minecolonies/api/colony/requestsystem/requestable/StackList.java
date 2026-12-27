@@ -13,7 +13,6 @@ import net.minecraft.network.FriendlyByteBuf;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -302,7 +301,7 @@ public class StackList implements IConcreteDeliverable, INonExhaustiveDeliverabl
         {
             for (final ItemStack tempStack : theStacks)
             {
-                if (!Collections.disjoint(stack.getTags().toList(), tempStack.getTags().toList()))
+                if (tempStack.getTags().anyMatch(stack::is))
                 {
                     return true;
                 }
@@ -345,7 +344,7 @@ public class StackList implements IConcreteDeliverable, INonExhaustiveDeliverabl
     @Override
     public IDeliverable copyWithCount(final int newCount)
     {
-        return new StackList(this.theStacks, this.matchMeta, this.matchNBT, this.matchOreDic, this.result, this.description, newCount, this.minCount, this.leftOver);
+        return new StackList(this.theStacks, this.matchMeta, this.matchNBT, this.matchOreDic, result.copy(), description, newCount, Math.min(newCount, minCount), leftOver);
     }
 
     @NotNull
@@ -367,47 +366,41 @@ public class StackList implements IConcreteDeliverable, INonExhaustiveDeliverabl
             return false;
         }
 
-        final StackList stack1 = (StackList) o;
+        final StackList other = (StackList) o;
+        return hasSameOptions(other) && ItemStackUtils.compareItemStacksIgnoreStackSize(result, other.result);
+    }
 
-        if (matchMeta != stack1.matchMeta)
+    /** Alternatives have set semantics. Order and repetitions do not change the selection. */
+    public boolean hasSameOptions(final StackList other)
+    {
+        if (matchMeta != other.matchMeta || matchNBT != other.matchNBT || matchOreDic != other.matchOreDic || leftOver != other.leftOver)
         {
             return false;
         }
-        if (matchNBT != stack1.matchNBT)
+        for (final ItemStack option : other.theStacks)
         {
-            return false;
+            if (!ItemStackUtils.compareItemStackListIgnoreStackSize(theStacks, option)) return false;
         }
-        if (matchOreDic != stack1.matchOreDic)
+        for (final ItemStack option : theStacks)
         {
-            return false;
+            if (!ItemStackUtils.compareItemStackListIgnoreStackSize(other.theStacks, option)) return false;
         }
-
-        for (final ItemStack tempStack : stack1.getStacks())
-        {
-            if (!ItemStackUtils.compareItemStackListIgnoreStackSize(getStacks(), tempStack))
-            {
-                return false;
-            }
-        }
-        for (final ItemStack tempStack : getStacks())
-        {
-            if (!ItemStackUtils.compareItemStackListIgnoreStackSize(stack1.getStacks(), tempStack))
-            {
-                return false;
-            }
-        }
-        return ItemStackUtils.compareItemStacksIgnoreStackSize(getResult(), stack1.getResult());
+        return true;
     }
 
     @Override
     public int hashCode()
     {
-        int result1 = getStacks().hashCode();
-        result1 = 31 * result1 + (matchMeta ? 1 : 0);
-        result1 = 31 * result1 + (matchNBT ? 1 : 0);
-        result1 = 31 * result1 + (matchOreDic ? 1 : 0);
-        result1 = 31 * result1 + getResult().hashCode();
-        return result1;
+        int options = 0;
+        for (final ItemStack option : theStacks)
+        {
+            options |= Integer.rotateLeft(option.getItem().hashCode(), 13);
+        }
+        int hash = 31 * options + (matchMeta ? 1 : 0);
+        hash = 31 * hash + (matchNBT ? 1 : 0);
+        hash = 31 * hash + (matchOreDic ? 1 : 0);
+        hash = 31 * hash + leftOver;
+        return 31 * hash + result.getItem().hashCode();
     }
 
     /**
