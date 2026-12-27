@@ -1,5 +1,6 @@
 package com.minecolonies.coremod.client.render;
 
+import net.minecraft.world.InteractionHand;
 import com.minecolonies.api.client.render.modeltype.CitizenModel;
 import com.minecolonies.api.client.render.modeltype.IModelType;
 import com.minecolonies.api.client.render.modeltype.ModModelTypes;
@@ -14,7 +15,6 @@ import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.MobRenderer;
-import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.world.item.ItemStack;
@@ -63,41 +63,43 @@ public class RenderBipedCitizen extends MobRenderer<AbstractEntityCitizen, Citiz
 
         final ItemStack mainHandStack = citizen.getMainHandItem();
         final ItemStack offHandStack = citizen.getOffhandItem();
-        final HumanoidModel.ArmPose armPoseMainHand = getArmPoseFrom(citizen, mainHandStack);
-        final HumanoidModel.ArmPose armPoseOffHand = getArmPoseFrom(citizen, offHandStack);
+        final HumanoidModel.ArmPose armPoseMainHand = getArmPoseFrom(citizen, mainHandStack, InteractionHand.MAIN_HAND);
+        final HumanoidModel.ArmPose armPoseOffHand = getArmPoseFrom(citizen, offHandStack, InteractionHand.OFF_HAND);
 
         updateArmPose(citizen, citizenModel, armPoseMainHand, armPoseOffHand);
 
-        if (isItGhostTime)
+        if (!isItGhostTime)
         {
-            RenderSystem.enableBlend();
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 0.3F);
-
             super.render(citizen, limbSwing, partialTicks, matrixStack, renderTypeBuffer, light);
-
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-
-            RenderSystem.disableBlend();
+            return;
         }
-        else
+
+        final boolean blend = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_BLEND);
+        final float[] color = RenderSystem.getShaderColor();
+        final float r = color[0], g = color[1], b = color[2], a = color[3];
+        try
         {
+            if (!blend) RenderSystem.enableBlend();
+            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 0.3F);
             super.render(citizen, limbSwing, partialTicks, matrixStack, renderTypeBuffer, light);
+        }
+        finally
+        {
+            RenderSystem.setShaderColor(r, g, b, a);
+            if (!blend) RenderSystem.disableBlend();
         }
     }
 
     private void setupMainModelFrom(@NotNull final AbstractEntityCitizen citizen)
     {
-        final IModelType modelType = IModelTypeRegistry.getInstance().getModelType(citizen.getModelType());
-        model = citizen.isFemale() ? modelType.getFemaleModel() : modelType.getMaleModel();
+        final var view = citizen.getCitizenDataView();
+        final boolean custom = view != null && view.getCustomTexture() != null;
+        final IModelType type = IModelTypeRegistry.getInstance().getModelType(custom ? ModModelTypes.CUSTOM_ID : citizen.getModelType());
+        final boolean female = !custom && citizen.isFemale();
+        model = type == null ? null : (female ? type.getFemaleModel() : type.getMaleModel());
         if (model == null)
         {
-            //no if base, or the next condition, get player model!
-            model = citizen.isFemale() ? modelType.getFemaleModel() : modelType.getMaleModel();
-        }
-
-        if (citizen.getCitizenDataView() != null && citizen.getCitizenDataView().getCustomTexture() != null)
-        {
-            model = IModelTypeRegistry.getInstance().getModelType(ModModelTypes.CUSTOM_ID).getMaleModel();
+            model = female ? ModModelTypes.SETTLER.getFemaleModel() : ModModelTypes.SETTLER.getMaleModel();
         }
 
         model.young = citizen.isBaby();
@@ -115,7 +117,8 @@ public class RenderBipedCitizen extends MobRenderer<AbstractEntityCitizen, Citiz
     {
         super.renderNameTag(entityIn, str, matrixStack, buffer, packedLight);
 
-        if (entityIn.getCitizenDataView() != null && entityIn.getCitizenDataView().hasVisibleInteractions())
+        final var view = entityIn.getCitizenDataView();
+        if (view != null && view.hasVisibleInteractions())
         {
             double distance = this.entityRenderDispatcher.distanceToSqr(entityIn.getX(), entityIn.getY(), entityIn.getZ());
             if (distance <= 4096.0D)
@@ -129,7 +132,7 @@ public class RenderBipedCitizen extends MobRenderer<AbstractEntityCitizen, Citiz
 
                 final Matrix4f pose = matrixStack.last().pose();
 
-                VertexConsumer r = buffer.getBuffer(RenderTypes.worldEntityIcon(entityIn.getCitizenDataView().getInteractionIcon()));
+                VertexConsumer r = buffer.getBuffer(RenderTypes.worldEntityIcon(view.getInteractionIcon()));
                 r.vertex(pose, -5, 0, 0).uv(0, 0).endVertex();
                 r.vertex(pose, -5, 10, 0).uv(0, 1).endVertex();
                 r.vertex(pose, 5, 10, 0).uv(1, 1).endVertex();
@@ -140,27 +143,18 @@ public class RenderBipedCitizen extends MobRenderer<AbstractEntityCitizen, Citiz
         }
     }
 
-    private HumanoidModel.ArmPose getArmPoseFrom(@NotNull final AbstractEntityCitizen citizen, final ItemStack mainHandStack)
+    private HumanoidModel.ArmPose getArmPoseFrom(final AbstractEntityCitizen citizen, final ItemStack stack, final InteractionHand hand)
     {
-        final UseAnim enumActionMainHand;
-        HumanoidModel.ArmPose pose = HumanoidModel.ArmPose.EMPTY;
-        if (!mainHandStack.isEmpty())
+        if (stack.isEmpty()) return HumanoidModel.ArmPose.EMPTY;
+        if (citizen.getUseItemRemainingTicks() > 0 && citizen.getUsedItemHand() == hand)
         {
-            pose = HumanoidModel.ArmPose.ITEM;
-            if (citizen.getUseItemRemainingTicks() > 0)
-            {
-                enumActionMainHand = mainHandStack.getUseAnimation();
-                if (enumActionMainHand == UseAnim.BLOCK)
-                {
-                    pose = HumanoidModel.ArmPose.BLOCK;
-                }
-                else if (enumActionMainHand == UseAnim.BOW)
-                {
-                    pose = HumanoidModel.ArmPose.BOW_AND_ARROW;
-                }
-            }
+            final UseAnim action = stack.getUseAnimation();
+            if (action == UseAnim.BLOCK) return HumanoidModel.ArmPose.BLOCK;
+            if (action == UseAnim.BOW) return HumanoidModel.ArmPose.BOW_AND_ARROW;
+            if (action == UseAnim.CROSSBOW) return HumanoidModel.ArmPose.CROSSBOW_CHARGE;
+            if (action == UseAnim.SPEAR) return HumanoidModel.ArmPose.THROW_SPEAR;
         }
-        return pose;
+        return HumanoidModel.ArmPose.ITEM;
     }
 
     private void updateArmPose(
@@ -185,10 +179,8 @@ public class RenderBipedCitizen extends MobRenderer<AbstractEntityCitizen, Citiz
     @Override
     public ResourceLocation getTextureLocation(final AbstractEntityCitizen entity)
     {
-        if (entity.getCitizenDataView() != null && entity.getCitizenDataView().getCustomTexture() != null)
-        {
-            return entity.getCitizenDataView().getCustomTexture();
-        }
-        return entity.getTexture();
+        final var view = entity.getCitizenDataView();
+        final ResourceLocation custom = view == null ? null : view.getCustomTexture();
+        return custom == null ? entity.getTexture() : custom;
     }
 }

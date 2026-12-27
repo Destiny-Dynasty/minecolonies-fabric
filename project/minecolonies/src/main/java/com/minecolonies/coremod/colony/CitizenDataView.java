@@ -31,7 +31,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static com.minecolonies.api.util.constant.TranslationConstants.COM_MINECOLONIES_COREMOD_GUI_TOWNHALL_CITIZEN_UNEMPLOYED;
 
@@ -107,7 +106,7 @@ public class CitizenDataView implements ICitizenDataView
     /**
      * List of primary interactions (sorted by priority).
      */
-    private List<IInteractionResponseHandler> sortedInteractions;
+    private List<IInteractionResponseHandler> sortedInteractions = List.of();
 
     /**
      * The citizen skill handler on the client side.
@@ -345,7 +344,11 @@ public class CitizenDataView implements ICitizenDataView
             if (handler != null) citizenChatOptions.put(handler.getId(), handler);
         }
 
-        sortedInteractions = citizenChatOptions.values().stream().sorted(Comparator.comparingInt(e -> e.getPriority().getPriority())).collect(Collectors.toList());
+        sortedInteractions = citizenChatOptions.isEmpty() ? List.of() : new ArrayList<>(citizenChatOptions.values());
+        if (sortedInteractions.size() > 1)
+        {
+            sortedInteractions.sort(Comparator.comparingInt(e -> e.getPriority().getPriority()));
+        }
 
         citizenHappinessHandler.read(buf.readNbt());
 
@@ -432,38 +435,15 @@ public class CitizenDataView implements ICitizenDataView
     @Override
     public boolean hasBlockingInteractions()
     {
-        if (sortedInteractions.isEmpty())
-        {
-            return false;
-        }
-
-        for (final IInteractionResponseHandler interaction : sortedInteractions)
-        {
-            if (interaction.getPriority().getPriority() >= ChatPriority.IMPORTANT.getPriority())
-            {
-                return true;
-            }
-        }
-
-        return false;
+        final int count = sortedInteractions.size();
+        return count > 0 && sortedInteractions.get(count - 1).getPriority().getPriority() >= ChatPriority.IMPORTANT.getPriority();
     }
 
     @Override
     public boolean hasVisibleInteractions()
     {
-        if (sortedInteractions.isEmpty())
-        {
-            return false;
-        }
-
-        for (final IInteractionResponseHandler interaction : sortedInteractions)
-        {
-            if (interaction.getPriority().getPriority() >= ChatPriority.CHITCHAT.getPriority())
-            {
-                return true;
-            }
-        }
-        return false;
+        final int count = sortedInteractions.size();
+        return count > 0 && sortedInteractions.get(count - 1).getPriority().getPriority() >= ChatPriority.CHITCHAT.getPriority();
     }
 
     @Override
